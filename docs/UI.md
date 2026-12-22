@@ -1,0 +1,143 @@
+# Hướng dẫn thiết kế UI — MediaVault (Phong cách Playnite + Benri)
+
+Tài liệu này quy định chuẩn giao diện cho ứng dụng desktop Windows (Wails) quản lý kho **Game, Anime, Manga, Novel**. Mục tiêu là tạo cảm giác **công cụ Windows thực thụ**: phẳng, gọn, mật độ thông tin chặt, thao tác nhanh bằng bàn phím/chuột phải và **không mang "mùi AI"**.
+
+---
+
+## 1. Triết lý thị giác
+- **Giao diện lùi lại làm nền tĩnh:** Dùng tông xám trung tính lì hoàn toàn, để chính **ảnh bìa tác phẩm** tạo nên màu sắc cho màn hình.
+- **Phẳng và sắc nét:** Phân tách các khu vực bằng đường kẻ mảnh `1px`, không dùng bóng đổ (`box-shadow`) dày (chỉ dùng bóng nhẹ cho menu chuột phải và modal nổi).
+- **Mật độ thông tin desktop:** Gọn gàng, ưu tiên hiển thị nhiều tác phẩm cùng lúc và cho phép xem/sửa chi tiết ngay mà không phải mở quá nhiều cửa sổ.
+
+---
+
+## 2. Hệ thống màu sắc (Design Tokens)
+
+### Dark Mode (Mặc định)
+| Vai trò | Mã màu | Ghi chú |
+|---|---|---|
+| Nền chính (`--bg-main`) | `#141416` | Vùng nội dung chính, detail pane |
+| Nền panel (`--bg-panel`) | `#19191C` | Toolbar, sidebar, master list, filter panel |
+| Bề mặt control (`--bg-elev`) | `#212125` | Input, select, nút ghost, tag |
+| Hover (`--bg-hover`) | `#25252A` | Dòng hoặc nút khi di chuột |
+| Viền chính (`--border`) | `#2A2A2F` | Đường kẻ chia khung `1px` |
+| Viền phụ (`--border-sub`) | `#222226` | Đường kẻ giữa các dòng danh sách |
+| Chữ chính (`--text-main`) | `#E6E6EA` | Tiêu đề, nội dung chính |
+| Chữ phụ (`--text-sub`) | `#ABABB5` | Tên gốc, nhãn phụ, mô tả |
+| Chữ mờ (`--text-mute`) | `#90909A` | Placeholder, ngày tháng, ID nguồn |
+
+### Light Mode (Tùy chọn chuyển đổi)
+- Nền chính: `#F4F4F2` · Panel: `#FAFAFA` · Control: `#EAEAE7` · Hover: `#E3E3DF`
+- Viền chính: `#DCDCD8` · Viền phụ: `#E8E8E4`
+- Chữ chính: `#1B1B1E` · Chữ phụ: `#4E4E57` · Chữ mờ: `#62626B`
+
+### Màu nhấn duy nhất (Accent)
+Chỉ dùng cho: nút hành động chính, gạch chân tab đang chọn, viền trái dòng đang chọn, thanh tiến độ và biểu tượng khóa trường.
+- **Xanh thép (Mặc định):** `#4C82F7` (hover `#3B70E6`, nền dòng chọn Dark `#252A34` / Light `#E8EEF9`)
+- **Cam gạch (Tùy chọn):** `#D96B43` (hover `#C55D37`, nền dòng chọn Dark `#2F2522` / Light `#F5E8E3`)
+
+- **Nền nút chính có chữ trắng (`--accent-fill`):** Xanh `#3566D6` (hover `#2F5BC4`), Cam `#B0502C` (hover `#98431F`). Màu nhấn gốc dùng cho vạch, gạch chân, thanh tiến độ.
+
+### 4 chấm màu trạng thái (`6px` tròn)
+Không dùng badge nền màu cầu vồng; chỉ hiển thị 1 chấm màu nhỏ kèm chữ ngắn gọn:
+- **Đang theo dõi/chơi:** `#4C82F7` (cố định, để không lẫn với Dropped khi chọn màu cam)
+- **Đã hoàn thành:** `#5BA87A` (xanh lá dịu)
+- **Dự định xem/chơi:** `#B8955A` (vàng đất dịu)
+- **Dropped:** `#9A6060` (đỏ trầm)
+
+Nơi chỉ hiện chấm (không kèm chữ) phải có tooltip tên trạng thái.
+
+---
+
+## 3. Chữ viết (Typography) & Hình khối
+- **Font chữ giao diện:** `Be Vietnam Pro` (hiển thị dấu tiếng Việt sắc nét). Font dự phòng cho chữ Nhật: `Yu Gothic UI`, `Meiryo`; gắn `lang="ja"` cho tên tiếng Nhật. Cỡ chữ chuẩn `12.5px`, line-height `1.45`.
+- **Đóng gói font trong app**, không tải từ mạng.
+- **Font số & mã:** `JetBrains Mono` kết hợp `font-variant-numeric: tabular-nums` cho số tập/vol, năm phát hành, ngày tháng, ID nguồn, số đếm.
+- **Bo góc nhỏ nhất quán:**
+  - Nút/input/tag/ảnh bìa: `2px–4px`
+  - Modal/context menu: `4px`
+  - Không dùng kiểu bo tròn pill (`999px`) cho nút hoặc thẻ.
+- **Ảnh bìa chuẩn hóa:** Ép toàn bộ về tỉ lệ **`2:3`** (`object-fit: cover`), viền mảnh `1px`.
+- **Icon:** Dùng duy nhất 1 bộ icon nét mảnh đơn sắc (ví dụ Lucide, `stroke-width: 1.5`, cỡ `13px–14px`).
+
+---
+
+## 4. Bố cục màn hình chính (Full Viewport `100vh`)
+
+Ứng dụng cố định chiều cao bằng cửa sổ Windows, chỉ cuộn độc lập bên trong từng cột.
+
+- Cửa sổ tối thiểu `1100×650`.
+- Dưới `1440px`, bảng Bộ lọc **nổi đè lên** nội dung thay vì đẩy cột.
+- Khi Detail Pane hẹp hơn `640px`, hai cột thân xếp thành một.
+
+1. **Thanh công cụ trên cùng (`Toolbar`, cao `42px`):**
+   - Trái: Logo + tên app + nhãn phiên bản nhỏ (`v1.0.0`).
+   - Giữa: Ô tìm kiếm nhanh theo tên chính, tên Nhật, alias (`Ctrl+K` hoặc `/`).
+   - Phải: Cụm 3 nút chuyển chế độ xem (**Chi tiết · Danh sách · Lưới**), dropdown sắp xếp, nút đóng/mở **Bộ lọc** (hiện số bộ lọc đang bật), và nút **`+ Thêm`**.
+
+2. **Sidebar trái (`168px`, cố định):**
+   - Nhóm *Thư viện*: `Tất cả`, `Game`, `Anime`, `Manga`, `Novel` kèm số lượng căn phải.
+   - Đáy sidebar: `Làm mới nhóm`, `Sao lưu & Khôi phục`, `Cài đặt`, nút chuyển nhanh `Dark / Light`.
+
+3. **Vùng giữa (linh hoạt):**
+   - **Thanh 4 tab trạng thái kiểu Benri (cao `36px`):** `Tất cả` · `Đang theo dõi/chơi` · `Đã hoàn thành` · `Dự định xem/chơi` · `Dropped`, kèm chấm màu và số lượng nhỏ.
+   - **Khung hiển thị chính:** Thay đổi theo 1 trong 3 chế độ xem bên dưới.
+
+4. **Bảng Bộ lọc bên phải (`236px`, mặc định ĐÓNG):**
+   - Chỉ mở khi bấm nút `Lọc` trên toolbar.
+   - Gồm: Nguồn dữ liệu (`AniList`, `RAWG`, `Nhập tay`), checkbox lọc nhanh (*Chỉ hiện nhập tay*, *Có trường đã khóa*), Năm phát hành, Hệ máy đã chơi, Nhóm Series, danh sách Thể loại/Tag chính thức (có ô tìm nhanh tag) và nút `Xóa toàn bộ bộ lọc`.
+
+---
+
+## 5. Chi tiết 3 chế độ xem
+
+### A. Chế độ `Chi tiết` (Details View — Mặc định)
+Khung **Master–Detail** luôn mở sẵn:
+- **Cột Master List bên trái (`290px`):** Danh sách dọc mật độ chặt (mỗi dòng cao `48px`) gồm ảnh bìa nhỏ `26×39px`, tên 1 dòng, tiến độ gọn bên dưới và chấm trạng thái sát phải. Dòng đang chọn có nền nhẹ + vạch màu nhấn `2px` bên trái.
+- **Khung Detail Pane bên phải (chiếm toàn bộ phần còn lại):**
+  - *Phần đầu phẳng:* Ảnh bìa `130×195px`, metadata 1 dòng (`Mục · Năm · Nguồn #ID`, tên nguồn là link mở trang gốc), tiêu đề chính (`20px`), tên gốc & aliases cỡ nhỏ mờ, và dãy nút hành động nằm ngang (`Dropdown trạng thái`, `+1 tiến độ`, `Làm mới nguồn`, `Gắn / Đổi nguồn`, `Thêm vào Series`, `Chỉnh sửa`, `Xóa`).
+  - *Phần thân chia 2 cột kiểu Playnite:*
+    - **Cột trái (`260px`, dạng Key–Value):** Thông tin cơ bản, Thể loại/Tag chính thức (bấm vào để lọc ngay), **Hệ máy đã chơi** (chỉ Game, tick trực tiếp), Mốc thời gian (`Thêm / Cập nhật`), danh sách **Trường đã khóa** (có nút `Hoàn tác về nguồn` cho từng trường), và **Link cá nhân** (xem/thêm/xóa nhanh).
+    - **Cột phải (`1fr`, nội dung chính):** Tóm tắt, **Tiến độ** (checklist Vol/Phần đánh dấu trực tiếp, hoặc bộ đếm số tập/chương, hoặc dòng thông báo gọn nếu nguồn không có), **Liên kết Series / Franchise** (gồm banner gợi ý nối tự động từ API nếu có + danh sách tác phẩm cùng nhóm bấm vào nhảy thẳng sang), và **Ghi chú cá nhân** tự động lưu.
+
+### B. Chế độ `Danh sách` (List View)
+- Bảng dữ liệu phẳng nhiều cột (`Tên`, `Mục`, `Trạng thái`, `Tiến độ`, `Năm`, `Nguồn`, `Series`, `Cập nhật`).
+- Tiêu đề cột cố định (`sticky`), bấm vào tiêu đề cột để sắp xếp tăng/giảm.
+- Dòng cao `36px`, click để chọn, double-click (hoặc `Enter`) để nhảy sang `Chi tiết`.
+
+### C. Chế độ `Lưới` (Grid View)
+- Lưới poster tự co giãn (`minmax(132px, 1fr)`), ảnh bìa đặt thẳng lên nền không bọc khung card dày.
+- Ngay dưới bìa là chấm trạng thái + tên tối đa 2 dòng + dòng phụ nhỏ (`Mục · Tiến độ`).
+
+---
+
+## 6. Tương tác chuẩn Desktop
+- **Điều hướng bàn phím:**
+  - `↑` / `↓` (và `←` / `→` trong Lưới): chuyển tác phẩm đang chọn, tự cuộn theo tầm nhìn.
+  - `Enter`: mở tác phẩm đang chọn ở chế độ `Chi tiết`.
+  - `Ctrl+K` hoặc `/`: focus ngay vào ô tìm kiếm.
+  - `Esc`: đóng Context Menu → Modal → Bảng Bộ lọc theo thứ tự ưu tiên.
+- **Menu chuột phải (Context Menu):** Áp dụng trên mọi dòng/thẻ ở cả 3 chế độ xem, gồm: *Xem chi tiết*, *Đổi trạng thái (4 mục)*, *+1 Tiến độ*, *Làm mới từ nguồn*, *Gắn / Đổi nguồn*, *Thêm vào Series*, *Chỉnh sửa thông tin*, *Xóa khỏi thư viện*.
+- Khi đang gõ trong ô nhập, tắt phím tắt `/`, mũi tên và `Enter` của danh sách.
+- **Nhập tay nhanh:** Hỗ trợ dán ảnh bìa trực tiếp từ clipboard (`Ctrl+V`) trong modal thêm thủ công.
+
+---
+
+## 7. Hộp thoại & trạng thái màn hình
+- **Thêm tác phẩm:** 2 tab `Tìm từ nguồn` và `Nhập tay`. Chọn Mục, gõ tên; mỗi kết quả gồm bìa, tên, năm, nguồn, nhãn chữ `Đã có` nếu trùng; chọn trạng thái (Game: tick thêm hệ máy, có thể bỏ qua) rồi thêm. `Enter` để thêm. Kết quả từ RAWG kèm link `Dữ liệu từ RAWG`.
+- **Gắn / Đổi nguồn:** cùng ô tìm kiếm, cho xem trước trường nào thay đổi.
+- **Chỉnh sửa:** đánh dấu trường đã khóa, sửa được tên phụ.
+- **Series:** tạo, đổi tên, xóa; tìm và thêm/gỡ tác phẩm.
+- **Sao lưu & Khôi phục:** xuất ZIP/JSON; chọn Ghi đè hoặc Gộp; danh sách xung đột, có lựa chọn áp dụng cho tất cả.
+- **Cài đặt:** RAWG API key (ẩn/hiện, nút kiểm tra kết nối), giao diện, phiên bản và cập nhật.
+- **Xác nhận xóa:** nêu tên tác phẩm.
+- **Trạng thái cần thiết kế:** kho trống (lần đầu mở), không có kết quả, mất mạng, lỗi API, thiếu API key, đang làm mới, thiếu ảnh bìa.
+
+---
+
+## 8. Danh sách CẤM tuyệt đối (Anti-AI-Slop)
+- **KHÔNG** dùng nền xanh đen slate (`#0F172A`), gradient tím/xanh/hồng phát sáng, hay hiệu ứng glassmorphism/blur lòe loẹt.
+- **KHÔNG** đặt hero banner hay hàng thẻ KPI thống kê ở đầu trang (mở app là thấy ngay danh sách).
+- **KHÔNG** dùng emoji làm icon giao diện.
+- **KHÔNG** bọc card lồng trong card nhiều tầng, không tô badge trạng thái đủ màu cầu vồng.
+- **KHÔNG** tự ý thêm các mục ngoài phạm vi dự án (chấm điểm, trạng thái Tạm dừng, custom tags, xuất Excel, tài khoản).

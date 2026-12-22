@@ -5,7 +5,7 @@ Làm lần lượt. Mỗi bước phải chạy thử được trước khi sang
 ## Chuẩn bị
 - [x] **0. Cài công cụ:** Go, Node.js LTS, Git, Wails v2; lấy API key RAWG.
   *Kiểm tra:* `wails doctor` không báo thiếu thành phần bắt buộc.
-- [ ] **1. Gọi thử AniList và RAWG, sửa `API.md`** theo kết quả thật; đọc lại điều khoản.
+- [x] **1. Gọi thử AniList và RAWG, sửa `API.md`** theo kết quả thật; đọc lại điều khoản.
   *Kiểm tra:* có ví dụ thật cho anime, manga, light novel, game; nêu rõ phần còn thiếu. Bạn duyệt.
 - [ ] **2. Rà `DATABASE.md`** (database và thư mục code) theo kết quả bước 1.
   *Kiểm tra:* có UUID, dữ liệu gốc tách khỏi phần sửa tay, Series, mục đã xóa. Bạn duyệt.

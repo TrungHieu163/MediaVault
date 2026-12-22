@@ -29,6 +29,7 @@ export interface WorkSummary {
   year: number | null;
   coverFile: string;
   source: string;
+  creator: string;
   total: number | null;
   unit: string;
   progress: number;

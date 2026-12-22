@@ -301,7 +301,7 @@ function renderMasterList(): void {
     const totalText = formatTotalLabel(item.total, item.unit, item.category);
     if (totalText) subParts.push(totalText);
     else if (item.year) subParts.push(String(item.year));
-    subParts.push(sourceLabel(item.source));
+    if (item.creator) subParts.push(item.creator);
     info.append(
       el("div", "master-row-title", item.title),
       el("div", "master-row-sub", subParts.join(" · "))

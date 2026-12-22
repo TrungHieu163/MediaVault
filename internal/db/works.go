@@ -17,7 +17,8 @@ type WorkSummary struct {
 	Title     string `json:"title"`
 	Year      *int   `json:"year"`
 	CoverFile string `json:"coverFile"`
-	Source    string `json:"source"` // "" nếu nhập tay
+	Source    string `json:"source"`  // "" nếu nhập tay
+	Creator   string `json:"creator"` // tên Studio / Tác giả hiển thị ở Master List
 	Total     *int   `json:"total"`
 	Unit      string `json:"unit"`
 	Progress  int    `json:"progress"`
@@ -310,6 +311,15 @@ func (s *Store) ListWorks(category, status, creator string) ([]WorkSummary, erro
 			COALESCE(w.year, ws.year) AS eff_year,
 			COALESCE(w.cover_file, ws.cover_file, '') AS eff_cover,
 			COALESCE(ws.source, '') AS source_name,
+			COALESCE((
+				SELECT cr.name
+				FROM work_creators wc
+				JOIN creators cr ON cr.id = wc.creator_id
+				WHERE wc.work_uuid = w.uuid
+				  AND wc.origin = CASE WHEN w.creators_locked = 1 OR ws.work_uuid IS NULL THEN 'user' ELSE 'source' END
+				ORDER BY cr.name COLLATE NOCASE ASC
+				LIMIT 1
+			), '') AS primary_creator,
 			COALESCE(w.total, ws.total) AS eff_total,
 			COALESCE(w.unit, ws.unit, '') AS eff_unit,
 			w.progress,
@@ -346,6 +356,7 @@ func scanWorkSummaries(rows *sql.Rows) ([]WorkSummary, error) {
 			&year,
 			&item.CoverFile,
 			&item.Source,
+			&item.Creator,
 			&total,
 			&item.Unit,
 			&item.Progress,
@@ -522,6 +533,15 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 				COALESCE(w.year, ws.year) AS eff_year,
 				COALESCE(w.cover_file, ws.cover_file, '') AS eff_cover,
 				COALESCE(ws.source, '') AS source_name,
+				COALESCE((
+					SELECT cr.name
+					FROM work_creators wc2
+					JOIN creators cr ON cr.id = wc2.creator_id
+					WHERE wc2.work_uuid = w.uuid
+					  AND wc2.origin = CASE WHEN w.creators_locked = 1 OR ws.work_uuid IS NULL THEN 'user' ELSE 'source' END
+					ORDER BY cr.name COLLATE NOCASE ASC
+					LIMIT 1
+				), '') AS primary_creator,
 				COALESCE(w.total, ws.total) AS eff_total,
 				COALESCE(w.unit, ws.unit, '') AS eff_unit,
 				w.progress,
@@ -662,6 +682,15 @@ func (s *Store) FindWorksByNormalizedTitle(category, title string) ([]WorkSummar
 			COALESCE(w.year, ws.year) AS eff_year,
 			COALESCE(w.cover_file, ws.cover_file, '') AS eff_cover,
 			COALESCE(ws.source, '') AS source_name,
+			COALESCE((
+				SELECT cr.name
+				FROM work_creators wc
+				JOIN creators cr ON cr.id = wc.creator_id
+				WHERE wc.work_uuid = w.uuid
+				  AND wc.origin = CASE WHEN w.creators_locked = 1 OR ws.work_uuid IS NULL THEN 'user' ELSE 'source' END
+				ORDER BY cr.name COLLATE NOCASE ASC
+				LIMIT 1
+			), '') AS primary_creator,
 			COALESCE(w.total, ws.total) AS eff_total,
 			COALESCE(w.unit, ws.unit, '') AS eff_unit,
 			w.progress,

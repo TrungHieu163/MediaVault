@@ -10,6 +10,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 
+	"mediavault/internal/db"
 	"mediavault/internal/paths"
 )
 
@@ -35,9 +36,22 @@ func main() {
 		os.Exit(1)
 	}
 
-	app := NewApp(appPaths, webViewVer)
+	// 3. Mở SQLite database và chạy migration nếu cần (tự sao lưu trước khi nâng cấp).
+	store, err := db.Open(appPaths.DBPath, appPaths.BackupsDir)
+	if err != nil {
+		paths.ShowFatalErrorDialog("MediaVault — Lỗi Database", err.Error())
+		os.Exit(1)
+	}
+	schemaVer, err := store.SchemaVersion()
+	if err != nil {
+		_ = store.Close()
+		paths.ShowFatalErrorDialog("MediaVault — Lỗi Database", err.Error())
+		os.Exit(1)
+	}
 
-	// 3. Mở cửa sổ Wails v2 (tối thiểu 1100x650, WebView2 lưu dữ liệu trong data/webview).
+	app := NewApp(appPaths, store, webViewVer, schemaVer)
+
+	// 4. Mở cửa sổ Wails v2 (tối thiểu 1100x650, WebView2 lưu dữ liệu trong data/webview).
 	err = wails.Run(&options.App{
 		Title:            "MediaVault",
 		Width:            1280,
@@ -49,7 +63,8 @@ func main() {
 			Assets:  assets,
 			Handler: newCoversHandler(appPaths.CoversDir),
 		},
-		OnStartup: app.startup,
+		OnStartup:  app.startup,
+		OnShutdown: app.shutdown,
 		Bind: []interface{}{
 			app,
 		},
@@ -58,6 +73,7 @@ func main() {
 		},
 	})
 	if err != nil {
+		_ = store.Close()
 		paths.ShowFatalErrorDialog("MediaVault — Lỗi khởi chạy", fmt.Sprintf("Không thể mở ứng dụng:\n%v", err))
 		os.Exit(1)
 	}

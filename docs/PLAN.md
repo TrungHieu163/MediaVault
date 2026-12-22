@@ -13,7 +13,7 @@ Làm lần lượt. Mỗi bước phải chạy thử được trước khi sang
 ## Dùng được cơ bản
 - [x] **3. Khung app portable:** cửa sổ tối thiểu 1100×650, thư mục `data/`.
   *Kiểm tra:* chép thư mục app sang chỗ khác vẫn chạy, không sinh dữ liệu trong `%APPDATA%`.
-- [ ] **4. Database và migration.**
+- [x] **4. Database và migration.**
   *Kiểm tra:* mở lần đầu tạo `library.db`; test migration đạt.
 - [ ] **5. Nhập tay và chế độ Chi tiết:** 4 mục, 4 trạng thái, dán ảnh bìa.
   *Kiểm tra:* thêm mỗi mục một bộ, tắt mở lại vẫn còn.

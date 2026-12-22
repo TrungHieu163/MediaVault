@@ -14,6 +14,7 @@ interface AppPaths {
 interface AppInfo {
   version: string;
   webViewVersion: string;
+  dbSchemaVersion: number;
   paths: AppPaths;
 }
 
@@ -123,8 +124,9 @@ async function init(): Promise<void> {
     addRow(tbody, "Thư mục ảnh bìa", info.paths.coversDir);
     addRow(tbody, "Dữ liệu WebView2", info.paths.webviewDir);
     addRow(tbody, "Thư mục sao lưu", info.paths.backupsDir);
+    addRow(tbody, "Schema SQLite", `v${info.dbSchemaVersion} (PRAGMA user_version)`);
     addRow(tbody, "WebView2 Runtime", info.webViewVersion);
-    statusText.textContent = "Đã kiểm tra quyền ghi data/ và kích hoạt WebView2 portable thành công.";
+    statusText.textContent = "Đã khởi tạo SQLite library.db, kiểm tra quyền ghi data/ và kích hoạt WebView2 portable thành công.";
   } catch (err) {
     statusDot.classList.add("error");
     statusText.textContent =

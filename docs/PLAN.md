@@ -7,7 +7,7 @@ Làm lần lượt. Mỗi bước phải chạy thử được trước khi sang
   *Kiểm tra:* `wails doctor` không báo thiếu thành phần bắt buộc.
 - [x] **1. Gọi thử AniList và RAWG, sửa `API.md`** theo kết quả thật; đọc lại điều khoản.
   *Kiểm tra:* có ví dụ thật cho anime, manga, light novel, game; nêu rõ phần còn thiếu. Bạn duyệt.
-- [ ] **2. Rà `DATABASE.md`** (database và thư mục code) theo kết quả bước 1.
+- [x] **2. Rà `DATABASE.md`** (database và thư mục code) theo kết quả bước 1.
   *Kiểm tra:* có UUID, dữ liệu gốc tách khỏi phần sửa tay, Series, mục đã xóa. Bạn duyệt.
 
 ## Dùng được cơ bản

@@ -1,111 +1,200 @@
-# Database và cấu trúc code — bản đề xuất (chờ duyệt)
+# Database và cấu trúc code (Đã rà theo kết quả Bước 1 — chờ duyệt)
 
-SQLite, `PRAGMA foreign_keys = ON`, `PRAGMA user_version = 1`. Ngày giờ lưu dạng ISO 8601 UTC.
+SQLite qua `modernc.org/sqlite` (thuần Go, không cần GCC).
+Cấu hình kết nối mỗi lần mở:
+- `PRAGMA foreign_keys = ON;`
+- `PRAGMA journal_mode = WAL;`
+- `PRAGMA busy_timeout = 5000;`
+- Quản lý phiên bản schema bằng `PRAGMA user_version` (khởi đầu = `1`). Trước khi chạy migration luôn sao lưu `library.db` vào `data/backups/`.
+- Toàn bộ mốc thời gian lưu dạng ISO 8601 UTC (ví dụ `2026-12-22T15:30:00Z`).
 
-## Nguyên tắc
-- Dữ liệu từ nguồn nằm ở `work_sources`, phần bạn sửa nằm ở `works`.
-- Giá trị hiển thị: `COALESCE(works.x, work_sources.x)`. Cột trong `works` khác rỗng nghĩa là **đã khóa**; hoàn tác = đặt lại `NULL`.
+---
 
-## Bảng
+## 1. Nguyên tắc tách dữ liệu nguồn & phần sửa tay
+
+- **Dữ liệu gốc từ nguồn** lưu ở `work_sources` (và các dòng `origin = 'source'` ở `aliases`, `work_tags`).
+- **Phần người dùng tự nhập / sửa tay** lưu ở `works` (và các dòng `origin = 'user'` ở `aliases`, `work_tags`).
+- **Giá trị hiển thị:** `COALESCE(works.<trường>, work_sources.<trường>)`.
+  - Khi tác phẩm có gắn nguồn: cột tương ứng trong `works` khác `NULL` nghĩa là **trường đó đã khóa** (ưu tiên bản sửa của người dùng; làm mới không ghi đè).
+  - **Hoàn tác về nguồn (mở khóa):** đặt lại cột trong `works` về `NULL` (với ảnh bìa thì xóa file ảnh sửa tay `<uuid>_user.<ext>`, quay về `<uuid>_source.<ext>`).
+  - **Với `tags`:** khi `works.tags_locked = 0` hiển thị các tag `origin = 'source'`; khi người dùng sửa tag thì đặt `tags_locked = 1` và lưu danh sách tag mới vào `origin = 'user'` (giữ nguyên `origin = 'source'` để hoàn tác offline bất cứ lúc nào). Với tác phẩm nhập tay chưa gắn nguồn thì dùng trực tiếp `origin = 'user'`.
+  - **Với `aliases`:** làm mới chỉ cập nhật các dòng `origin = 'source'`, không bao giờ đụng các tên phụ người dùng tự thêm (`origin = 'user'`).
+- **Cập nhật thời gian:**
+  - `works.updated_at` chỉ đổi khi **người dùng sửa** (dùng để sắp xếp và gộp dữ liệu).
+  - `work_sources.synced_at` đổi khi **làm mới từ nguồn** (không đổi `works.updated_at`).
+
+---
+
+## 2. Cấu trúc bảng SQLite (v1)
+
 ```sql
 CREATE TABLE works (
-  uuid        TEXT PRIMARY KEY,
-  category    TEXT NOT NULL CHECK (category IN ('game','anime','manga','novel')),
-  status      TEXT NOT NULL CHECK (status IN ('active','completed','planned','dropped')),
-  title       TEXT,          -- NULL = lấy từ nguồn
-  year        INTEGER,
-  description TEXT,
-  cover_file  TEXT,
-  total       INTEGER,       -- tổng tập/vol/chương
-  unit        TEXT,          -- 'episode' | 'volume' | 'chapter'
-  progress    INTEGER,
-  notes       TEXT,
-  tags_locked INTEGER NOT NULL DEFAULT 0,
-  created_at  TEXT NOT NULL,
-  updated_at  TEXT NOT NULL
+  uuid         TEXT PRIMARY KEY,
+  category     TEXT NOT NULL CHECK (category IN ('game','anime','manga','novel')),
+  status       TEXT NOT NULL CHECK (status IN ('active','completed','planned','dropped')),
+  title        TEXT,                 -- NULL = lấy từ nguồn (bắt buộc có nếu nhập tay)
+  title_search TEXT,                 -- chữ thường, bỏ dấu của works.title (để tìm nhanh)
+  year         INTEGER,              -- NULL = lấy từ nguồn
+  description  TEXT,                 -- NULL = lấy từ nguồn (chữ thuần, không HTML)
+  cover_file   TEXT,                 -- tên file trong data/covers/, NULL = lấy từ nguồn
+  total        INTEGER,              -- tổng tập/vol/chương, NULL = lấy từ nguồn
+  unit         TEXT CHECK (unit IS NULL OR unit IN ('episode','volume','chapter')),
+  progress     INTEGER NOT NULL DEFAULT 0,
+  notes        TEXT NOT NULL DEFAULT '',
+  tags_locked  INTEGER NOT NULL DEFAULT 0,
+  created_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL
 );
 
 CREATE TABLE work_sources (
-  work_uuid   TEXT PRIMARY KEY REFERENCES works(uuid) ON DELETE CASCADE,
-  source      TEXT NOT NULL,  -- 'anilist' | 'rawg'
-  source_id   TEXT NOT NULL,
-  title TEXT, year INTEGER, description TEXT, cover_file TEXT, total INTEGER,
-  cover_url   TEXT,
-  site_url    TEXT,
-  raw_json    TEXT,           -- giữ nguyên phản hồi để dùng sau
-  synced_at   TEXT NOT NULL,
-  UNIQUE (source, source_id)
+  work_uuid    TEXT PRIMARY KEY REFERENCES works(uuid) ON DELETE CASCADE,
+  source       TEXT NOT NULL,        -- 'anilist' | 'rawg' (không CHECK cứng để dễ thêm/đổi nguồn sau)
+  source_type  TEXT NOT NULL CHECK (source_type IN ('game','anime','manga','novel')),
+  source_id    TEXT NOT NULL,
+  title        TEXT,
+  title_search TEXT,                 -- chữ thường, bỏ dấu của work_sources.title
+  year         INTEGER,
+  description  TEXT,                 -- đã bỏ thẻ HTML từ nguồn
+  cover_file   TEXT,                 -- tên file tải về trong data/covers/
+  cover_url    TEXT,                 -- URL gốc (dùng tải lại khi khôi phục từ JSON)
+  total        INTEGER,
+  unit         TEXT CHECK (unit IS NULL OR unit IN ('episode','volume','chapter')),
+  site_url     TEXT,                 -- link trang gốc (AniList / https://rawg.io/games/{slug})
+  raw_json     TEXT,                 -- giữ nguyên phản hồi gốc để đối chiếu/dùng sau
+  synced_at    TEXT NOT NULL,
+  UNIQUE (source, source_type, source_id) -- chặn trùng theo (nguồn + loại + ID)
 );
 
 CREATE TABLE aliases (
   work_uuid TEXT NOT NULL REFERENCES works(uuid) ON DELETE CASCADE,
   name      TEXT NOT NULL,
-  search    TEXT NOT NULL,    -- chữ thường, bỏ dấu
-  origin    TEXT NOT NULL     -- 'source' | 'user'
+  search    TEXT NOT NULL,           -- chữ thường, bỏ dấu (hỗ trợ tìm tiếng Việt không dấu)
+  origin    TEXT NOT NULL CHECK (origin IN ('source','user')),
+  UNIQUE (work_uuid, name, origin)
 );
 
-CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+CREATE TABLE tags (
+  id   INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE
+);
+
 CREATE TABLE work_tags (
   work_uuid TEXT NOT NULL REFERENCES works(uuid) ON DELETE CASCADE,
-  tag_id    INTEGER NOT NULL REFERENCES tags(id),
-  PRIMARY KEY (work_uuid, tag_id)
+  tag_id    INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  origin    TEXT NOT NULL CHECK (origin IN ('source','user')),
+  PRIMARY KEY (work_uuid, tag_id, origin)
 );
 
-CREATE TABLE parts (          -- vol hoặc DLC
-  uuid      TEXT PRIMARY KEY,
-  work_uuid TEXT NOT NULL REFERENCES works(uuid) ON DELETE CASCADE,
-  position  INTEGER NOT NULL,
-  label     TEXT NOT NULL,
-  source_part_id TEXT,
-  done      INTEGER NOT NULL DEFAULT 0
+CREATE TABLE parts (                 -- checklist Vol (Manga/Novel) hoặc DLC (Game)
+  uuid           TEXT PRIMARY KEY,
+  work_uuid      TEXT NOT NULL REFERENCES works(uuid) ON DELETE CASCADE,
+  position       INTEGER NOT NULL,
+  label          TEXT NOT NULL,
+  source_part_id TEXT,               -- ID DLC từ RAWG hoặc 'vol-1'...'vol-N'
+  done           INTEGER NOT NULL DEFAULT 0,
+  hidden         INTEGER NOT NULL DEFAULT 0 -- 1 = người dùng đã ẩn/xóa mục thừa (vd: bản GOTY từ RAWG) để làm mới không tự thêm lại
 );
 
-CREATE TABLE work_platforms ( -- chỉ dùng cho Game
+CREATE TABLE work_platforms (        -- chỉ dùng cho Game
   work_uuid   TEXT NOT NULL REFERENCES works(uuid) ON DELETE CASCADE,
   name        TEXT NOT NULL,
-  from_source INTEGER NOT NULL DEFAULT 0, -- nguồn báo có phát hành
-  played      INTEGER NOT NULL DEFAULT 0, -- người dùng đã tick
+  from_source INTEGER NOT NULL DEFAULT 0, -- 1 = nguồn báo game phát hành trên máy này
+  played      INTEGER NOT NULL DEFAULT 0, -- 1 = người dùng tick đã chơi (làm mới không bao giờ bỏ tick)
   PRIMARY KEY (work_uuid, name)
 );
 
-CREATE TABLE links (
+CREATE TABLE links (                 -- link đọc/xem cá nhân (chỉ nhận http/https)
   uuid      TEXT PRIMARY KEY,
   work_uuid TEXT NOT NULL REFERENCES works(uuid) ON DELETE CASCADE,
-  label     TEXT,
+  label     TEXT NOT NULL DEFAULT '',
   url       TEXT NOT NULL,
   position  INTEGER NOT NULL
 );
 
-CREATE TABLE series (uuid TEXT PRIMARY KEY, name TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE series (
+  uuid       TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE TABLE series_members (
   series_uuid TEXT NOT NULL REFERENCES series(uuid) ON DELETE CASCADE,
   work_uuid   TEXT NOT NULL REFERENCES works(uuid) ON DELETE CASCADE,
-  role        TEXT,
+  role        TEXT NOT NULL DEFAULT '', -- vd: Nguyên tác, Chuyển thể, Phần tiếp theo, Ngoại truyện
   PRIMARY KEY (series_uuid, work_uuid)
 );
--- Giới hạn 1 Series mỗi tác phẩm; muốn nới thì bỏ index này
+-- Mỗi tác phẩm thuộc tối đa 1 Series; sau này muốn nới thì chỉ cần bỏ index này
 CREATE UNIQUE INDEX one_series_per_work ON series_members(work_uuid);
 
-CREATE TABLE source_relations (  -- để gợi ý nối
-  work_uuid TEXT NOT NULL REFERENCES works(uuid) ON DELETE CASCADE,
+CREATE TABLE source_relations (      -- lưu quan hệ từ AniList / RAWG để gợi ý nối Series
+  work_uuid        TEXT NOT NULL REFERENCES works(uuid) ON DELETE CASCADE,
+  source           TEXT NOT NULL,    -- 'anilist' | 'rawg'
+  target_source_type TEXT NOT NULL CHECK (target_source_type IN ('game','anime','manga','novel')),
   target_source_id TEXT NOT NULL,
-  relation TEXT NOT NULL
+  relation         TEXT NOT NULL,    -- 'SOURCE' | 'ADAPTATION' | 'PARENT' | 'PREQUEL' | 'SEQUEL' | 'SIDE_STORY' | 'SPIN_OFF' | 'SERIES'
+  UNIQUE (work_uuid, source, target_source_type, target_source_id)
 );
 
-CREATE TABLE deleted_works (uuid TEXT PRIMARY KEY, deleted_at TEXT NOT NULL);
+CREATE TABLE deleted_works (         -- phục vụ chế độ Gộp (Merge) khi khôi phục sao lưu
+  uuid       TEXT PRIMARY KEY,
+  deleted_at TEXT NOT NULL
+);
+
+-- Chỉ mục phục vụ tìm kiếm, lọc và sắp xếp
+CREATE INDEX idx_works_cat_status      ON works(category, status);
+CREATE INDEX idx_works_updated         ON works(updated_at DESC);
+CREATE INDEX idx_aliases_work          ON aliases(work_uuid);
+CREATE INDEX idx_aliases_search        ON aliases(search);
+CREATE INDEX idx_parts_work            ON parts(work_uuid, position);
+CREATE INDEX idx_links_work            ON links(work_uuid, position);
+CREATE INDEX idx_source_relations_join ON source_relations(source, target_source_type, target_source_id);
 ```
 
-Sau này thêm chấm điểm bằng một bảng `ratings` riêng, không sửa bảng cũ.
+**Đường mở rộng sau này (không làm ở bản này):**
+- Khi cần thêm chấm điểm: tạo bảng `ratings(work_uuid PRIMARY KEY REFERENCES works(uuid) ON DELETE CASCADE, score REAL, updated_at TEXT)` qua migration mới, không phải đụng cấu trúc các bảng cũ.
 
-## Thư mục code
+---
+
+## 3. Các điểm đã điều chỉnh so với bản nháp (theo kết quả Bước 1)
+
+1. **`work_sources`: thêm `source_type`, đổi khóa duy nhất thành `UNIQUE (source, source_type, source_id)`** và **không khóa cứng `CHECK (source IN ...)`** — khớp quy tắc chặn trùng `(nguồn + loại + ID)` trong đặc tả và đổi/thêm nguồn (vd: MyAnimeList) không cần sửa DB.
+2. **`work_sources`: thêm cột `unit`** — để khi người dùng sửa tay tổng số tập/vol rồi hoàn tác về nguồn, cả `total` và `unit` đều quay lại đúng dữ liệu gốc.
+3. **`works` & `work_sources`: thêm cột `title_search`** — lưu tên chính dạng chữ thường không dấu, giúp tìm kiếm tiếng Việt không dấu nhanh mà không cần extension SQLite.
+4. **`work_tags`: thêm cột `origin` (`'source' | 'user'`)** và `tags.name COLLATE NOCASE` — giúp hoàn tác tag về lại dữ liệu gốc của nguồn ngay cả khi đang offline, đồng thời tránh trùng tag khác hoa thường (vd: `RPG` từ `genres` và `tags` của RAWG).
+5. **`parts`: thêm cột `hidden`** — xử lý phát hiện ở Bước 1 (RAWG `/additions` lẫn bản *Complete/GOTY Edition*): người dùng xóa mục thừa sẽ đánh dấu `hidden = 1` để lần làm mới sau không tự thêm lại, đồng thời không bao giờ xóa mục đã tick (`done = 1`).
+6. **`source_relations`: thêm `source` và `target_source_type`** — khớp chính xác sang `work_sources(source, source_type, source_id)` cho cả AniList (`PARENT`, `ADAPTATION`, `SEQUEL`, ...) lẫn RAWG (`/game-series` dùng `relation = 'SERIES'`).
+
+---
+
+## 4. Cấu trúc thư mục mã nguồn (Wails v2)
+
 ```text
 MediaVault/
-├── main.go              # mở cửa sổ, đường dẫn data/
-├── app.go               # hàm cho giao diện gọi
+├── main.go                  # mở cửa sổ Wails v2 (min 1100×650), WebviewUserDataPath=data/webview, AssetServer đọc data/covers/
+├── app.go                   # struct App chứa các hàm expose cho frontend gọi
+├── wails.json               # cấu hình Wails v2
+├── go.mod / go.sum
+├── docs/                    # tài liệu thiết kế & kế hoạch
 ├── internal/
-│   ├── db/              # kết nối, migration, truy vấn
-│   ├── sources/         # source.go (interface), anilist.go, rawg.go
-│   ├── backup/          # ZIP, JSON, gộp
-│   └── update/          # tự cập nhật
-└── frontend/src/        # HTML, CSS, TypeScript
+│   ├── paths/               # tính đường dẫn data/ theo vị trí file .exe, kiểm tra quyền ghi
+│   ├── config/              # đọc/ghi data/config.json (RAWG API key, theme, màu nhấn)
+│   ├── db/                  # mở SQLite, migration (PRAGMA user_version + tự backup), truy vấn + unit test
+│   ├── sources/             # source.go (interface chung), anilist.go, rawg.go, textutil.go (bỏ dấu, lọc HTML), cover.go
+│   ├── backup/              # xuất/nhập ZIP (VACUUM INTO + manifest.json) & JSON, logic gộp + unit test
+│   └── update/              # kiểm tra GitHub Releases, xác thực SHA-256, đổi .exe an toàn
+└── frontend/
+    ├── index.html
+    ├── package.json         # Vite + TypeScript thuần (không framework)
+    ├── tsconfig.json
+    └── src/
+        ├── main.ts          # khởi chạy app, đăng ký phím tắt toàn cục
+        ├── styles/          # tokens.css (Dark/Light + Accent), layout.css, components.css
+        ├── assets/          # font Be Vietnam Pro & JetBrains Mono đóng gói cục bộ, icon SVG nét mảnh
+        ├── api/             # wrapper mỏng gọi các hàm Go của Wails
+        ├── state/           # trạng thái đang chọn, chế độ xem, bộ lọc
+        └── ui/              # toolbar, sidebar, masterList, detailPane, listView, gridView, modals, contextMenu
 ```
+
+**Lưu ý khi phát triển:**
+- Khi chạy `wails dev`, file chạy tạm có thể nằm ở thư mục build tạm của Wails → `internal/paths` sẽ hỗ trợ biến môi trường tùy chọn (chỉ dùng khi dev) hoặc fallback hợp lý về thư mục dự án khi không tìm thấy file `.exe` đóng gói, còn bản `wails build` luôn lấy chính xác thư mục chứa `MediaVault.exe`.
+- Thư mục `data/` luôn bị `.gitignore` bỏ qua, không bao giờ đưa lên Git.

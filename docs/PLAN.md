@@ -11,7 +11,7 @@ Làm lần lượt. Mỗi bước phải chạy thử được trước khi sang
   *Kiểm tra:* có UUID, dữ liệu gốc tách khỏi phần sửa tay, Series, mục đã xóa. Bạn duyệt.
 
 ## Dùng được cơ bản
-- [ ] **3. Khung app portable:** cửa sổ tối thiểu 1100×650, thư mục `data/`.
+- [x] **3. Khung app portable:** cửa sổ tối thiểu 1100×650, thư mục `data/`.
   *Kiểm tra:* chép thư mục app sang chỗ khác vẫn chạy, không sinh dữ liệu trong `%APPDATA%`.
 - [ ] **4. Database và migration.**
   *Kiểm tra:* mở lần đầu tạo `library.db`; test migration đạt.

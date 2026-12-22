@@ -1,0 +1,47 @@
+/* Design Tokens theo docs/UI.md — Dark Mode mặc định */
+:root {
+  --bg-main: #141416;
+  --bg-panel: #19191C;
+  --bg-elev: #212125;
+  --bg-hover: #25252A;
+  --border: #2A2A2F;
+  --border-sub: #222226;
+
+  --text-main: #E6E6EA;
+  --text-sub: #ABABB5;
+  --text-mute: #90909A;
+
+  --accent: #4C82F7;
+  --accent-hover: #3B70E6;
+  --accent-fill: #3566D6;
+  --accent-fill-hover: #2F5BC4;
+  --accent-selected: #252A34;
+
+  --status-active: #4C82F7;
+  --status-completed: #5BA87A;
+  --status-planned: #B8955A;
+  --status-dropped: #9A6060;
+
+  --font-ui: "Be Vietnam Pro", "Segoe UI", "Yu Gothic UI", "Meiryo", sans-serif;
+  --font-mono: "JetBrains Mono", Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--bg-main);
+  color: var(--text-main);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}

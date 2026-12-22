@@ -59,6 +59,7 @@ type WorkDetail struct {
 	Creators         []string       `json:"creators"`
 	SameCreatorWorks []WorkSummary  `json:"sameCreatorWorks"`
 	Platforms        []PlatformItem `json:"platforms"`
+	Links            []LinkItem     `json:"links"`
 	CreatedAt        string         `json:"createdAt"`
 	UpdatedAt        string         `json:"updatedAt"`
 }
@@ -540,6 +541,13 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 		d.Platforms = append(d.Platforms, p)
 	}
 	platRows.Close()
+
+	// Đọc danh sách link cá nhân.
+	links, err := s.listWorkLinks(workUUID)
+	if err != nil {
+		return WorkDetail{}, err
+	}
+	d.Links = links
 
 	return d, nil
 }

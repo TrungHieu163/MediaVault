@@ -161,3 +161,115 @@ func TestCreateManualWorksCreatorsAndPersistAcrossReopen(t *testing.T) {
 		t.Fatalf("expected Dark Souls III in SameCreatorWorks, got %+v", gotGame.SameCreatorWorks)
 	}
 }
+
+func TestWorkMutationsStatusNotesLinksPlatformsAndDelete(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(filepath.Join(dir, "library.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer store.Close()
+
+	y2016 := 2016
+	work, err := store.CreateManualWork(CreateManualWorkInput{
+		Category:  "game",
+		Status:    "planned",
+		Title:     "Persona 5",
+		Year:      &y2016,
+		Creators:  []string{"Atlus"},
+		Platforms: []string{"PC"},
+	})
+	if err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+
+	// 1. Đổi trạng thái nhanh.
+	updated, err := store.UpdateWorkStatus(work.UUID, "active")
+	if err != nil || updated.Status != "active" {
+		t.Fatalf("UpdateWorkStatus failed: status=%q err=%v", updated.Status, err)
+	}
+
+	// 2. Lưu ghi chú cá nhân.
+	if _, err := store.UpdateWorkNotes(work.UUID, "Đang chơi cung điện thứ 3."); err != nil {
+		t.Fatalf("UpdateWorkNotes failed: %v", err)
+	}
+
+	// 3. Tick / bỏ tick hệ máy trực tiếp.
+	plats, err := store.ToggleWorkPlatform(work.UUID, "Nintendo Switch", true)
+	if err != nil || len(plats) != 2 {
+		t.Fatalf("ToggleWorkPlatform add failed: plats=%+v err=%v", plats, err)
+	}
+	plats, err = store.ToggleWorkPlatform(work.UUID, "PC", false)
+	if err != nil || len(plats) != 1 || plats[0].Name != "Nintendo Switch" {
+		t.Fatalf("ToggleWorkPlatform remove failed: plats=%+v err=%v", plats, err)
+	}
+
+	// 4. Thêm/xóa link & chặn scheme nguy hiểm.
+	if _, err := store.AddWorkLink(work.UUID, "Xấu", "javascript:alert(1)"); err == nil {
+		t.Fatalf("expected javascript: URL to be rejected")
+	}
+	if _, err := store.AddWorkLink(work.UUID, "File", "file:///C:/Windows/win.ini"); err == nil {
+		t.Fatalf("expected file: URL to be rejected")
+	}
+	links, err := store.AddWorkLink(work.UUID, "Wiki", "https://megamitensei.fandom.com/wiki/Persona_5")
+	if err != nil || len(links) != 1 {
+		t.Fatalf("AddWorkLink failed: links=%+v err=%v", links, err)
+	}
+
+	// 5. Chỉnh sửa thông tin đầy đủ.
+	y2019 := 2019
+	edited, oldCovers, err := store.UpdateWork(UpdateWorkInput{
+		UUID:        work.UUID,
+		Status:      "completed",
+		Title:       "Persona 5 Royal",
+		Year:        &y2019,
+		Description: "Bản mở rộng Royal.",
+		CoverAction: "replace",
+		CoverFile:   "p5r_user.png",
+		Aliases:     []string{"P5R"},
+		Creators:    []string{"Atlus"},
+		Platforms:   []string{"PC", "Nintendo Switch"},
+	})
+	if err != nil {
+		t.Fatalf("UpdateWork failed: %v", err)
+	}
+	if len(oldCovers) != 0 || edited.Title != "Persona 5 Royal" || edited.Status != "completed" || edited.CoverFile != "p5r_user.png" {
+		t.Fatalf("unexpected edited detail: %+v", edited)
+	}
+	if edited.Notes != "Đang chơi cung điện thứ 3." || len(edited.Links) != 1 {
+		t.Fatalf("notes or links lost after UpdateWork: notes=%q links=%+v", edited.Notes, edited.Links)
+	}
+
+	// Xóa link.
+	links, err = store.DeleteWorkLink(work.UUID, edited.Links[0].UUID)
+	if err != nil || len(links) != 0 {
+		t.Fatalf("DeleteWorkLink failed: links=%+v err=%v", links, err)
+	}
+
+	// Gắn thử vào 1 Series để kiểm tra xóa tác phẩm tự động gỡ khỏi Series và ghi deleted_works.
+	now := "2026-12-22T16:00:00Z"
+	if _, err := store.DB().Exec(`INSERT INTO series (uuid, name, updated_at) VALUES ('s-p5', 'Persona', ?)`, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`INSERT INTO series_members (series_uuid, work_uuid, role) VALUES ('s-p5', ?, 'Chính')`, work.UUID); err != nil {
+		t.Fatal(err)
+	}
+
+	covers, err := store.DeleteWork(work.UUID)
+	if err != nil {
+		t.Fatalf("DeleteWork failed: %v", err)
+	}
+	if len(covers) != 1 || covers[0] != "p5r_user.png" {
+		t.Fatalf("expected cover p5r_user.png to be returned for cleanup, got %+v", covers)
+	}
+
+	var delCount, memberCount int
+	_ = store.DB().QueryRow(`SELECT COUNT(*) FROM deleted_works WHERE uuid = ?`, work.UUID).Scan(&delCount)
+	_ = store.DB().QueryRow(`SELECT COUNT(*) FROM series_members WHERE work_uuid = ?`, work.UUID).Scan(&memberCount)
+	if delCount != 1 {
+		t.Fatalf("expected work UUID in deleted_works, got %d", delCount)
+	}
+	if memberCount != 0 {
+		t.Fatalf("expected series_members to be removed on delete, got %d", memberCount)
+	}
+}

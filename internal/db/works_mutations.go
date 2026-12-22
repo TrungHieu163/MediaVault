@@ -1,0 +1,497 @@
+package db
+
+import (
+	"database/sql"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// LinkItem lưu một link đọc/xem cá nhân của tác phẩm.
+type LinkItem struct {
+	UUID     string `json:"uuid"`
+	Label    string `json:"label"`
+	URL      string `json:"url"`
+	Position int    `json:"position"`
+}
+
+// UpdateWorkInput chứa dữ liệu cập nhật khi người dùng chỉnh sửa tác phẩm.
+type UpdateWorkInput struct {
+	UUID        string   `json:"uuid"`
+	Status      string   `json:"status"`
+	Title       string   `json:"title"`
+	Year        *int     `json:"year"`
+	Total       *int     `json:"total"`
+	Description string   `json:"description"`
+	CoverAction string   `json:"coverAction"` // "keep" | "replace" | "clear"
+	CoverFile   string   `json:"coverFile"`   // dùng khi CoverAction == "replace"
+	Aliases     []string `json:"aliases"`     // chỉ thay phần origin='user'
+	Creators    []string `json:"creators"`
+	Platforms   []string `json:"platforms"` // chỉ áp dụng cho Game
+}
+
+// ValidateHTTPURL kiểm tra chặt URL chỉ chấp nhận scheme http hoặc https có host hợp lệ.
+func ValidateHTTPURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("đường dẫn không được để trống")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u == nil {
+		return "", fmt.Errorf("đường dẫn không hợp lệ")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("chỉ chấp nhận link bắt đầu bằng http:// hoặc https://")
+	}
+	if strings.TrimSpace(u.Host) == "" {
+		return "", fmt.Errorf("đường dẫn thiếu tên miền hợp lệ")
+	}
+	return u.String(), nil
+}
+
+// UpdateWork cập nhật thông tin tác phẩm và trả về chi tiết mới cùng danh sách file ảnh cũ cần dọn.
+func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		return WorkDetail{}, nil, fmt.Errorf("tên tác phẩm không được để trống")
+	}
+	if !validStatuses[in.Status] {
+		return WorkDetail{}, nil, fmt.Errorf("trạng thái không hợp lệ: %q", in.Status)
+	}
+	if in.Year != nil && (*in.Year < 1900 || *in.Year > 2100) {
+		return WorkDetail{}, nil, fmt.Errorf("năm phải nằm trong khoảng 1900–2100")
+	}
+	if in.Total != nil && *in.Total <= 0 {
+		return WorkDetail{}, nil, fmt.Errorf("số tập/vol phải lớn hơn 0")
+	}
+
+	var category string
+	var oldUserCover sql.NullString
+	var hasSource int
+	err := s.sqlDB.QueryRow(`
+		SELECT
+			w.category,
+			w.cover_file,
+			CASE WHEN ws.work_uuid IS NOT NULL THEN 1 ELSE 0 END
+		FROM works w
+		LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
+		WHERE w.uuid = ?
+	`, in.UUID).Scan(&category, &oldUserCover, &hasSource)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return WorkDetail{}, nil, fmt.Errorf("không tìm thấy tác phẩm để sửa")
+		}
+		return WorkDetail{}, nil, fmt.Errorf("không đọc được tác phẩm: %w", err)
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	titleSearch := NormalizeSearch(title)
+
+	var yearVal any
+	if in.Year != nil {
+		yearVal = *in.Year
+	}
+
+	var descVal any
+	if d := strings.TrimSpace(in.Description); d != "" {
+		descVal = d
+	} else if hasSource == 1 {
+		// Nếu tác phẩm có nguồn mà người dùng cố ý xóa mô tả thì giữ rỗng dạng chuỗi (vẫn khóa).
+		descVal = ""
+	}
+
+	var totalVal any
+	var unitVal any
+	switch category {
+	case "anime":
+		unitVal = "episode"
+		if in.Total != nil {
+			totalVal = *in.Total
+		}
+	case "manga", "novel":
+		if in.Total != nil {
+			totalVal = *in.Total
+			unitVal = "volume"
+		}
+	}
+
+	// Xử lý ảnh bìa sửa tay (giữ nguyên, thay mới, hoặc xóa bản sửa tay).
+	var coverVal any
+	var oldCoversToRemove []string
+	switch in.CoverAction {
+	case "replace":
+		if c := strings.TrimSpace(in.CoverFile); c != "" {
+			coverVal = c
+		}
+		if oldUserCover.Valid && oldUserCover.String != "" && oldUserCover.String != in.CoverFile {
+			oldCoversToRemove = append(oldCoversToRemove, oldUserCover.String)
+		}
+	case "clear":
+		coverVal = nil
+		if oldUserCover.Valid && oldUserCover.String != "" {
+			oldCoversToRemove = append(oldCoversToRemove, oldUserCover.String)
+		}
+	default: // "keep"
+		if oldUserCover.Valid && oldUserCover.String != "" {
+			coverVal = oldUserCover.String
+		}
+	}
+
+	tx, err := s.sqlDB.Begin()
+	if err != nil {
+		return WorkDetail{}, nil, fmt.Errorf("không thể bắt đầu giao dịch cập nhật: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	creatorsLocked := 0
+	if hasSource == 1 {
+		creatorsLocked = 1
+	}
+
+	_, err = tx.Exec(`
+		UPDATE works
+		SET status = ?,
+		    title = ?,
+		    title_search = ?,
+		    year = ?,
+		    description = ?,
+		    cover_file = ?,
+		    total = ?,
+		    unit = ?,
+		    creators_locked = CASE WHEN ? = 1 THEN 1 ELSE creators_locked END,
+		    updated_at = ?
+		WHERE uuid = ?
+	`, in.Status, title, titleSearch, yearVal, descVal, coverVal, totalVal, unitVal, creatorsLocked, now, in.UUID)
+	if err != nil {
+		return WorkDetail{}, nil, fmt.Errorf("không thể cập nhật tác phẩm: %w", err)
+	}
+
+	// Cập nhật tên phụ do người dùng tự thêm (giữ nguyên tên phụ từ nguồn nếu có).
+	if _, err := tx.Exec(`DELETE FROM aliases WHERE work_uuid = ? AND origin = 'user'`, in.UUID); err != nil {
+		return WorkDetail{}, nil, fmt.Errorf("không thể cập nhật tên phụ: %w", err)
+	}
+	seenAliases := map[string]bool{}
+	for _, raw := range in.Aliases {
+		alias := strings.TrimSpace(raw)
+		if alias == "" {
+			continue
+		}
+		key := strings.ToLower(alias)
+		if seenAliases[key] {
+			continue
+		}
+		seenAliases[key] = true
+		if _, err := tx.Exec(`
+			INSERT OR IGNORE INTO aliases (work_uuid, name, search, origin)
+			VALUES (?, ?, ?, 'user')
+		`, in.UUID, alias, NormalizeSearch(alias)); err != nil {
+			return WorkDetail{}, nil, fmt.Errorf("không thể lưu tên phụ %q: %w", alias, err)
+		}
+	}
+
+	// Cập nhật Studio / Tác giả (origin='user', giữ nguyên origin='source' để hoàn tác offline sau này).
+	if _, err := tx.Exec(`DELETE FROM work_creators WHERE work_uuid = ? AND origin = 'user'`, in.UUID); err != nil {
+		return WorkDetail{}, nil, fmt.Errorf("không thể cập nhật studio/tác giả: %w", err)
+	}
+	seenCreators := map[string]bool{}
+	for _, raw := range in.Creators {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if seenCreators[key] {
+			continue
+		}
+		seenCreators[key] = true
+
+		creatorID, err := upsertCreatorTx(tx, name)
+		if err != nil {
+			return WorkDetail{}, nil, fmt.Errorf("không thể lưu studio/tác giả %q: %w", name, err)
+		}
+		if _, err := tx.Exec(`
+			INSERT OR IGNORE INTO work_creators (work_uuid, creator_id, origin)
+			VALUES (?, ?, 'user')
+		`, in.UUID, creatorID); err != nil {
+			return WorkDetail{}, nil, fmt.Errorf("không thể gắn studio/tác giả %q: %w", name, err)
+		}
+	}
+
+	// Cập nhật Hệ máy đã chơi (chỉ Game): giữ nguyên máy from_source=1 (chỉ đổi played), cập nhật máy nhập tay.
+	if category == "game" {
+		if _, err := tx.Exec(`UPDATE work_platforms SET played = 0 WHERE work_uuid = ?`, in.UUID); err != nil {
+			return WorkDetail{}, nil, fmt.Errorf("không thể cập nhật hệ máy: %w", err)
+		}
+		if _, err := tx.Exec(`DELETE FROM work_platforms WHERE work_uuid = ? AND from_source = 0`, in.UUID); err != nil {
+			return WorkDetail{}, nil, fmt.Errorf("không thể dọn hệ máy cũ: %w", err)
+		}
+		seenPlat := map[string]bool{}
+		for _, raw := range in.Platforms {
+			plat := strings.TrimSpace(raw)
+			if plat == "" {
+				continue
+			}
+			key := strings.ToLower(plat)
+			if seenPlat[key] {
+				continue
+			}
+			seenPlat[key] = true
+
+			if _, err := tx.Exec(`
+				INSERT INTO work_platforms (work_uuid, name, from_source, played)
+				VALUES (?, ?, 0, 1)
+				ON CONFLICT(work_uuid, name) DO UPDATE SET played = 1
+			`, in.UUID, plat); err != nil {
+				return WorkDetail{}, nil, fmt.Errorf("không thể lưu hệ máy %q: %w", plat, err)
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return WorkDetail{}, nil, fmt.Errorf("không thể hoàn tất cập nhật tác phẩm: %w", err)
+	}
+
+	detail, err := s.GetWorkDetail(in.UUID)
+	if err != nil {
+		return WorkDetail{}, oldCoversToRemove, err
+	}
+	return detail, oldCoversToRemove, nil
+}
+
+// UpdateWorkStatus đổi nhanh trạng thái tác phẩm và cập nhật updated_at.
+func (s *Store) UpdateWorkStatus(workUUID, status string) (WorkDetail, error) {
+	if !validStatuses[status] {
+		return WorkDetail{}, fmt.Errorf("trạng thái không hợp lệ: %q", status)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	res, err := s.sqlDB.Exec(`UPDATE works SET status = ?, updated_at = ? WHERE uuid = ?`, status, now, workUUID)
+	if err != nil {
+		return WorkDetail{}, fmt.Errorf("không thể đổi trạng thái: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return WorkDetail{}, fmt.Errorf("không tìm thấy tác phẩm")
+	}
+	return s.GetWorkDetail(workUUID)
+}
+
+// UpdateWorkNotes tự lưu ghi chú cá nhân và trả về updated_at mới.
+func (s *Store) UpdateWorkNotes(workUUID, notes string) (string, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	res, err := s.sqlDB.Exec(`UPDATE works SET notes = ?, updated_at = ? WHERE uuid = ?`, notes, now, workUUID)
+	if err != nil {
+		return "", fmt.Errorf("không thể lưu ghi chú: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return "", fmt.Errorf("không tìm thấy tác phẩm")
+	}
+	return now, nil
+}
+
+// ToggleWorkPlatform tick/bỏ tick hoặc thêm mới hệ máy đã chơi trực tiếp ở Detail Pane (chỉ Game).
+func (s *Store) ToggleWorkPlatform(workUUID, name string, played bool) ([]PlatformItem, error) {
+	plat := strings.TrimSpace(name)
+	if plat == "" {
+		return nil, fmt.Errorf("tên hệ máy không được để trống")
+	}
+
+	var category string
+	if err := s.sqlDB.QueryRow(`SELECT category FROM works WHERE uuid = ?`, workUUID).Scan(&category); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, fmt.Errorf("không tìm thấy tác phẩm")
+		}
+		return nil, err
+	}
+	if category != "game" {
+		return nil, fmt.Errorf("hệ máy đã chơi chỉ áp dụng cho mục Game")
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	tx, err := s.sqlDB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if played {
+		_, err = tx.Exec(`
+			INSERT INTO work_platforms (work_uuid, name, from_source, played)
+			VALUES (?, ?, 0, 1)
+			ON CONFLICT(work_uuid, name) DO UPDATE SET played = 1
+		`, workUUID, plat)
+	} else {
+		// Nếu là hệ máy từ nguồn thì giữ dòng với played=0; nếu nhập tay thì xóa gọn.
+		_, err = tx.Exec(`
+			UPDATE work_platforms SET played = 0
+			WHERE work_uuid = ? AND name = ? AND from_source = 1
+		`, workUUID, plat)
+		if err == nil {
+			_, err = tx.Exec(`
+				DELETE FROM work_platforms
+				WHERE work_uuid = ? AND name = ? AND from_source = 0
+			`, workUUID, plat)
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("không thể cập nhật hệ máy: %w", err)
+	}
+
+	if _, err := tx.Exec(`UPDATE works SET updated_at = ? WHERE uuid = ?`, now, workUUID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	detail, err := s.GetWorkDetail(workUUID)
+	if err != nil {
+		return nil, err
+	}
+	return detail.Platforms, nil
+}
+
+// AddWorkLink thêm một link cá nhân (chỉ nhận http/https) vào tác phẩm.
+func (s *Store) AddWorkLink(workUUID, label, rawURL string) ([]LinkItem, error) {
+	validURL, err := ValidateHTTPURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	tx, err := s.sqlDB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	var nextPos int
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(position), 0) + 1 FROM links WHERE work_uuid = ?`, workUUID).Scan(&nextPos); err != nil {
+		return nil, err
+	}
+
+	linkUUID := uuid.NewString()
+	if _, err := tx.Exec(`
+		INSERT INTO links (uuid, work_uuid, label, url, position)
+		VALUES (?, ?, ?, ?, ?)
+	`, linkUUID, workUUID, strings.TrimSpace(label), validURL, nextPos); err != nil {
+		return nil, fmt.Errorf("không thể lưu link cá nhân: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE works SET updated_at = ? WHERE uuid = ?`, now, workUUID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	return s.listWorkLinks(workUUID)
+}
+
+// DeleteWorkLink xóa một link cá nhân khỏi tác phẩm.
+func (s *Store) DeleteWorkLink(workUUID, linkUUID string) ([]LinkItem, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	tx, err := s.sqlDB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if _, err := tx.Exec(`DELETE FROM links WHERE uuid = ? AND work_uuid = ?`, linkUUID, workUUID); err != nil {
+		return nil, fmt.Errorf("không thể xóa link cá nhân: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE works SET updated_at = ? WHERE uuid = ?`, now, workUUID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	return s.listWorkLinks(workUUID)
+}
+
+func (s *Store) listWorkLinks(workUUID string) ([]LinkItem, error) {
+	rows, err := s.sqlDB.Query(`
+		SELECT uuid, label, url, position
+		FROM links
+		WHERE work_uuid = ?
+		ORDER BY position ASC, uuid ASC
+	`, workUUID)
+	if err != nil {
+		return nil, fmt.Errorf("không thể đọc link cá nhân: %w", err)
+	}
+	defer rows.Close()
+
+	items := []LinkItem{}
+	for rows.Next() {
+		var l LinkItem
+		if err := rows.Scan(&l.UUID, &l.Label, &l.URL, &l.Position); err != nil {
+			return nil, err
+		}
+		items = append(items, l)
+	}
+	return items, rows.Err()
+}
+
+// DeleteWork xóa tác phẩm, tự động gỡ khỏi Series (CASCADE), ghi nhận vào deleted_works
+// và trả về danh sách file ảnh bìa cần xóa khỏi data/covers/.
+func (s *Store) DeleteWork(workUUID string) ([]string, error) {
+	var userCover, sourceCover sql.NullString
+	err := s.sqlDB.QueryRow(`
+		SELECT w.cover_file, ws.cover_file
+		FROM works w
+		LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
+		WHERE w.uuid = ?
+	`, workUUID).Scan(&userCover, &sourceCover)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, fmt.Errorf("không tìm thấy tác phẩm để xóa")
+		}
+		return nil, fmt.Errorf("không đọc được tác phẩm để xóa: %w", err)
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	tx, err := s.sqlDB.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("không thể bắt đầu giao dịch xóa: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if _, err := tx.Exec(`
+		INSERT INTO deleted_works (uuid, deleted_at)
+		VALUES (?, ?)
+		ON CONFLICT(uuid) DO UPDATE SET deleted_at = excluded.deleted_at
+	`, workUUID, now); err != nil {
+		return nil, fmt.Errorf("không thể ghi nhận mục đã xóa: %w", err)
+	}
+
+	if _, err := tx.Exec(`DELETE FROM works WHERE uuid = ?`, workUUID); err != nil {
+		return nil, fmt.Errorf("không thể xóa tác phẩm: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("không thể hoàn tất xóa tác phẩm: %w", err)
+	}
+
+	var covers []string
+	if userCover.Valid && userCover.String != "" {
+		covers = append(covers, userCover.String)
+	}
+	if sourceCover.Valid && sourceCover.String != "" && sourceCover.String != userCover.String {
+		covers = append(covers, sourceCover.String)
+	}
+	return covers, nil
+}

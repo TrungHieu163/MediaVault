@@ -11,11 +11,19 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-export type IconName = "plus" | "close" | "image" | "upload" | "trash" | "alert";
+export type IconName =
+  | "plus"
+  | "close"
+  | "image"
+  | "upload"
+  | "trash"
+  | "alert"
+  | "edit"
+  | "externalLink";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-// Icon nét mảnh đơn sắc kiểu Lucide (stroke-width 1.5, cỡ 14px).
+// Icon nét mảnh đơn sắc kiểu Lucide (stroke-width 1.5, cỡ 13px–14px).
 const ICON_PATHS: Record<IconName, string[]> = {
   plus: ["M12 5v14", "M5 12h14"],
   close: ["M18 6 6 18", "M6 6l12 12"],
@@ -34,6 +42,15 @@ const ICON_PATHS: Record<IconName, string[]> = {
     "M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z",
     "M12 9v4",
     "M12 17h.01",
+  ],
+  edit: [
+    "M12 20h9",
+    "M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z",
+  ],
+  externalLink: [
+    "M15 3h6v6",
+    "M10 14 21 3",
+    "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6",
   ],
 };
 

@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"mediavault/internal/db"
 	"mediavault/internal/paths"
@@ -29,6 +32,21 @@ type CreateManualRequest struct {
 	Year         *int     `json:"year"`
 	Total        *int     `json:"total"`
 	Description  string   `json:"description"`
+	CoverDataURL string   `json:"coverDataUrl"`
+	Aliases      []string `json:"aliases"`
+	Creators     []string `json:"creators"`
+	Platforms    []string `json:"platforms"`
+}
+
+// UpdateWorkRequest là dữ liệu giao diện gửi lên khi chỉnh sửa thông tin tác phẩm.
+type UpdateWorkRequest struct {
+	UUID         string   `json:"uuid"`
+	Status       string   `json:"status"`
+	Title        string   `json:"title"`
+	Year         *int     `json:"year"`
+	Total        *int     `json:"total"`
+	Description  string   `json:"description"`
+	CoverAction  string   `json:"coverAction"` // "keep" | "replace" | "clear"
 	CoverDataURL string   `json:"coverDataUrl"`
 	Aliases      []string `json:"aliases"`
 	Creators     []string `json:"creators"`
@@ -116,11 +134,95 @@ func (a *App) CreateManualWork(req CreateManualRequest) (db.WorkDetail, error) {
 		Platforms:   req.Platforms,
 	})
 	if err != nil {
-		// Dọn file ảnh vừa lưu nếu ghi DB thất bại để tránh rác trong data/covers/.
 		if coverFile != "" {
 			_ = os.Remove(filepath.Join(a.paths.CoversDir, coverFile))
 		}
 		return db.WorkDetail{}, err
 	}
 	return detail, nil
+}
+
+// UpdateWork cập nhật thông tin tác phẩm và quản lý file ảnh bìa mới/cũ.
+func (a *App) UpdateWork(req UpdateWorkRequest) (db.WorkDetail, error) {
+	var newCoverFile string
+	if req.CoverAction == "replace" {
+		// Thêm dấu thời gian ngắn vào tên file để tránh trình duyệt/WebView giữ ảnh cũ trong cache.
+		suffix := fmt.Sprintf("user_%d", time.Now().UnixMilli())
+		saved, err := saveBase64Cover(a.paths.CoversDir, req.UUID, suffix, req.CoverDataURL)
+		if err != nil {
+			return db.WorkDetail{}, err
+		}
+		newCoverFile = saved
+	}
+
+	detail, oldCovers, err := a.store.UpdateWork(db.UpdateWorkInput{
+		UUID:        req.UUID,
+		Status:      req.Status,
+		Title:       req.Title,
+		Year:        req.Year,
+		Total:       req.Total,
+		Description: req.Description,
+		CoverAction: req.CoverAction,
+		CoverFile:   newCoverFile,
+		Aliases:     req.Aliases,
+		Creators:    req.Creators,
+		Platforms:   req.Platforms,
+	})
+	if err != nil {
+		if newCoverFile != "" {
+			_ = os.Remove(filepath.Join(a.paths.CoversDir, newCoverFile))
+		}
+		return db.WorkDetail{}, err
+	}
+
+	removeCoverFiles(a.paths.CoversDir, oldCovers)
+	return detail, nil
+}
+
+// UpdateWorkStatus đổi nhanh trạng thái tác phẩm.
+func (a *App) UpdateWorkStatus(workUUID, status string) (db.WorkDetail, error) {
+	return a.store.UpdateWorkStatus(workUUID, status)
+}
+
+// UpdateWorkNotes tự lưu ghi chú cá nhân của tác phẩm.
+func (a *App) UpdateWorkNotes(workUUID, notes string) (string, error) {
+	return a.store.UpdateWorkNotes(workUUID, notes)
+}
+
+// ToggleWorkPlatform đánh dấu hoặc bỏ đánh dấu hệ máy đã chơi cho Game.
+func (a *App) ToggleWorkPlatform(workUUID, name string, played bool) ([]db.PlatformItem, error) {
+	return a.store.ToggleWorkPlatform(workUUID, name, played)
+}
+
+// AddWorkLink thêm link cá nhân (chỉ nhận http/https).
+func (a *App) AddWorkLink(workUUID, label, rawURL string) ([]db.LinkItem, error) {
+	return a.store.AddWorkLink(workUUID, label, rawURL)
+}
+
+// DeleteWorkLink xóa link cá nhân.
+func (a *App) DeleteWorkLink(workUUID, linkUUID string) ([]db.LinkItem, error) {
+	return a.store.DeleteWorkLink(workUUID, linkUUID)
+}
+
+// DeleteWork xóa tác phẩm, ghi nhận vào deleted_works và dọn ảnh bìa cục bộ.
+func (a *App) DeleteWork(workUUID string) error {
+	covers, err := a.store.DeleteWork(workUUID)
+	if err != nil {
+		return err
+	}
+	removeCoverFiles(a.paths.CoversDir, covers)
+	return nil
+}
+
+// OpenExternalURL mở link bằng trình duyệt mặc định sau khi kiểm tra chỉ là http hoặc https.
+func (a *App) OpenExternalURL(rawURL string) error {
+	validURL, err := db.ValidateHTTPURL(rawURL)
+	if err != nil {
+		return err
+	}
+	if a.ctx == nil {
+		return fmt.Errorf("ứng dụng chưa sẵn sàng để mở trình duyệt")
+	}
+	runtime.BrowserOpenURL(a.ctx, validURL)
+	return nil
 }

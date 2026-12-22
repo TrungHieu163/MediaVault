@@ -46,6 +46,28 @@
   background: var(--bg-hover);
 }
 
+.btn-danger {
+  background: #8B3A3A;
+  border-color: #8B3A3A;
+  color: #FFFFFF;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #773030;
+  border-color: #773030;
+}
+
+.btn-ghost-danger {
+  background: var(--bg-elev);
+  color: var(--text-sub);
+}
+
+.btn-ghost-danger:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--status-dropped);
+  color: #E2A3A3;
+}
+
 .icon-btn {
   display: inline-flex;
   align-items: center;
@@ -230,18 +252,186 @@
   line-height: 1.45;
 }
 
-.detail-status-row {
-  margin-top: 6px;
+.detail-actions {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.status-select-wrap {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 4px 9px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.status-select-wrap:focus-within {
+  border-color: var(--accent);
+}
+
+.status-select-inline {
+  border: none;
+  background: transparent;
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+  padding-right: 4px;
+}
+
+.status-select-inline option {
+  background: var(--bg-panel);
+  color: var(--text-main);
+}
+
+/* Hệ máy tick trực tiếp trong Detail Pane */
+.plat-add-form {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.plat-add-form .input {
+  height: 26px;
+  padding: 3px 7px;
+  font-size: 11.5px;
+}
+
+/* Link cá nhân trong Detail Pane */
+.link-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.link-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 4px 8px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.link-open-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  padding: 2px 0;
+}
+
+.link-open-btn:hover {
+  text-decoration: underline;
+}
+
+.link-open-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.link-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.link-add-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+}
+
+.link-add-form .input {
+  height: 26px;
+  padding: 3px 7px;
+  font-size: 11.5px;
+}
+
+.link-error {
+  font-size: 11.5px;
+  color: #E2A3A3;
+}
+
+/* Ghi chú cá nhân tự lưu */
+.notes-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.notes-header .panel-block-title {
+  margin: 0;
+}
+
+.notes-status {
+  font-size: 11px;
+  color: var(--text-mute);
+}
+
+.notes-status.error {
+  color: #E2A3A3;
+}
+
+.notes-textarea {
+  width: 100%;
+  min-height: 110px;
+  padding: 9px 11px;
   border-radius: 3px;
   border: 1px solid var(--border);
   background: var(--bg-panel);
   color: var(--text-main);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.55;
+  resize: vertical;
+  outline: none;
+}
+
+.notes-textarea:focus {
+  border-color: var(--accent);
+}
+
+.modal-sm {
+  max-width: 440px;
+}
+
+.confirm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.confirm-text {
+  margin: 0;
+  color: var(--text-main);
+  line-height: 1.5;
+}
+
+.confirm-sub {
+  margin: 0;
   font-size: 12px;
-  width: fit-content;
+  color: var(--text-mute);
+  line-height: 1.45;
 }
 
 /* Thân 2 cột kiểu Playnite — tự xếp thành 1 cột khi Detail Pane < 640px */

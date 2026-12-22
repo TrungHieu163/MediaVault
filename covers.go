@@ -122,3 +122,14 @@ func extensionForImageMIME(mime string) (string, bool) {
 		return "", false
 	}
 }
+
+// removeCoverFiles xóa an toàn các file ảnh bìa nằm ngay trong data/covers/ (bỏ qua nếu không tồn tại).
+func removeCoverFiles(coversDir string, filenames []string) {
+	for _, raw := range filenames {
+		name := strings.TrimSpace(raw)
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(coversDir, name))
+	}
+}

@@ -11,8 +11,10 @@ import {
   CountsSummary,
   coverUrl,
   creatorLabel,
+  displayLinkLabel,
   formatLocalDate,
   formatTotalLabel,
+  MANUAL_GAME_PLATFORMS,
   sameCreatorHeading,
   sourceLabel,
   STATUS_IDS,
@@ -24,7 +26,9 @@ import {
   yearLabel,
 } from "./api/client";
 import { openManualAddModal } from "./ui/addModal";
+import { openConfirmDeleteModal } from "./ui/confirmModal";
 import { createIcon, el } from "./ui/dom";
+import { openEditModal } from "./ui/editModal";
 
 interface AppState {
   version: string;
@@ -60,6 +64,15 @@ let sidebarNavEl: HTMLElement;
 let statusTabsEl: HTMLElement;
 let masterListEl: HTMLElement;
 let detailPaneEl: HTMLElement;
+
+// Trạng thái tự lưu ghi chú để đảm bảo lưu trước khi chuyển tác phẩm khác.
+let pendingNotesFlush: (() => Promise<void>) | null = null;
+
+async function flushPendingNotes(): Promise<void> {
+  if (pendingNotesFlush) {
+    await pendingNotesFlush();
+  }
+}
 
 function buildShell(root: HTMLElement): void {
   const shell = el("div", "shell");
@@ -114,7 +127,7 @@ function openAddDialog(): void {
     defaultCategory,
     defaultStatus,
     onCreated: async (created) => {
-      // Nếu đang lọc ở mục/trạng thái/tác giả khác với tác phẩm vừa tạo, mở đúng ngữ cảnh để thấy ngay.
+      await flushPendingNotes();
       state.activeCreator = "";
       if (state.activeCategory !== "all" && state.activeCategory !== created.category) {
         state.activeCategory = created.category;
@@ -152,10 +165,11 @@ function renderSidebar(): void {
       el("span", undefined, item.label),
       el("span", "nav-count", String(item.count))
     );
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
       if (state.activeCategory === item.id) return;
+      await flushPendingNotes();
       state.activeCategory = item.id;
-      void refreshLibrary();
+      await refreshLibrary();
     });
     frag.append(btn);
   }
@@ -189,10 +203,11 @@ function renderStatusTabs(): void {
       el("span", undefined, tab.label),
       el("span", "status-tab-count", String(tab.count))
     );
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
       if (state.activeStatus === tab.id) return;
+      await flushPendingNotes();
       state.activeStatus = tab.id;
-      void refreshLibrary();
+      await refreshLibrary();
     });
     frag.append(btn);
   }
@@ -214,9 +229,10 @@ function renderMasterList(): void {
     txt.title = state.activeCreator;
     const clearBtn = el("button", "active-filter-clear", "Bỏ lọc");
     clearBtn.type = "button";
-    clearBtn.addEventListener("click", () => {
+    clearBtn.addEventListener("click", async () => {
+      await flushPendingNotes();
       state.activeCreator = "";
-      void refreshLibrary();
+      await refreshLibrary();
     });
     bar.append(txt, clearBtn);
     frag.append(bar);
@@ -283,9 +299,10 @@ function renderMasterList(): void {
     dot.title = statusLabel(item.status, item.category);
 
     row.append(info, dot);
-    row.addEventListener("click", () => {
+    row.addEventListener("click", async () => {
       if (state.selectedUUID === item.uuid) return;
-      void selectWork(item.uuid);
+      await flushPendingNotes();
+      await selectWork(item.uuid);
     });
     frag.append(row);
   }
@@ -294,6 +311,8 @@ function renderMasterList(): void {
 }
 
 function renderDetailPane(): void {
+  pendingNotesFlush = null;
+
   const work = state.selectedDetail;
   if (!work) {
     const empty = el("div", "empty-state");
@@ -303,7 +322,7 @@ function renderDetailPane(): void {
         el(
           "p",
           "empty-state-desc",
-          "Nhấn nút \"+ Thêm\" ở góc trên phải để nhập tay Game, Anime, Manga hoặc Novel (hỗ trợ dán ảnh bìa trực tiếp bằng Ctrl+V)."
+          "Nhấn nút \"+ Thêm\" ở góc trên phải để thêm tác phẩm đầu tiên."
         )
       );
     } else {
@@ -318,7 +337,7 @@ function renderDetailPane(): void {
 
   const wrap = el("div", "detail-wrap");
 
-  // Phần đầu phẳng: bìa 130x195 + metadata 1 dòng + tiêu đề 20px + tên phụ + trạng thái
+  // Phần đầu phẳng: bìa 130x195 + metadata 1 dòng + tiêu đề 20px + tên phụ + dãy nút hành động
   const header = el("div", "detail-header");
 
   if (work.coverFile) {
@@ -328,7 +347,7 @@ function renderDetailPane(): void {
     header.append(cover);
   } else {
     const ph = el("div", "detail-cover-placeholder");
-    ph.append(createIcon("image", 22), el("span", undefined, "Chưa có ảnh bìa"));
+    ph.append(createIcon("image", 22), el("span", undefined, "Chưa có bìa"));
     header.append(ph);
   }
 
@@ -355,12 +374,70 @@ function renderDetailPane(): void {
     );
   }
 
-  const statusRow = el("div", "detail-status-row");
-  statusRow.append(
-    el("span", `status-dot status-dot-${work.status}`),
-    el("span", undefined, statusLabel(work.status, work.category))
-  );
-  headInfo.append(statusRow);
+  // Dãy nút hành động nằm ngang: Dropdown trạng thái · Chỉnh sửa · Xóa
+  const actionBar = el("div", "detail-actions");
+
+  const statusWrap = el("div", "status-select-wrap");
+  const statusDot = el("span", `status-dot status-dot-${work.status}`);
+  const statusSelect = el("select", "status-select-inline");
+  statusSelect.title = "Đổi trạng thái";
+  for (const st of STATUS_IDS) {
+    const opt = el("option", undefined, statusLabel(st, work.category));
+    opt.value = st;
+    if (st === work.status) opt.selected = true;
+    statusSelect.append(opt);
+  }
+  statusSelect.addEventListener("change", async () => {
+    const nextStatus = statusSelect.value as WorkStatus;
+    statusSelect.disabled = true;
+    try {
+      await flushPendingNotes();
+      const updated = await api.updateWorkStatus(work.uuid, nextStatus);
+      state.selectedDetail = updated;
+      await refreshLibrary(updated.uuid);
+    } catch (err) {
+      statusSelect.value = work.status;
+      statusSelect.disabled = false;
+      alert(err instanceof Error ? err.message : "Không thể đổi trạng thái.");
+    }
+  });
+  statusWrap.append(statusDot, statusSelect);
+
+  const editBtn = el("button", "btn btn-ghost");
+  editBtn.type = "button";
+  editBtn.append(createIcon("edit", 13), el("span", undefined, "Chỉnh sửa"));
+  editBtn.addEventListener("click", async () => {
+    await flushPendingNotes();
+    openEditModal({
+      work: state.selectedDetail ?? work,
+      onUpdated: async (updated) => {
+        state.selectedDetail = updated;
+        await refreshLibrary(updated.uuid);
+      },
+    });
+  });
+
+  const deleteBtn = el("button", "btn btn-ghost-danger");
+  deleteBtn.type = "button";
+  deleteBtn.append(createIcon("trash", 13), el("span", undefined, "Xóa"));
+  deleteBtn.addEventListener("click", () => {
+    openConfirmDeleteModal({
+      workTitle: work.title,
+      onConfirm: async () => {
+        pendingNotesFlush = null;
+        const currentIdx = state.works.findIndex((w) => w.uuid === work.uuid);
+        const nextCandidate =
+          state.works[currentIdx + 1]?.uuid ?? state.works[currentIdx - 1]?.uuid;
+        await api.deleteWork(work.uuid);
+        state.selectedUUID = null;
+        state.selectedDetail = null;
+        await refreshLibrary(nextCandidate);
+      },
+    });
+  });
+
+  actionBar.append(statusWrap, editBtn, deleteBtn);
+  headInfo.append(actionBar);
 
   header.append(headInfo);
   wrap.append(header);
@@ -368,9 +445,10 @@ function renderDetailPane(): void {
   // Phần thân 2 cột kiểu Playnite (cột trái 260px Key-Value, cột phải 1fr)
   const body = el("div", "detail-body");
 
-  // Cột trái
+  // === Cột trái ===
   const side = el("div", "detail-side");
 
+  // 1. Thông tin cơ bản
   const infoBlock = el("section");
   infoBlock.append(el("h2", "panel-block-title", "Thông tin cơ bản"));
   const kv = el("dl", "kv-list");
@@ -392,7 +470,7 @@ function renderDetailPane(): void {
   infoBlock.append(kv);
   side.append(infoBlock);
 
-  // Hãng phát triển (Game) / Studio (Anime) / Tác giả (Manga, Novel) — bấm để lọc toàn thư viện
+  // 2. Studio (Game, Anime) / Tác giả (Manga, Novel)
   const creatorBlock = el("section");
   creatorBlock.append(el("h2", "panel-block-title", creatorLabel(work.category)));
   if (work.creators.length > 0) {
@@ -404,16 +482,16 @@ function renderDetailPane(): void {
       btn.title = isFiltered
         ? "Bấm để bỏ lọc"
         : `Xem tất cả tác phẩm của ${name}`;
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", async () => {
+        await flushPendingNotes();
         if (isFiltered) {
           state.activeCreator = "";
         } else {
           state.activeCreator = name;
-          // Mở rộng sang Tất cả mục/trạng thái để thấy đủ các tác phẩm cùng tác giả/studio.
           state.activeCategory = "all";
           state.activeStatus = "all";
         }
-        void refreshLibrary(work.uuid);
+        await refreshLibrary(work.uuid);
       });
       chips.append(btn);
     }
@@ -423,37 +501,202 @@ function renderDetailPane(): void {
   }
   side.append(creatorBlock);
 
+  // 3. Hệ máy đã chơi (chỉ Game — tick trực tiếp + thêm nhanh)
   if (work.category === "game") {
     const platBlock = el("section");
     platBlock.append(el("h2", "panel-block-title", "Hệ máy đã chơi"));
-    const played = work.platforms.filter((p) => p.played);
-    if (played.length > 0) {
-      const chips = el("div", "chip-list");
-      for (const p of played) {
-        chips.append(el("span", "chip", p.name));
+
+    const platContainer = el("div", "platform-checks");
+    const renderPlatforms = () => {
+      const playedMap = new Map<string, boolean>();
+      const displayNames: string[] = [];
+      const seen = new Set<string>();
+
+      for (const p of work.platforms) {
+        const key = p.name.toLowerCase();
+        playedMap.set(key, p.played);
+        if (!seen.has(key)) {
+          seen.add(key);
+          displayNames.push(p.name);
+        }
       }
-      platBlock.append(chips);
-    } else {
-      platBlock.append(el("div", "muted-text", "Chưa đánh dấu hệ máy nào."));
-    }
+      for (const def of MANUAL_GAME_PLATFORMS) {
+        const key = def.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          displayNames.push(def);
+        }
+      }
+
+      const pFrag = document.createDocumentFragment();
+      for (const name of displayNames) {
+        const lbl = el("label", "checkbox-chip");
+        const cb = el("input");
+        cb.type = "checkbox";
+        cb.checked = playedMap.get(name.toLowerCase()) === true;
+        cb.addEventListener("change", async () => {
+          cb.disabled = true;
+          try {
+            work.platforms = await api.toggleWorkPlatform(work.uuid, name, cb.checked);
+            renderPlatforms();
+          } catch (err) {
+            cb.checked = !cb.checked;
+            cb.disabled = false;
+            alert(err instanceof Error ? err.message : "Không thể cập nhật hệ máy.");
+          }
+        });
+        lbl.append(cb, el("span", undefined, name));
+        pFrag.append(lbl);
+      }
+      platContainer.replaceChildren(pFrag);
+    };
+    renderPlatforms();
+
+    const addPlatForm = el("form", "plat-add-form");
+    const addPlatInput = el("input", "input");
+    addPlatInput.type = "text";
+    addPlatInput.placeholder = "Thêm hệ máy...";
+    const addPlatBtn = el("button", "btn btn-ghost btn-sm", "Thêm");
+    addPlatBtn.type = "submit";
+    addPlatForm.append(addPlatInput, addPlatBtn);
+    addPlatForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = addPlatInput.value.trim();
+      if (!name) return;
+      addPlatBtn.disabled = true;
+      try {
+        work.platforms = await api.toggleWorkPlatform(work.uuid, name, true);
+        addPlatInput.value = "";
+        renderPlatforms();
+      } catch (err) {
+        alert(err instanceof Error ? err.message : "Không thể thêm hệ máy.");
+      } finally {
+        addPlatBtn.disabled = false;
+      }
+    });
+
+    platBlock.append(platContainer, addPlatForm);
     side.append(platBlock);
   }
 
+  // 4. Link cá nhân (xem / thêm / xóa nhanh, mở bằng trình duyệt mặc định)
+  const linkBlock = el("section");
+  linkBlock.append(el("h2", "panel-block-title", "Link cá nhân"));
+
+  const linkListEl = el("div", "link-list");
+  const linkErrEl = el("div", "link-error");
+  linkErrEl.hidden = true;
+
+  const renderLinks = () => {
+    if (work.links.length === 0) {
+      linkListEl.replaceChildren(el("div", "muted-text", "Chưa có link nào."));
+      return;
+    }
+    const lFrag = document.createDocumentFragment();
+    for (const item of work.links) {
+      const row = el("div", "link-row");
+      const openBtn = el("button", "link-open-btn");
+      openBtn.type = "button";
+      openBtn.title = item.url;
+      openBtn.append(
+        createIcon("externalLink", 12),
+        el("span", "link-open-text", displayLinkLabel(item))
+      );
+      openBtn.addEventListener("click", async () => {
+        linkErrEl.hidden = true;
+        try {
+          await api.openExternalURL(item.url);
+        } catch (err) {
+          linkErrEl.textContent =
+            err instanceof Error ? err.message : "Không thể mở link.";
+          linkErrEl.hidden = false;
+        }
+      });
+
+      const delLinkBtn = el("button", "icon-btn");
+      delLinkBtn.type = "button";
+      delLinkBtn.title = "Xóa link";
+      delLinkBtn.append(createIcon("close", 12));
+      delLinkBtn.addEventListener("click", async () => {
+        linkErrEl.hidden = true;
+        delLinkBtn.disabled = true;
+        try {
+          work.links = await api.deleteWorkLink(work.uuid, item.uuid);
+          renderLinks();
+        } catch (err) {
+          linkErrEl.textContent =
+            err instanceof Error ? err.message : "Không thể xóa link.";
+          linkErrEl.hidden = false;
+          delLinkBtn.disabled = false;
+        }
+      });
+
+      row.append(openBtn, delLinkBtn);
+      lFrag.append(row);
+    }
+    linkListEl.replaceChildren(lFrag);
+  };
+  renderLinks();
+
+  const linkForm = el("form", "link-add-form");
+  const linkUrlInput = el("input", "input");
+  linkUrlInput.type = "text";
+  linkUrlInput.placeholder = "https://...";
+  const linkAddRow = el("div", "link-add-row");
+  const linkLabelInput = el("input", "input");
+  linkLabelInput.type = "text";
+  linkLabelInput.placeholder = "Nhãn (tùy chọn)";
+  const linkAddBtn = el("button", "btn btn-ghost btn-sm", "Thêm");
+  linkAddBtn.type = "submit";
+  linkAddRow.append(linkLabelInput, linkAddBtn);
+  linkForm.append(linkUrlInput, linkAddRow, linkErrEl);
+
+  linkForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    linkErrEl.hidden = true;
+    const rawUrl = linkUrlInput.value.trim();
+    if (!rawUrl) {
+      linkErrEl.textContent = "Vui lòng dán đường dẫn http:// hoặc https://.";
+      linkErrEl.hidden = false;
+      linkUrlInput.focus();
+      return;
+    }
+    linkAddBtn.disabled = true;
+    try {
+      work.links = await api.addWorkLink(work.uuid, linkLabelInput.value.trim(), rawUrl);
+      linkUrlInput.value = "";
+      linkLabelInput.value = "";
+      renderLinks();
+    } catch (err) {
+      linkErrEl.textContent =
+        err instanceof Error ? err.message : "Link không hợp lệ (chỉ nhận http/https).";
+      linkErrEl.hidden = false;
+    } finally {
+      linkAddBtn.disabled = false;
+    }
+  });
+
+  linkBlock.append(linkListEl, linkForm);
+  side.append(linkBlock);
+
+  // 5. Mốc thời gian
   const timeBlock = el("section");
   timeBlock.append(el("h2", "panel-block-title", "Mốc thời gian"));
   const timeKV = el("dl", "kv-list");
+  const updatedDateDd = el("dd", "mono", formatLocalDate(work.updatedAt));
   timeKV.append(
     el("dt", undefined, "Ngày thêm"),
     el("dd", "mono", formatLocalDate(work.createdAt)),
     el("dt", undefined, "Cập nhật"),
-    el("dd", "mono", formatLocalDate(work.updatedAt))
+    updatedDateDd
   );
   timeBlock.append(timeKV);
   side.append(timeBlock);
 
-  // Cột phải
+  // === Cột phải ===
   const main = el("div", "detail-main");
 
+  // 1. Mô tả / Tóm tắt
   const descBlock = el("section");
   descBlock.append(
     el("h2", "panel-block-title", work.category === "game" ? "Mô tả" : "Tóm tắt")
@@ -465,7 +708,7 @@ function renderDetailPane(): void {
   }
   main.append(descBlock);
 
-  // Tác phẩm khác cùng tác giả / Studio / Hãng phát triển
+  // 2. Cùng Studio / Cùng tác giả
   if (work.sameCreatorWorks.length > 0) {
     const sameBlock = el("section");
     sameBlock.append(
@@ -500,21 +743,72 @@ function renderDetailPane(): void {
       const dot = el("span", `status-dot status-dot-${rel.status}`);
       dot.title = statusLabel(rel.status, rel.category);
       row.append(info, dot);
-      row.addEventListener("click", () => {
-        // Nhảy thẳng sang tác phẩm cùng tác giả/studio đó.
+      row.addEventListener("click", async () => {
+        await flushPendingNotes();
         if (state.activeCategory !== "all" && state.activeCategory !== rel.category) {
           state.activeCategory = "all";
         }
         if (state.activeStatus !== "all" && state.activeStatus !== rel.status) {
           state.activeStatus = "all";
         }
-        void refreshLibrary(rel.uuid);
+        await refreshLibrary(rel.uuid);
       });
       list.append(row);
     }
     sameBlock.append(list);
     main.append(sameBlock);
   }
+
+  // 3. Ghi chú cá nhân (tự lưu sau khi ngừng gõ ~600ms hoặc khi rời ô)
+  const notesBlock = el("section");
+  const notesHeader = el("div", "notes-header");
+  notesHeader.append(el("h2", "panel-block-title", "Ghi chú cá nhân"));
+  const notesStatus = el("span", "notes-status");
+  notesHeader.append(notesStatus);
+
+  const notesArea = el("textarea", "notes-textarea");
+  notesArea.value = work.notes;
+  notesArea.placeholder = "Ghi chú riêng của bạn (tự lưu khi ngừng gõ)...";
+
+  let savedNotes = work.notes;
+  let notesTimer: number | undefined;
+
+  const saveNotesNow = async () => {
+    window.clearTimeout(notesTimer);
+    const current = notesArea.value;
+    if (current === savedNotes) return;
+    notesStatus.classList.remove("error");
+    notesStatus.textContent = "Đang lưu...";
+    try {
+      const updatedAt = await api.updateWorkNotes(work.uuid, current);
+      savedNotes = current;
+      work.notes = current;
+      work.updatedAt = updatedAt;
+      updatedDateDd.textContent = formatLocalDate(updatedAt);
+      notesStatus.textContent = "Đã lưu";
+    } catch (err) {
+      notesStatus.classList.add("error");
+      notesStatus.textContent =
+        err instanceof Error ? `Lỗi: ${err.message}` : "Không lưu được ghi chú";
+    }
+  };
+
+  pendingNotesFlush = saveNotesNow;
+
+  notesArea.addEventListener("input", () => {
+    window.clearTimeout(notesTimer);
+    notesStatus.classList.remove("error");
+    notesStatus.textContent = "Chưa lưu...";
+    notesTimer = window.setTimeout(() => {
+      void saveNotesNow();
+    }, 600);
+  });
+  notesArea.addEventListener("blur", () => {
+    void saveNotesNow();
+  });
+
+  notesBlock.append(notesHeader, notesArea);
+  main.append(notesBlock);
 
   body.append(side, main);
   wrap.append(body);
@@ -591,7 +885,7 @@ async function init(): Promise<void> {
     state.version = info.version;
     versionBadgeEl.textContent = `v${info.version}`;
   } catch {
-    // Nếu chưa có thông tin phiên bản vẫn tiếp tục thử tải thư viện để báo lỗi rõ.
+    // Tiếp tục thử tải thư viện để báo lỗi rõ ràng nếu thiếu cầu nối Wails.
   }
 
   await refreshLibrary();

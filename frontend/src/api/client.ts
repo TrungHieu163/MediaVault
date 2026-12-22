@@ -47,6 +47,13 @@ export interface PlatformItem {
   played: boolean;
 }
 
+export interface LinkItem {
+  uuid: string;
+  label: string;
+  url: string;
+  position: number;
+}
+
 export interface WorkDetail {
   uuid: string;
   category: Category;
@@ -67,6 +74,7 @@ export interface WorkDetail {
   creators: string[];
   sameCreatorWorks: WorkSummary[];
   platforms: PlatformItem[];
+  links: LinkItem[];
   createdAt: string;
   updatedAt: string;
 }
@@ -85,6 +93,20 @@ export interface CreateManualRequest {
   year: number | null;
   total: number | null;
   description: string;
+  coverDataUrl: string;
+  aliases: string[];
+  creators: string[];
+  platforms: string[];
+}
+
+export interface UpdateWorkRequest {
+  uuid: string;
+  status: WorkStatus;
+  title: string;
+  year: number | null;
+  total: number | null;
+  description: string;
+  coverAction: "keep" | "replace" | "clear";
   coverDataUrl: string;
   aliases: string[];
   creators: string[];
@@ -189,6 +211,16 @@ export function formatLocalDate(iso: string): string {
   return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+export function displayLinkLabel(link: LinkItem): string {
+  if (link.label.trim()) return link.label.trim();
+  try {
+    const u = new URL(link.url);
+    return u.hostname.replace(/^www\./, "");
+  } catch {
+    return link.url;
+  }
+}
+
 interface WailsAppAPI {
   GetAppInfo: () => Promise<AppInfo>;
   ListWorks: (category: string, status: string, creator: string) => Promise<WorkSummary[]>;
@@ -196,6 +228,14 @@ interface WailsAppAPI {
   GetCounts: (activeCategory: string) => Promise<CountsSummary>;
   CheckDuplicateTitle: (category: string, title: string) => Promise<WorkSummary[]>;
   CreateManualWork: (req: CreateManualRequest) => Promise<WorkDetail>;
+  UpdateWork: (req: UpdateWorkRequest) => Promise<WorkDetail>;
+  UpdateWorkStatus: (workUUID: string, status: string) => Promise<WorkDetail>;
+  UpdateWorkNotes: (workUUID: string, notes: string) => Promise<string>;
+  ToggleWorkPlatform: (workUUID: string, name: string, played: boolean) => Promise<PlatformItem[]>;
+  AddWorkLink: (workUUID: string, label: string, rawURL: string) => Promise<LinkItem[]>;
+  DeleteWorkLink: (workUUID: string, linkUUID: string) => Promise<LinkItem[]>;
+  DeleteWork: (workUUID: string) => Promise<void>;
+  OpenExternalURL: (rawURL: string) => Promise<void>;
 }
 
 declare global {
@@ -225,4 +265,16 @@ export const api = {
   checkDuplicateTitle: (category: Category, title: string) =>
     getBackend().CheckDuplicateTitle(category, title),
   createManualWork: (req: CreateManualRequest) => getBackend().CreateManualWork(req),
+  updateWork: (req: UpdateWorkRequest) => getBackend().UpdateWork(req),
+  updateWorkStatus: (uuid: string, status: WorkStatus) =>
+    getBackend().UpdateWorkStatus(uuid, status),
+  updateWorkNotes: (uuid: string, notes: string) => getBackend().UpdateWorkNotes(uuid, notes),
+  toggleWorkPlatform: (uuid: string, name: string, played: boolean) =>
+    getBackend().ToggleWorkPlatform(uuid, name, played),
+  addWorkLink: (uuid: string, label: string, rawURL: string) =>
+    getBackend().AddWorkLink(uuid, label, rawURL),
+  deleteWorkLink: (uuid: string, linkUUID: string) =>
+    getBackend().DeleteWorkLink(uuid, linkUUID),
+  deleteWork: (uuid: string) => getBackend().DeleteWork(uuid),
+  openExternalURL: (rawURL: string) => getBackend().OpenExternalURL(rawURL),
 };

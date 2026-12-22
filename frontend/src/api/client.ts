@@ -71,12 +71,37 @@ export interface WorkDetail {
   siteUrl: string;
   syncedAt: string;
   aliases: AliasItem[];
+  tags: string[];
   creators: string[];
   sameCreatorWorks: WorkSummary[];
   platforms: PlatformItem[];
   links: LinkItem[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface SearchSourceItem {
+  source: string;
+  sourceType: Category;
+  sourceId: string;
+  title: string;
+  nativeTitle: string;
+  year: number | null;
+  coverUrl: string;
+  siteUrl: string;
+  total: number | null;
+  unit: string;
+  format: string;
+  alreadyInDb: boolean;
+  duplicateOf: string;
+}
+
+export interface AddFromSourceRequest {
+  category: Category;
+  status: WorkStatus;
+  source: string;
+  sourceId: string;
+  playedPlatforms: string[];
 }
 
 export interface CountsSummary {
@@ -236,6 +261,8 @@ interface WailsAppAPI {
   DeleteWorkLink: (workUUID: string, linkUUID: string) => Promise<LinkItem[]>;
   DeleteWork: (workUUID: string) => Promise<void>;
   OpenExternalURL: (rawURL: string) => Promise<void>;
+  SearchSource: (category: string, query: string) => Promise<SearchSourceItem[]>;
+  AddWorkFromSource: (req: AddFromSourceRequest) => Promise<WorkDetail>;
 }
 
 declare global {
@@ -277,4 +304,7 @@ export const api = {
     getBackend().DeleteWorkLink(uuid, linkUUID),
   deleteWork: (uuid: string) => getBackend().DeleteWork(uuid),
   openExternalURL: (rawURL: string) => getBackend().OpenExternalURL(rawURL),
+  searchSource: (category: Category, query: string) =>
+    getBackend().SearchSource(category, query),
+  addWorkFromSource: (req: AddFromSourceRequest) => getBackend().AddWorkFromSource(req),
 };

@@ -25,7 +25,7 @@ import {
   WorkSummary,
   yearLabel,
 } from "./api/client";
-import { openManualAddModal } from "./ui/addModal";
+import { openAddWorkModal } from "./ui/addModal";
 import { openConfirmDeleteModal } from "./ui/confirmModal";
 import { createIcon, el } from "./ui/dom";
 import { openEditModal } from "./ui/editModal";
@@ -118,12 +118,13 @@ function buildShell(root: HTMLElement): void {
 }
 
 function openAddDialog(): void {
+  // Khi đang ở "Tất cả", mở sẵn Anime để dùng tìm kiếm AniList ngay ở Bước 7.
   const defaultCategory: Category =
-    state.activeCategory === "all" ? "game" : state.activeCategory;
+    state.activeCategory === "all" ? "anime" : state.activeCategory;
   const defaultStatus: WorkStatus =
     state.activeStatus === "all" ? "active" : state.activeStatus;
 
-  openManualAddModal({
+  openAddWorkModal({
     defaultCategory,
     defaultStatus,
     onCreated: async (created) => {
@@ -352,26 +353,46 @@ function renderDetailPane(): void {
   }
 
   const headInfo = el("div", "detail-head-info");
-  const metaParts = [categoryLabel(work.category)];
-  if (work.year) metaParts.push(String(work.year));
-  metaParts.push(
+  const metaLine = el("div", "detail-meta-line");
+  metaLine.append(el("span", undefined, categoryLabel(work.category)));
+  if (work.year) {
+    metaLine.append(el("span", undefined, "·"), el("span", undefined, String(work.year)));
+  }
+  metaLine.append(el("span", undefined, "·"));
+  const srcText =
     work.source && work.sourceId
       ? `${sourceLabel(work.source)} #${work.sourceId}`
-      : sourceLabel(work.source)
-  );
-  headInfo.append(
-    el("div", "detail-meta-line", metaParts.join(" · ")),
-    el("h1", "detail-title", work.title)
-  );
+      : sourceLabel(work.source);
+  if (work.siteUrl) {
+    const srcLink = el("button", "source-origin-link", srcText);
+    srcLink.type = "button";
+    srcLink.title = work.siteUrl;
+    srcLink.addEventListener("click", () => {
+      void api.openExternalURL(work.siteUrl);
+    });
+    metaLine.append(srcLink);
+  } else {
+    metaLine.append(el("span", undefined, srcText));
+  }
+
+  headInfo.append(metaLine, el("h1", "detail-title", work.title));
 
   if (work.aliases.length > 0) {
-    headInfo.append(
-      el(
-        "div",
-        "detail-aliases",
-        work.aliases.map((a) => a.name).join(" · ")
-      )
-    );
+    const aliasLine = el("div", "detail-aliases");
+    // Hiển thị gọn tối đa 6 tên phụ trên phần đầu để tránh tràn dòng khi AniList có 15+ synonym.
+    const shown = work.aliases.slice(0, 6);
+    shown.forEach((a, idx) => {
+      if (idx > 0) aliasLine.append(document.createTextNode(" · "));
+      const span = el("span", undefined, a.name);
+      if (/[\u3040-\u30ff\u4e00-\u9faf]/.test(a.name)) {
+        span.lang = "ja";
+      }
+      aliasLine.append(span);
+    });
+    if (work.aliases.length > shown.length) {
+      aliasLine.append(document.createTextNode(` (+${work.aliases.length - shown.length})`));
+    }
+    headInfo.append(aliasLine);
   }
 
   // Dãy nút hành động nằm ngang: Dropdown trạng thái · Chỉnh sửa · Xóa
@@ -500,6 +521,39 @@ function renderDetailPane(): void {
     creatorBlock.append(el("div", "muted-text", "Chưa có thông tin."));
   }
   side.append(creatorBlock);
+
+  // 2b. Thể loại / Tag chính thức từ nguồn
+  if (work.tags.length > 0) {
+    const tagBlock = el("section");
+    tagBlock.append(el("h2", "panel-block-title", "Thể loại & Tag"));
+    const tagChips = el("div", "chip-list");
+    const limit = 12;
+    let expanded = false;
+    const renderTags = () => {
+      const tFrag = document.createDocumentFragment();
+      const visible = expanded ? work.tags : work.tags.slice(0, limit);
+      for (const t of visible) {
+        tFrag.append(el("span", "chip", t));
+      }
+      if (work.tags.length > limit) {
+        const moreBtn = el(
+          "button",
+          "tag-more-btn",
+          expanded ? "Thu gọn" : `+${work.tags.length - limit} nữa`
+        );
+        moreBtn.type = "button";
+        moreBtn.addEventListener("click", () => {
+          expanded = !expanded;
+          renderTags();
+        });
+        tFrag.append(moreBtn);
+      }
+      tagChips.replaceChildren(tFrag);
+    };
+    renderTags();
+    tagBlock.append(tagChips);
+    side.append(tagBlock);
+  }
 
   // 3. Hệ máy đã chơi (chỉ Game — tick trực tiếp + thêm nhanh)
   if (work.category === "game") {
@@ -645,7 +699,7 @@ function renderDetailPane(): void {
   const linkAddRow = el("div", "link-add-row");
   const linkLabelInput = el("input", "input");
   linkLabelInput.type = "text";
-  linkLabelInput.placeholder = "Nhãn (tùy chọn)";
+  linkLabelInput.placeholder = "Tên hiển thị (vd: Link xem)";
   const linkAddBtn = el("button", "btn btn-ghost btn-sm", "Thêm");
   linkAddBtn.type = "submit";
   linkAddRow.append(linkLabelInput, linkAddBtn);

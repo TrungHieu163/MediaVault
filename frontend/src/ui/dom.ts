@@ -19,7 +19,8 @@ export type IconName =
   | "trash"
   | "alert"
   | "edit"
-  | "externalLink";
+  | "externalLink"
+  | "search";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -51,6 +52,10 @@ const ICON_PATHS: Record<IconName, string[]> = {
     "M15 3h6v6",
     "M10 14 21 3",
     "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6",
+  ],
+  search: [
+    "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z",
+    "m21 21-4.35-4.35",
   ],
 };
 

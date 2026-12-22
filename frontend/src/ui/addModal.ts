@@ -3,7 +3,10 @@ import {
   CATEGORIES,
   Category,
   creatorLabel,
+  formatTotalLabel,
   MANUAL_GAME_PLATFORMS,
+  SearchSourceItem,
+  sourceLabel,
   STATUS_IDS,
   statusLabel,
   WorkDetail,
@@ -16,6 +19,8 @@ export interface AddModalOptions {
   defaultStatus: WorkStatus;
   onCreated: (work: WorkDetail) => void;
 }
+
+type AddMode = "source" | "manual";
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
@@ -61,35 +66,44 @@ function readImageAsDataURL(file: Blob): Promise<string> {
     }
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === "string") {
-        resolve(reader.result);
-      } else {
-        reject(new Error("Không đọc được dữ liệu ảnh."));
-      }
+      if (typeof reader.result === "string") resolve(reader.result);
+      else reject(new Error("Không đọc được dữ liệu ảnh."));
     };
     reader.onerror = () => reject(new Error("Lỗi đọc file ảnh."));
     reader.readAsDataURL(file);
   });
 }
 
-export function openManualAddModal(opts: AddModalOptions): void {
+export function openAddWorkModal(opts: AddModalOptions): void {
   let selectedCategory: Category = opts.defaultCategory;
+  let activeMode: AddMode = selectedCategory === "game" ? "manual" : "source";
+  let searchSeq = 0;
 
   const backdrop = el("div", "modal-backdrop");
-  const modal = el("div", "modal");
+  const modal = el("div", "modal modal-add");
   modal.setAttribute("role", "dialog");
   modal.setAttribute("aria-modal", "true");
 
   // Header
   const header = el("div", "modal-header");
-  header.append(el("h2", "modal-title", "Thêm tác phẩm"));
+  const headerLeft = el("div", "modal-header-left");
+  headerLeft.append(el("h2", "modal-title", "Thêm tác phẩm"));
+
+  const modeTabs = el("div", "mode-tabs");
+  const sourceModeBtn = el("button", "mode-tab", "Tìm từ nguồn");
+  sourceModeBtn.type = "button";
+  const manualModeBtn = el("button", "mode-tab", "Nhập tay");
+  manualModeBtn.type = "button";
+  modeTabs.append(sourceModeBtn, manualModeBtn);
+  headerLeft.append(modeTabs);
+
   const closeBtn = el("button", "icon-btn");
   closeBtn.type = "button";
   closeBtn.title = "Đóng (Esc)";
   closeBtn.append(createIcon("close", 14));
-  header.append(closeBtn);
+  header.append(headerLeft, closeBtn);
 
-  // Thanh chọn nhanh 4 loại ngay đầu hộp thoại
+  // Thanh chọn nhanh 4 loại ngay dưới header
   const catBar = el("div", "category-tabs");
   const catButtons = new Map<Category, HTMLButtonElement>();
   for (const c of CATEGORIES) {
@@ -99,11 +113,54 @@ export function openManualAddModal(opts: AddModalOptions): void {
     catBar.append(btn);
   }
 
-  // Form
-  const form = el("form", "modal-form");
+  // =========================================================================
+  // TAB 1: TÌM TỪ NGUỒN (AniList cho Anime/Manga/Novel)
+  // =========================================================================
+  const sourcePanel = el("div", "source-panel");
+
+  const searchBarForm = el("form", "source-search-bar");
+  const searchInputWrap = el("div", "search-input-wrap");
+  searchInputWrap.append(createIcon("search", 14));
+  const searchInput = el("input", "search-input");
+  searchInput.type = "text";
+  searchInput.placeholder = "Tìm trên AniList (Romaji, tiếng Anh hoặc tiếng Nhật)...";
+  searchInputWrap.append(searchInput);
+
+  const sourceStatusSelect = el("select", "select source-status-select");
+  sourceStatusSelect.title = "Trạng thái khi thêm";
+  const sourceStatusOpts = new Map<WorkStatus, HTMLOptionElement>();
+  for (const st of STATUS_IDS) {
+    const opt = el("option", undefined, statusLabel(st, selectedCategory));
+    opt.value = st;
+    if (st === opts.defaultStatus) opt.selected = true;
+    sourceStatusOpts.set(st, opt);
+    sourceStatusSelect.append(opt);
+  }
+
+  const searchBtn = el("button", "btn btn-primary", "Tìm");
+  searchBtn.type = "submit";
+  searchBarForm.append(searchInputWrap, sourceStatusSelect, searchBtn);
+
+  const sourceError = el("div", "form-error source-error");
+  sourceError.hidden = true;
+
+  const sourceResultsEl = el("div", "source-results");
+
+  const sourceFooter = el("div", "modal-footer");
+  const sourceHint = el("span", "modal-footer-hint", "Nguồn AniList · Tải ảnh bìa về máy để xem offline · Esc để đóng");
+  const sourceCloseBtn = el("button", "btn btn-ghost", "Đóng");
+  sourceCloseBtn.type = "button";
+  sourceFooter.append(sourceHint, sourceCloseBtn);
+
+  sourcePanel.append(searchBarForm, sourceError, sourceResultsEl, sourceFooter);
+
+  // =========================================================================
+  // TAB 2: NHẬP TAY
+  // =========================================================================
+  const manualForm = el("form", "modal-form");
   const body = el("div", "modal-body add-modal-grid");
 
-  // === Cột trái: Khu vực ảnh bìa 2:3 (hỗ trợ Ctrl+V và chọn file) ===
+  // Cột trái: ảnh bìa
   const coverCol = el("div", "cover-picker");
   const coverPreview = el("div", "cover-dropzone");
   const coverEmpty = el("div", "cover-dropzone-empty");
@@ -150,10 +207,9 @@ export function openManualAddModal(opts: AddModalOptions): void {
     }
   };
 
-  // === Cột phải: Các trường thông tin đổi theo mục đang chọn ===
+  // Cột phải: các trường nhập tay
   const fieldsCol = el("div", "form-fields");
 
-  // 1. Tên tác phẩm (bắt buộc)
   const titleGroup = el("div", "field");
   const titleLabel = el("label", "field-label");
   titleLabel.htmlFor = "mv-add-title";
@@ -165,7 +221,6 @@ export function openManualAddModal(opts: AddModalOptions): void {
   dupWarn.hidden = true;
   titleGroup.append(titleLabel, titleInput, dupWarn);
 
-  // 2. Hàng Trạng thái + Năm + Số tập/vol (chỉ hiện với Anime/Manga/Novel)
   const rowMeta = el("div", "field-row-meta");
 
   const statusGroup = el("div", "field");
@@ -173,12 +228,12 @@ export function openManualAddModal(opts: AddModalOptions): void {
   statusLabelEl.htmlFor = "mv-add-status";
   const statusSelect = el("select", "select");
   statusSelect.id = "mv-add-status";
-  const statusOptions = new Map<WorkStatus, HTMLOptionElement>();
+  const manualStatusOpts = new Map<WorkStatus, HTMLOptionElement>();
   for (const st of STATUS_IDS) {
     const opt = el("option", undefined, statusLabel(st, selectedCategory));
     opt.value = st;
     if (st === opts.defaultStatus) opt.selected = true;
-    statusOptions.set(st, opt);
+    manualStatusOpts.set(st, opt);
     statusSelect.append(opt);
   }
   statusGroup.append(statusLabelEl, statusSelect);
@@ -205,7 +260,6 @@ export function openManualAddModal(opts: AddModalOptions): void {
 
   rowMeta.append(statusGroup, yearGroup, totalGroup);
 
-  // 3. Studio (Game, Anime) / Tác giả (Manga, Novel)
   const creatorGroup = el("div", "field");
   const creatorLabelEl = el("label", "field-label");
   creatorLabelEl.htmlFor = "mv-add-creators";
@@ -215,7 +269,6 @@ export function openManualAddModal(opts: AddModalOptions): void {
   creatorInput.placeholder = "Cách nhau bằng dấu phẩy";
   creatorGroup.append(creatorLabelEl, creatorInput);
 
-  // 4. Hệ máy đã chơi (chỉ hiện khi chọn Game)
   const platGroup = el("div", "field");
   platGroup.append(el("span", "field-label", "Hệ máy đã chơi"));
   const platChecks = el("div", "platform-checks");
@@ -234,7 +287,6 @@ export function openManualAddModal(opts: AddModalOptions): void {
   extraPlatInput.placeholder = "Hệ máy khác...";
   platGroup.append(platChecks, extraPlatInput);
 
-  // 5. Tên phụ
   const aliasGroup = el("div", "field");
   const aliasLabel = el("label", "field-label", "Tên phụ");
   aliasLabel.htmlFor = "mv-add-aliases";
@@ -244,7 +296,6 @@ export function openManualAddModal(opts: AddModalOptions): void {
   aliasInput.placeholder = "Cách nhau bằng dấu phẩy";
   aliasGroup.append(aliasLabel, aliasInput);
 
-  // 6. Mô tả / Tóm tắt
   const descGroup = el("div", "field");
   const descLabelEl = el("label", "field-label");
   descLabelEl.htmlFor = "mv-add-desc";
@@ -253,30 +304,201 @@ export function openManualAddModal(opts: AddModalOptions): void {
   descInput.rows = 3;
   descGroup.append(descLabelEl, descInput);
 
-  const errorBanner = el("div", "form-error");
-  errorBanner.hidden = true;
+  const manualError = el("div", "form-error");
+  manualError.hidden = true;
 
-  fieldsCol.append(titleGroup, rowMeta, creatorGroup, platGroup, aliasGroup, descGroup, errorBanner);
+  fieldsCol.append(titleGroup, rowMeta, creatorGroup, platGroup, aliasGroup, descGroup, manualError);
   body.append(coverCol, fieldsCol);
 
-  // Footer
-  const footer = el("div", "modal-footer");
-  const hint = el("span", "modal-footer-hint", "Ctrl+V dán bìa · Enter lưu · Esc đóng");
+  const manualFooter = el("div", "modal-footer");
+  const manualHint = el("span", "modal-footer-hint", "Ctrl+V dán bìa · Enter lưu · Esc đóng");
   const footerBtns = el("div", "modal-footer-actions");
-  const cancelBtn = el("button", "btn btn-ghost");
+  const cancelBtn = el("button", "btn btn-ghost", "Hủy");
   cancelBtn.type = "button";
-  cancelBtn.textContent = "Hủy";
-  const submitBtn = el("button", "btn btn-primary");
+  const submitBtn = el("button", "btn btn-primary", "Thêm");
   submitBtn.type = "submit";
-  submitBtn.textContent = "Thêm";
   footerBtns.append(cancelBtn, submitBtn);
-  footer.append(hint, footerBtns);
+  manualFooter.append(manualHint, footerBtns);
 
-  form.append(body, footer);
-  modal.append(header, catBar, form);
+  manualForm.append(body, manualFooter);
+
+  modal.append(header, catBar, sourcePanel, manualForm);
   backdrop.append(modal);
 
-  // Cập nhật toàn bộ nhãn và trường hiển thị khi đổi giữa Game / Anime / Manga / Novel.
+  // =========================================================================
+  // LOGIC CHUYỂN CHẾ ĐỘ & CHUYỂN MỤC
+  // =========================================================================
+  const renderSourcePlaceholder = () => {
+    sourceError.hidden = true;
+    const box = el("div", "source-state");
+    if (selectedCategory === "game") {
+      box.append(
+        el("p", "source-state-title", "Tìm Game từ RAWG sẽ được bật ở Bước 8"),
+        el("p", "source-state-desc", "Hiện tại bạn có thể thêm Game bằng tab Nhập tay, hoặc chọn Anime / Manga / Novel để tìm từ AniList.")
+      );
+      const goManual = el("button", "btn btn-ghost", "Chuyển sang Nhập tay");
+      goManual.type = "button";
+      goManual.addEventListener("click", () => setMode("manual"));
+      box.append(goManual);
+    } else {
+      box.append(
+        el("p", "source-state-title", "Tìm từ AniList"),
+        el("p", "source-state-desc", "Nhập tên Romaji, tiếng Anh hoặc tiếng Nhật rồi nhấn Enter để tìm.")
+      );
+    }
+    sourceResultsEl.replaceChildren(box);
+  };
+
+  const renderSearchResults = (items: SearchSourceItem[], query: string) => {
+    if (items.length === 0) {
+      const box = el("div", "source-state");
+      box.append(
+        el("p", "source-state-title", "Không tìm thấy kết quả"),
+        el("p", "source-state-desc", `Không có tác phẩm nào khớp "${query}" trên AniList.`)
+      );
+      const fallbackBtn = el("button", "btn btn-ghost", "Nhập tay tác phẩm này");
+      fallbackBtn.type = "button";
+      fallbackBtn.addEventListener("click", () => {
+        titleInput.value = query;
+        setMode("manual");
+        titleInput.focus();
+      });
+      box.append(fallbackBtn);
+      sourceResultsEl.replaceChildren(box);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const item of items) {
+      const row = el("div", "source-row");
+
+      if (item.coverUrl) {
+        const img = el("img", "source-thumb");
+        img.src = item.coverUrl;
+        img.alt = "";
+        img.loading = "lazy";
+        row.append(img);
+      } else {
+        const ph = el("div", "source-thumb-ph");
+        ph.append(createIcon("image", 14));
+        row.append(ph);
+      }
+
+      const info = el("div", "source-row-info");
+      info.append(el("div", "source-row-title", item.title));
+      if (item.nativeTitle && item.nativeTitle !== item.title) {
+        const nativeEl = el("div", "source-row-native", item.nativeTitle);
+        nativeEl.lang = "ja";
+        info.append(nativeEl);
+      }
+
+      const metaParts: string[] = [];
+      if (item.year) metaParts.push(String(item.year));
+      const totalTxt = formatTotalLabel(item.total, item.unit, item.sourceType);
+      if (totalTxt) metaParts.push(totalTxt);
+      if (item.format) metaParts.push(item.format);
+      metaParts.push(`${sourceLabel(item.source)} #${item.sourceId}`);
+      info.append(el("div", "source-row-meta", metaParts.join(" · ")));
+
+      const right = el("div", "source-row-right");
+      if (item.alreadyInDb) {
+        right.append(el("span", "source-badge-exists", "Đã có"));
+      } else {
+        if (item.duplicateOf) {
+          const warn = el("span", "source-badge-dup", "Trùng tên");
+          warn.title = `Trong thư viện đã có "${item.duplicateOf}" (vẫn có thể thêm)`;
+          right.append(warn);
+        }
+        const addBtn = el("button", "btn btn-primary btn-sm");
+        addBtn.type = "button";
+        addBtn.append(createIcon("plus", 13), el("span", undefined, "Thêm"));
+        addBtn.addEventListener("click", async () => {
+          sourceError.hidden = true;
+          addBtn.disabled = true;
+          addBtn.textContent = "Đang tải...";
+          try {
+            const created = await api.addWorkFromSource({
+              category: selectedCategory,
+              status: sourceStatusSelect.value as WorkStatus,
+              source: item.source,
+              sourceId: item.sourceId,
+              playedPlatforms: [],
+            });
+            cleanup();
+            opts.onCreated(created);
+          } catch (err) {
+            sourceError.textContent =
+              err instanceof Error ? err.message : "Không thể thêm tác phẩm từ nguồn.";
+            sourceError.hidden = false;
+            addBtn.disabled = false;
+            addBtn.replaceChildren(createIcon("plus", 13), el("span", undefined, "Thêm"));
+          }
+        });
+        right.append(addBtn);
+      }
+
+      row.append(info, right);
+      frag.append(row);
+    }
+    sourceResultsEl.replaceChildren(frag);
+  };
+
+  const runSearch = async () => {
+    sourceError.hidden = true;
+    if (selectedCategory === "game") {
+      renderSourcePlaceholder();
+      return;
+    }
+    const q = searchInput.value.trim();
+    if (!q) {
+      renderSourcePlaceholder();
+      return;
+    }
+
+    const mySeq = ++searchSeq;
+    searchBtn.disabled = true;
+    searchBtn.textContent = "Đang tìm...";
+    sourceResultsEl.replaceChildren(
+      el("div", "source-state", "Đang tìm kiếm trên AniList...")
+    );
+
+    try {
+      const items = await api.searchSource(selectedCategory, q);
+      if (mySeq !== searchSeq) return;
+      renderSearchResults(items, q);
+    } catch (err) {
+      if (mySeq !== searchSeq) return;
+      sourceError.textContent =
+        err instanceof Error ? err.message : "Tìm kiếm thất bại.";
+      sourceError.hidden = false;
+      sourceResultsEl.replaceChildren();
+    } finally {
+      if (mySeq === searchSeq) {
+        searchBtn.disabled = false;
+        searchBtn.textContent = "Tìm";
+      }
+    }
+  };
+
+  searchBarForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    void runSearch();
+  });
+
+  const setMode = (mode: AddMode) => {
+    activeMode = mode;
+    modal.classList.toggle("mode-source", mode === "source");
+    sourceModeBtn.classList.toggle("active", mode === "source");
+    manualModeBtn.classList.toggle("active", mode === "manual");
+    sourcePanel.hidden = mode !== "source";
+    manualForm.hidden = mode !== "manual";
+    if (mode === "source") {
+      if (selectedCategory !== "game") searchInput.focus();
+    } else {
+      titleInput.focus();
+    }
+  };
+
   const applyCategoryUI = (cat: Category) => {
     selectedCategory = cat;
     const cfg = CATEGORY_CONFIG[cat];
@@ -286,24 +508,30 @@ export function openManualAddModal(opts: AddModalOptions): void {
     }
 
     titleLabel.textContent = cfg.titleLabel;
-
     for (const st of STATUS_IDS) {
-      const opt = statusOptions.get(st);
-      if (opt) opt.textContent = statusLabel(st, cat);
+      const mOpt = manualStatusOpts.get(st);
+      if (mOpt) mOpt.textContent = statusLabel(st, cat);
+      const sOpt = sourceStatusOpts.get(st);
+      if (sOpt) sOpt.textContent = statusLabel(st, cat);
     }
 
     totalGroup.hidden = !cfg.showTotal;
     rowMeta.classList.toggle("has-total", cfg.showTotal);
-    if (cfg.showTotal) {
-      totalLabelEl.textContent = cfg.totalLabel;
-    }
+    if (cfg.showTotal) totalLabelEl.textContent = cfg.totalLabel;
 
     creatorLabelEl.textContent = creatorLabel(cat);
     platGroup.hidden = cat !== "game";
     descLabelEl.textContent = cfg.descLabel;
+
+    searchInput.disabled = cat === "game";
+    searchBtn.disabled = cat === "game";
+    sourceStatusSelect.disabled = cat === "game";
+    renderSourcePlaceholder();
   };
 
-  // Kiểm tra trùng tên trong cùng mục (debounce nhẹ 250ms).
+  sourceModeBtn.addEventListener("click", () => setMode("source"));
+  manualModeBtn.addEventListener("click", () => setMode("manual"));
+
   let dupTimer: number | undefined;
   const checkDup = () => {
     window.clearTimeout(dupTimer);
@@ -340,32 +568,34 @@ export function openManualAddModal(opts: AddModalOptions): void {
       if (selectedCategory === id) return;
       applyCategoryUI(id);
       checkDup();
+      if (activeMode === "source" && id !== "game" && searchInput.value.trim()) {
+        void runSearch();
+      }
     });
   }
-  applyCategoryUI(selectedCategory);
 
   titleInput.addEventListener("input", checkDup);
 
-  // Chọn file ảnh
+  // Chọn ảnh & dán Ctrl+V (trong tab Nhập tay)
   pickBtn.addEventListener("click", () => fileInput.click());
   fileInput.addEventListener("change", async () => {
     const file = fileInput.files?.[0];
     if (!file) return;
     try {
-      errorBanner.hidden = true;
+      manualError.hidden = true;
       const dataUrl = await readImageAsDataURL(file);
       setCover(dataUrl);
     } catch (err) {
-      errorBanner.textContent = err instanceof Error ? err.message : "Không đọc được ảnh.";
-      errorBanner.hidden = false;
+      manualError.textContent = err instanceof Error ? err.message : "Không đọc được ảnh.";
+      manualError.hidden = false;
     } finally {
       fileInput.value = "";
     }
   });
   clearCoverBtn.addEventListener("click", () => setCover(""));
 
-  // Hỗ trợ dán ảnh bìa trực tiếp bằng Ctrl+V khi modal đang mở.
   const onPaste = async (e: ClipboardEvent) => {
+    if (activeMode !== "manual") return;
     const items = e.clipboardData?.items;
     if (!items) return;
     for (const item of Array.from(items)) {
@@ -374,12 +604,12 @@ export function openManualAddModal(opts: AddModalOptions): void {
         if (!blob) continue;
         e.preventDefault();
         try {
-          errorBanner.hidden = true;
+          manualError.hidden = true;
           const dataUrl = await readImageAsDataURL(blob);
           setCover(dataUrl);
         } catch (err) {
-          errorBanner.textContent = err instanceof Error ? err.message : "Không dán được ảnh bìa.";
-          errorBanner.hidden = false;
+          manualError.textContent = err instanceof Error ? err.message : "Không dán được ảnh bìa.";
+          manualError.hidden = false;
         }
         return;
       }
@@ -387,6 +617,7 @@ export function openManualAddModal(opts: AddModalOptions): void {
   };
 
   const cleanup = () => {
+    searchSeq++;
     window.clearTimeout(dupTimer);
     window.removeEventListener("paste", onPaste);
     window.removeEventListener("keydown", onKeyDown);
@@ -403,20 +634,21 @@ export function openManualAddModal(opts: AddModalOptions): void {
   window.addEventListener("paste", onPaste);
   window.addEventListener("keydown", onKeyDown);
   closeBtn.addEventListener("click", cleanup);
+  sourceCloseBtn.addEventListener("click", cleanup);
   cancelBtn.addEventListener("click", cleanup);
   backdrop.addEventListener("click", (e) => {
     if (e.target === backdrop) cleanup();
   });
 
-  // Lưu tác phẩm
-  form.addEventListener("submit", async (e) => {
+  // Lưu nhập tay
+  manualForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    errorBanner.hidden = true;
+    manualError.hidden = true;
 
     const title = titleInput.value.trim();
     if (!title) {
-      errorBanner.textContent = "Vui lòng nhập tên tác phẩm.";
-      errorBanner.hidden = false;
+      manualError.textContent = "Vui lòng nhập tên tác phẩm.";
+      manualError.hidden = false;
       titleInput.focus();
       return;
     }
@@ -426,8 +658,8 @@ export function openManualAddModal(opts: AddModalOptions): void {
     if (rawYear !== "") {
       const parsed = Number.parseInt(rawYear, 10);
       if (Number.isNaN(parsed) || parsed < 1900 || parsed > 2100) {
-        errorBanner.textContent = "Năm phải nằm trong khoảng 1900–2100.";
-        errorBanner.hidden = false;
+        manualError.textContent = "Năm phải nằm trong khoảng 1900–2100.";
+        manualError.hidden = false;
         yearInput.focus();
         return;
       }
@@ -440,8 +672,8 @@ export function openManualAddModal(opts: AddModalOptions): void {
       if (rawTotal !== "") {
         const parsed = Number.parseInt(rawTotal, 10);
         if (Number.isNaN(parsed) || parsed <= 0) {
-          errorBanner.textContent = "Số tập/vol phải lớn hơn 0.";
-          errorBanner.hidden = false;
+          manualError.textContent = "Số tập/vol phải lớn hơn 0.";
+          manualError.hidden = false;
           totalInput.focus();
           return;
         }
@@ -488,14 +720,20 @@ export function openManualAddModal(opts: AddModalOptions): void {
       cleanup();
       opts.onCreated(created);
     } catch (err) {
-      errorBanner.textContent =
+      manualError.textContent =
         err instanceof Error ? err.message : "Không thể lưu tác phẩm. Vui lòng thử lại.";
-      errorBanner.hidden = false;
+      manualError.hidden = false;
       submitBtn.disabled = false;
       submitBtn.textContent = "Thêm";
     }
   });
 
+  applyCategoryUI(selectedCategory);
+  setMode(activeMode);
   document.body.append(backdrop);
-  titleInput.focus();
+  if (activeMode === "source" && selectedCategory !== "game") {
+    searchInput.focus();
+  } else {
+    titleInput.focus();
+  }
 }

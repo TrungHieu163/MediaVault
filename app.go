@@ -12,6 +12,7 @@ import (
 
 	"mediavault/internal/db"
 	"mediavault/internal/paths"
+	"mediavault/internal/sources"
 )
 
 const appVersion = "0.1.0"
@@ -53,11 +54,21 @@ type UpdateWorkRequest struct {
 	Platforms    []string `json:"platforms"`
 }
 
+// AddFromSourceRequest là dữ liệu giao diện gửi lên khi chọn thêm tác phẩm từ nguồn ngoài.
+type AddFromSourceRequest struct {
+	Category        string   `json:"category"`
+	Status          string   `json:"status"`
+	Source          string   `json:"source"`
+	SourceID        string   `json:"sourceId"`
+	PlayedPlatforms []string `json:"playedPlatforms"`
+}
+
 // App chứa các hàm Go được Wails đưa sang cho frontend gọi.
 type App struct {
 	ctx             context.Context
 	paths           paths.AppPaths
 	store           *db.Store
+	anilist         *sources.AniListAdapter
 	webViewVersion  string
 	dbSchemaVersion int
 }
@@ -66,6 +77,7 @@ func NewApp(appPaths paths.AppPaths, store *db.Store, webViewVersion string, dbS
 	return &App{
 		paths:           appPaths,
 		store:           store,
+		anilist:         sources.NewAniListAdapter(),
 		webViewVersion:  webViewVersion,
 		dbSchemaVersion: dbSchemaVersion,
 	}
@@ -225,4 +237,136 @@ func (a *App) OpenExternalURL(rawURL string) error {
 	}
 	runtime.BrowserOpenURL(a.ctx, validURL)
 	return nil
+}
+
+// SearchSource tìm kiếm tác phẩm từ nguồn phù hợp theo mục (Bước 7: AniList cho Anime/Manga/Novel)
+// và gắn sẵn cờ đánh dấu tác phẩm đã có trong thư viện hoặc trùng tên cùng mục.
+func (a *App) SearchSource(category, query string) ([]sources.SearchItem, error) {
+	adapter, err := a.adapterForCategory(category)
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(a.requestContext(), 25*time.Second)
+	defer cancel()
+
+	items, err := adapter.Search(ctx, category, query)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return items, nil
+	}
+
+	ids := make([]string, len(items))
+	for i, it := range items {
+		ids[i] = it.SourceID
+	}
+	existingMap, err := a.store.GetExistingSourceIDs(adapter.Name(), category, ids)
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range items {
+		if existingMap[items[i].SourceID] {
+			items[i].AlreadyInDB = true
+			continue
+		}
+		// Nếu chưa trùng theo ID, kiểm tra thêm cảnh báo trùng tên trong cùng mục.
+		if dups, err := a.store.FindWorksByNormalizedTitle(category, items[i].Title); err == nil && len(dups) > 0 {
+			items[i].DuplicateOf = dups[0].Title
+		}
+	}
+	return items, nil
+}
+
+// AddWorkFromSource lấy chi tiết tác phẩm từ nguồn, tải ảnh bìa về data/covers/ rồi lưu vào SQLite.
+func (a *App) AddWorkFromSource(req AddFromSourceRequest) (db.WorkDetail, error) {
+	adapter, err := a.adapterForCategory(req.Category)
+	if err != nil {
+		return db.WorkDetail{}, err
+	}
+
+	ctx, cancel := context.WithTimeout(a.requestContext(), 30*time.Second)
+	defer cancel()
+
+	data, err := adapter.GetDetail(ctx, req.Category, req.SourceID)
+	if err != nil {
+		return db.WorkDetail{}, err
+	}
+
+	workUUID := uuid.NewString()
+	coverFile := ""
+	if data.CoverURL != "" {
+		// Tải ảnh bìa về lưu cục bộ để tắt mạng vẫn hiển thị đầy đủ.
+		if saved, err := sources.DownloadCover(ctx, nil, data.CoverURL, a.paths.CoversDir, workUUID, "source"); err == nil {
+			coverFile = saved
+		}
+	}
+
+	rels := make([]db.SourceRelationInput, 0, len(data.Relations))
+	for _, r := range data.Relations {
+		rels = append(rels, db.SourceRelationInput{
+			Source:           r.Source,
+			TargetSourceType: r.TargetSourceType,
+			TargetSourceID:   r.TargetSourceID,
+			Relation:         r.Relation,
+		})
+	}
+	parts := make([]db.SourcePartInput, 0, len(data.Parts))
+	for _, p := range data.Parts {
+		parts = append(parts, db.SourcePartInput{
+			SourcePartID: p.SourcePartID,
+			Label:        p.Label,
+		})
+	}
+
+	detail, err := a.store.CreateWorkFromSource(db.CreateFromSourceInput{
+		UUID:            workUUID,
+		Category:        req.Category,
+		Status:          req.Status,
+		Source:          data.Source,
+		SourceType:      data.SourceType,
+		SourceID:        data.SourceID,
+		Title:           data.Title,
+		Year:            data.Year,
+		Description:     data.Description,
+		CoverFile:       coverFile,
+		CoverURL:        data.CoverURL,
+		SiteURL:         data.SiteURL,
+		Total:           data.Total,
+		Unit:            data.Unit,
+		Aliases:         data.Aliases,
+		Tags:            data.Tags,
+		Creators:        data.Creators,
+		Platforms:       data.Platforms,
+		PlayedPlatforms: req.PlayedPlatforms,
+		Parts:           parts,
+		Relations:       rels,
+		RawJSON:         data.RawJSON,
+	})
+	if err != nil {
+		if coverFile != "" {
+			_ = os.Remove(filepath.Join(a.paths.CoversDir, coverFile))
+		}
+		return db.WorkDetail{}, err
+	}
+	return detail, nil
+}
+
+func (a *App) adapterForCategory(category string) (sources.Adapter, error) {
+	if a.anilist != nil && a.anilist.SupportsCategory(category) {
+		return a.anilist, nil
+	}
+	if category == "game" {
+		return nil, fmt.Errorf("tìm kiếm Game từ RAWG sẽ được bật ở Bước 8")
+	}
+	return nil, fmt.Errorf("chưa có nguồn dữ liệu cho mục %q", category)
+}
+
+func (a *App) requestContext() context.Context {
+	if a.ctx != nil {
+		return a.ctx
+	}
+	return context.Background()
 }

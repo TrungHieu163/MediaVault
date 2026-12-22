@@ -17,11 +17,11 @@ Làm lần lượt. Mỗi bước phải chạy thử được trước khi sang
   *Kiểm tra:* mở lần đầu tạo `library.db`; test migration đạt.
 - [x] **5. Nhập tay và chế độ Chi tiết:** 4 mục, 4 trạng thái, dán ảnh bìa.
   *Kiểm tra:* thêm mỗi mục một bộ, tắt mở lại vẫn còn.
-- [ ] **6. Sửa, xóa, đổi trạng thái, ghi chú, link.**
+- [x] **6. Sửa, xóa, đổi trạng thái, ghi chú, link.**
   *Kiểm tra:* xóa có hỏi xác nhận; link mở bằng trình duyệt.
 
 ## Thêm thông tin có sẵn (ưu tiên)
-- [ ] **7. Tìm và thêm từ AniList:** tải ảnh bìa, cảnh báo trùng.
+- [x] **7. Tìm và thêm từ AniList:** tải ảnh bìa, cảnh báo trùng.
   *Kiểm tra:* thêm một anime, manga, light novel; tắt mạng vẫn thấy bìa.
 - [ ] **8. Tìm và thêm từ RAWG, màn hình Cài đặt API key, gắn/đổi nguồn.**
   *Kiểm tra:* thêm một game và tick hệ máy đã chơi; gắn nguồn cho một bộ đã nhập tay; thiếu key thì báo rõ.

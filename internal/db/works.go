@@ -56,6 +56,7 @@ type WorkDetail struct {
 	SiteURL          string         `json:"siteUrl"`
 	SyncedAt         string         `json:"syncedAt"`
 	Aliases          []AliasItem    `json:"aliases"`
+	Tags             []string       `json:"tags"`
 	Creators         []string       `json:"creators"`
 	SameCreatorWorks []WorkSummary  `json:"sameCreatorWorks"`
 	Platforms        []PlatformItem `json:"platforms"`
@@ -374,6 +375,7 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 	var d WorkDetail
 	var year sql.NullInt64
 	var total sql.NullInt64
+	var tagsLocked int
 	var creatorsLocked int
 
 	err := s.sqlDB.QueryRow(`
@@ -389,6 +391,7 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 			COALESCE(w.unit, ws.unit, '') AS eff_unit,
 			w.progress,
 			w.notes,
+			w.tags_locked,
 			w.creators_locked,
 			COALESCE(ws.source, '') AS source_name,
 			COALESCE(ws.source_id, '') AS source_id,
@@ -411,6 +414,7 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 		&d.Unit,
 		&d.Progress,
 		&d.Notes,
+		&tagsLocked,
 		&creatorsLocked,
 		&d.Source,
 		&d.SourceID,
@@ -453,6 +457,32 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 		d.Aliases = append(d.Aliases, a)
 	}
 	aliasRows.Close()
+
+	// Đọc danh sách Thể loại / Tag đang có hiệu lực.
+	tagOrigin := "user"
+	if d.Source != "" && tagsLocked == 0 {
+		tagOrigin = "source"
+	}
+	d.Tags = []string{}
+	tagRows, err := s.sqlDB.Query(`
+		SELECT t.name
+		FROM work_tags wt
+		JOIN tags t ON t.id = wt.tag_id
+		WHERE wt.work_uuid = ? AND wt.origin = ?
+		ORDER BY t.name COLLATE NOCASE ASC
+	`, workUUID, tagOrigin)
+	if err != nil {
+		return WorkDetail{}, fmt.Errorf("không thể đọc thể loại/tag: %w", err)
+	}
+	for tagRows.Next() {
+		var name string
+		if err := tagRows.Scan(&name); err != nil {
+			tagRows.Close()
+			return WorkDetail{}, err
+		}
+		d.Tags = append(d.Tags, name)
+	}
+	tagRows.Close()
 
 	// Đọc danh sách Hãng phát triển / Studio / Tác giả đang có hiệu lực.
 	creatorOrigin := "user"

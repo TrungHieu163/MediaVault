@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"mediavault/internal/config"
 	"mediavault/internal/db"
 	"mediavault/internal/paths"
 	"mediavault/internal/sources"
@@ -354,12 +356,318 @@ func (a *App) AddWorkFromSource(req AddFromSourceRequest) (db.WorkDetail, error)
 	return detail, nil
 }
 
+// SettingsInfo trả về thông tin cài đặt hiện tại cho màn hình Cài đặt.
+type SettingsInfo struct {
+	RawgAPIKey string `json:"rawgApiKey"`
+	HasRawgKey bool   `json:"hasRawgKey"`
+	Theme      string `json:"theme"`
+	Accent     string `json:"accent"`
+	Version    string `json:"version"`
+	DataDir    string `json:"dataDir"`
+	ConfigPath string `json:"configPath"`
+}
+
+// AttachFieldPreview mô tả 1 trường sẽ thay đổi khi gắn/đổi nguồn để người dùng xem trước.
+type AttachFieldPreview struct {
+	Field           string `json:"field"` // "title" | "year" | "total" | "description" | "cover" | "creators" | "tags"
+	Label           string `json:"label"`
+	CurrentValue    string `json:"currentValue"`
+	SourceValue     string `json:"sourceValue"`
+	Changed         bool   `json:"changed"`
+	DefaultKeepUser bool   `json:"defaultKeepUser"`
+}
+
+// AttachPreviewResponse là kết quả xem trước trước khi xác nhận gắn/đổi nguồn.
+type AttachPreviewResponse struct {
+	WorkUUID   string               `json:"workUuid"`
+	Source     string               `json:"source"`
+	SourceID   string               `json:"sourceId"`
+	SourceName string               `json:"sourceName"`
+	SiteURL    string               `json:"siteUrl"`
+	CoverURL   string               `json:"coverUrl"`
+	Fields     []AttachFieldPreview `json:"fields"`
+}
+
+// AttachSourceRequest là yêu cầu xác nhận gắn/đổi nguồn sau khi người dùng đã xem trước.
+type AttachSourceRequest struct {
+	WorkUUID   string   `json:"workUuid"`
+	Source     string   `json:"source"`
+	SourceID   string   `json:"sourceId"`
+	KeepFields []string `json:"keepFields"`
+}
+
+// GetSettings đọc cài đặt hiện tại từ data/config.json.
+func (a *App) GetSettings() (SettingsInfo, error) {
+	cfg, err := config.Load(a.paths.ConfigPath)
+	if err != nil {
+		return SettingsInfo{}, err
+	}
+	return SettingsInfo{
+		RawgAPIKey: cfg.RawgAPIKey,
+		HasRawgKey: cfg.RawgAPIKey != "",
+		Theme:      cfg.Theme,
+		Accent:     cfg.Accent,
+		Version:    appVersion,
+		DataDir:    a.paths.DataDir,
+		ConfigPath: a.paths.ConfigPath,
+	}, nil
+}
+
+// SaveRAWGAPIKey lưu RAWG API key vào data/config.json.
+func (a *App) SaveRAWGAPIKey(apiKey string) (SettingsInfo, error) {
+	cfg, err := config.Load(a.paths.ConfigPath)
+	if err != nil {
+		cfg = config.Default()
+	}
+	cfg.RawgAPIKey = strings.TrimSpace(apiKey)
+	if err := config.Save(a.paths.ConfigPath, cfg); err != nil {
+		return SettingsInfo{}, err
+	}
+	return a.GetSettings()
+}
+
+// TestRAWGAPIKey kiểm tra kết nối RAWG với API key người dùng đang nhập (không cần lưu trước).
+func (a *App) TestRAWGAPIKey(apiKey string) error {
+	ctx, cancel := context.WithTimeout(a.requestContext(), 15*time.Second)
+	defer cancel()
+	return sources.NewRAWGAdapter(apiKey).TestConnection(ctx)
+}
+
+// PreviewAttachSource tải dữ liệu từ nguồn được chọn và so sánh từng trường với tác phẩm hiện tại.
+func (a *App) PreviewAttachSource(workUUID, sourceName, sourceID string) (AttachPreviewResponse, error) {
+	current, err := a.store.GetWorkDetail(workUUID)
+	if err != nil {
+		return AttachPreviewResponse{}, err
+	}
+	adapter, err := a.adapterForCategory(current.Category)
+	if err != nil {
+		return AttachPreviewResponse{}, err
+	}
+	if sourceName != "" && sourceName != adapter.Name() {
+		return AttachPreviewResponse{}, fmt.Errorf("nguồn %q không khớp với mục %s", sourceName, current.Category)
+	}
+
+	ctx, cancel := context.WithTimeout(a.requestContext(), 25*time.Second)
+	defer cancel()
+
+	data, err := adapter.GetDetail(ctx, current.Category, sourceID)
+	if err != nil {
+		return AttachPreviewResponse{}, err
+	}
+
+	yearStr := func(y *int) string {
+		if y == nil {
+			return "—"
+		}
+		return fmt.Sprintf("%d", *y)
+	}
+	totalStr := func(t *int, unit string) string {
+		if t == nil || *t <= 0 {
+			return "—"
+		}
+		if unit == "episode" || current.Category == "anime" {
+			return fmt.Sprintf("%d tập", *t)
+		}
+		if unit == "chapter" {
+			return fmt.Sprintf("%d chương", *t)
+		}
+		return fmt.Sprintf("%d vol", *t)
+	}
+	shortText := func(s string) string {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return "—"
+		}
+		runes := []rune(s)
+		if len(runes) > 120 {
+			return string(runes[:120]) + "…"
+		}
+		return s
+	}
+	joinOrDash := func(list []string) string {
+		if len(list) == 0 {
+			return "—"
+		}
+		if len(list) > 6 {
+			return strings.Join(list[:6], ", ") + fmt.Sprintf(" (+%d)", len(list)-6)
+		}
+		return strings.Join(list, ", ")
+	}
+	coverDesc := func(has bool) string {
+		if has {
+			return "Có ảnh bìa"
+		}
+		return "Chưa có bìa"
+	}
+
+	creatorLbl := "Tác giả"
+	if current.Category == "game" || current.Category == "anime" {
+		creatorLbl = "Studio"
+	}
+
+	fields := []AttachFieldPreview{
+		{
+			Field:        "title",
+			Label:        "Tên chính",
+			CurrentValue: shortText(current.Title),
+			SourceValue:  shortText(data.Title),
+			Changed:      !strings.EqualFold(strings.TrimSpace(current.Title), strings.TrimSpace(data.Title)),
+		},
+		{
+			Field:        "year",
+			Label:        "Năm",
+			CurrentValue: yearStr(current.Year),
+			SourceValue:  yearStr(data.Year),
+			Changed:      yearStr(current.Year) != yearStr(data.Year) && data.Year != nil,
+		},
+	}
+
+	if current.Category != "game" {
+		lbl := "Số vol"
+		if current.Category == "anime" {
+			lbl = "Số tập"
+		}
+		fields = append(fields, AttachFieldPreview{
+			Field:        "total",
+			Label:        lbl,
+			CurrentValue: totalStr(current.Total, current.Unit),
+			SourceValue:  totalStr(data.Total, data.Unit),
+			Changed:      totalStr(current.Total, current.Unit) != totalStr(data.Total, data.Unit) && data.Total != nil,
+		})
+	}
+
+	fields = append(fields,
+		AttachFieldPreview{
+			Field:        "creators",
+			Label:        creatorLbl,
+			CurrentValue: joinOrDash(current.Creators),
+			SourceValue:  joinOrDash(data.Creators),
+			Changed:      joinOrDash(current.Creators) != joinOrDash(data.Creators) && len(data.Creators) > 0,
+		},
+		AttachFieldPreview{
+			Field:        "tags",
+			Label:        "Thể loại & Tag",
+			CurrentValue: joinOrDash(current.Tags),
+			SourceValue:  joinOrDash(data.Tags),
+			Changed:      joinOrDash(current.Tags) != joinOrDash(data.Tags) && len(data.Tags) > 0,
+		},
+		AttachFieldPreview{
+			Field:           "cover",
+			Label:           "Ảnh bìa",
+			CurrentValue:    coverDesc(current.CoverFile != ""),
+			SourceValue:     coverDesc(data.CoverURL != ""),
+			Changed:         data.CoverURL != "",
+			DefaultKeepUser: current.CoverFile != "" && current.Source == "",
+		},
+		AttachFieldPreview{
+			Field:        "description",
+			Label:        "Mô tả / Tóm tắt",
+			CurrentValue: shortText(current.Description),
+			SourceValue:  shortText(data.Description),
+			Changed:      strings.TrimSpace(current.Description) != strings.TrimSpace(data.Description) && strings.TrimSpace(data.Description) != "",
+		},
+	)
+
+	return AttachPreviewResponse{
+		WorkUUID:   current.UUID,
+		Source:     data.Source,
+		SourceID:   data.SourceID,
+		SourceName: data.Title,
+		SiteURL:    data.SiteURL,
+		CoverURL:   data.CoverURL,
+		Fields:     fields,
+	}, nil
+}
+
+// AttachSourceToWork gắn hoặc đổi liên kết nguồn cho tác phẩm đã có, tải ảnh bìa về data/covers/.
+func (a *App) AttachSourceToWork(req AttachSourceRequest) (db.WorkDetail, error) {
+	current, err := a.store.GetWorkDetail(req.WorkUUID)
+	if err != nil {
+		return db.WorkDetail{}, err
+	}
+	adapter, err := a.adapterForCategory(current.Category)
+	if err != nil {
+		return db.WorkDetail{}, err
+	}
+
+	ctx, cancel := context.WithTimeout(a.requestContext(), 30*time.Second)
+	defer cancel()
+
+	data, err := adapter.GetDetail(ctx, current.Category, req.SourceID)
+	if err != nil {
+		return db.WorkDetail{}, err
+	}
+
+	coverFile := ""
+	if data.CoverURL != "" {
+		suffix := fmt.Sprintf("source_%d", time.Now().UnixMilli())
+		if saved, err := sources.DownloadCover(ctx, nil, data.CoverURL, a.paths.CoversDir, current.UUID, suffix); err == nil {
+			coverFile = saved
+		}
+	}
+
+	rels := make([]db.SourceRelationInput, 0, len(data.Relations))
+	for _, r := range data.Relations {
+		rels = append(rels, db.SourceRelationInput{
+			Source:           r.Source,
+			TargetSourceType: r.TargetSourceType,
+			TargetSourceID:   r.TargetSourceID,
+			Relation:         r.Relation,
+		})
+	}
+	parts := make([]db.SourcePartInput, 0, len(data.Parts))
+	for _, p := range data.Parts {
+		parts = append(parts, db.SourcePartInput{
+			SourcePartID: p.SourcePartID,
+			Label:        p.Label,
+		})
+	}
+
+	detail, oldCovers, err := a.store.AttachSourceToWork(db.AttachSourceInput{
+		WorkUUID:    current.UUID,
+		Source:      data.Source,
+		SourceType:  data.SourceType,
+		SourceID:    data.SourceID,
+		Title:       data.Title,
+		Year:        data.Year,
+		Description: data.Description,
+		CoverFile:   coverFile,
+		CoverURL:    data.CoverURL,
+		SiteURL:     data.SiteURL,
+		Total:       data.Total,
+		Unit:        data.Unit,
+		Aliases:     data.Aliases,
+		Tags:        data.Tags,
+		Creators:    data.Creators,
+		Platforms:   data.Platforms,
+		Parts:       parts,
+		Relations:   rels,
+		RawJSON:     data.RawJSON,
+		KeepFields:  req.KeepFields,
+	})
+	if err != nil {
+		if coverFile != "" {
+			_ = os.Remove(filepath.Join(a.paths.CoversDir, coverFile))
+		}
+		return db.WorkDetail{}, err
+	}
+	removeCoverFiles(a.paths.CoversDir, oldCovers)
+	return detail, nil
+}
+
 func (a *App) adapterForCategory(category string) (sources.Adapter, error) {
 	if a.anilist != nil && a.anilist.SupportsCategory(category) {
 		return a.anilist, nil
 	}
 	if category == "game" {
-		return nil, fmt.Errorf("tìm kiếm Game từ RAWG sẽ được bật ở Bước 8")
+		cfg, err := config.Load(a.paths.ConfigPath)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(cfg.RawgAPIKey) == "" {
+			return nil, sources.ErrMissingRAWGKey
+		}
+		return sources.NewRAWGAdapter(cfg.RawgAPIKey), nil
 	}
 	return nil, fmt.Errorf("chưa có nguồn dữ liệu cho mục %q", category)
 }

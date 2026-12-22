@@ -133,7 +133,7 @@ query ($q: String, $type: MediaType, $format: MediaFormat, $formatNot: MediaForm
 | `genres` + `tags` | thể loại / tag | Lọc tag có `language == "eng"` (hoặc rỗng) và khử trùng với `genres` (vd: `RPG` lặp ở cả hai) |
 | `developers[].name` (ở chi tiết) | Studio (`creators`) | Đã xác nhận có sẵn ở `/games/{id}` (vd: `CD PROJEKT RED`, `FromSoftware`) |
 | `platforms[].platform.name` | hệ máy phát hành | Đưa vào danh sách để người dùng tick hệ máy đã chơi |
-| `background_image` | ảnh bìa | Ảnh ngang (~16:9), không phải bìa dọc 2:3 |
+| `background_image` | ảnh bìa | Ảnh ngang (~16:9). Nếu game có trên Steam (`/games/{id}/stores`), thử nhanh lấy bìa dọc `600×900` từ Steam CDN (chỉ dùng được khi mạng không chặn `steamstatic.com`); không tải được thì dùng ảnh ngang RAWG và Detail Pane tự mở khung `16:9` |
 | `/additions` | checklist `parts` (DLC) | **Có thể lẫn bản GOTY/Complete Edition** |
 | `/game-series` | gợi ý nối Series | Danh sách game cùng dòng, không có nhãn vai trò cụ thể |
 

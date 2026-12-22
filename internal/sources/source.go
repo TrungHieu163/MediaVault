@@ -12,11 +12,12 @@ type SearchItem struct {
 	Year        *int   `json:"year"`
 	CoverURL    string `json:"coverUrl"`
 	SiteURL     string `json:"siteUrl"`
-	Total       *int   `json:"total"`
-	Unit        string `json:"unit"`
-	Format      string `json:"format"`
-	AlreadyInDB bool   `json:"alreadyInDb"`
-	DuplicateOf string `json:"duplicateOf"` // tên tác phẩm trùng tên cùng mục (nếu có)
+	Total       *int     `json:"total"`
+	Unit        string   `json:"unit"`
+	Format      string   `json:"format"`
+	Platforms   []string `json:"platforms"`
+	AlreadyInDB bool     `json:"alreadyInDb"`
+	DuplicateOf string   `json:"duplicateOf"` // tên tác phẩm trùng tên cùng mục (nếu có)
 }
 
 // SourcePart là từng phần con lấy từ nguồn (ví dụ DLC từ RAWG).

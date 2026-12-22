@@ -1,0 +1,442 @@
+package sources
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	defaultRAWGBaseURL  = "https://api.rawg.io/api"
+	defaultSteamCDNBase = "https://shared.fastly.steamstatic.com"
+)
+
+var reSteamAppID = regexp.MustCompile(`store\.steampowered\.com/app/(\d+)`)
+
+// ErrMissingRAWGKey báo hiệu người dùng chưa dán RAWG API key trong Cài đặt.
+var ErrMissingRAWGKey = errors.New("chưa có RAWG API key — hãy vào Cài đặt để dán API key miễn phí từ RAWG")
+
+// RAWGAdapter gọi RAWG API cho mục Game (chung interface Adapter với AniList).
+type RAWGAdapter struct {
+	BaseURL      string
+	SteamCDNBase string
+	APIKey       string
+	Client       *http.Client
+}
+
+func NewRAWGAdapter(apiKey string) *RAWGAdapter {
+	return &RAWGAdapter{
+		BaseURL:      defaultRAWGBaseURL,
+		SteamCDNBase: defaultSteamCDNBase,
+		APIKey:       strings.TrimSpace(apiKey),
+		Client: &http.Client{
+			Timeout: 20 * time.Second,
+		},
+	}
+}
+
+func (r *RAWGAdapter) Name() string {
+	return "rawg"
+}
+
+func (r *RAWGAdapter) SupportsCategory(category string) bool {
+	return category == "game"
+}
+
+type rawgPlatformEntry struct {
+	Platform struct {
+		Name string `json:"name"`
+	} `json:"platform"`
+}
+
+type rawgGameSummary struct {
+	ID              int                 `json:"id"`
+	Slug            string              `json:"slug"`
+	Name            string              `json:"name"`
+	Released        string              `json:"released"`
+	BackgroundImage string              `json:"background_image"`
+	Platforms       []rawgPlatformEntry `json:"platforms"`
+}
+
+type rawgGameDetail struct {
+	ID               int                 `json:"id"`
+	Slug             string              `json:"slug"`
+	Name             string              `json:"name"`
+	AlternativeNames []string            `json:"alternative_names"`
+	Released         string              `json:"released"`
+	DescriptionRaw   string              `json:"description_raw"`
+	BackgroundImage  string              `json:"background_image"`
+	AdditionsCount   int                 `json:"additions_count"`
+	GameSeriesCount  int                 `json:"game_series_count"`
+	Platforms        []rawgPlatformEntry `json:"platforms"`
+	Developers       []struct {
+		Name string `json:"name"`
+	} `json:"developers"`
+	Genres []struct {
+		Name string `json:"name"`
+	} `json:"genres"`
+	Tags []struct {
+		Name     string `json:"name"`
+		Language string `json:"language"`
+	} `json:"tags"`
+	Stores []struct {
+		Store struct {
+			ID   int    `json:"id"`
+			Slug string `json:"slug"`
+		} `json:"store"`
+	} `json:"stores"`
+}
+
+// TestConnection kiểm tra nhanh RAWG API key có hợp lệ không (chỉ tốn 1 lượt gọi nhỏ).
+func (r *RAWGAdapter) TestConnection(ctx context.Context) error {
+	if strings.TrimSpace(r.APIKey) == "" {
+		return ErrMissingRAWGKey
+	}
+	_, err := r.doGET(ctx, "/games", map[string]string{"page_size": "1"})
+	return err
+}
+
+func (r *RAWGAdapter) Search(ctx context.Context, category, query string) ([]SearchItem, error) {
+	if !r.SupportsCategory(category) {
+		return nil, fmt.Errorf("RAWG không hỗ trợ mục %q", category)
+	}
+	if strings.TrimSpace(r.APIKey) == "" {
+		return nil, ErrMissingRAWGKey
+	}
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return []SearchItem{}, nil
+	}
+
+	raw, err := r.doGET(ctx, "/games", map[string]string{
+		"search":    q,
+		"page_size": "20",
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	var parsed struct {
+		Results []rawgGameSummary `json:"results"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, fmt.Errorf("không đọc được kết quả tìm kiếm từ RAWG: %w", err)
+	}
+
+	items := make([]SearchItem, 0, len(parsed.Results))
+	for _, g := range parsed.Results {
+		plats := extractRAWGPlatforms(g.Platforms)
+		items = append(items, SearchItem{
+			Source:     "rawg",
+			SourceType: "game",
+			SourceID:   strconv.Itoa(g.ID),
+			Title:      strings.TrimSpace(g.Name),
+			Year:       parseYearPrefix(g.Released),
+			CoverURL:   strings.TrimSpace(g.BackgroundImage),
+			SiteURL:    rawgSiteURL(g.Slug, g.ID),
+			Platforms:  plats,
+		})
+	}
+	return items, nil
+}
+
+func (r *RAWGAdapter) GetDetail(ctx context.Context, category, sourceID string) (WorkData, error) {
+	if !r.SupportsCategory(category) {
+		return WorkData{}, fmt.Errorf("RAWG không hỗ trợ mục %q", category)
+	}
+	if strings.TrimSpace(r.APIKey) == "" {
+		return WorkData{}, ErrMissingRAWGKey
+	}
+	idNum, err := strconv.Atoi(strings.TrimSpace(sourceID))
+	if err != nil || idNum <= 0 {
+		return WorkData{}, fmt.Errorf("ID RAWG không hợp lệ: %q", sourceID)
+	}
+
+	raw, err := r.doGET(ctx, fmt.Sprintf("/games/%d", idNum), nil)
+	if err != nil {
+		return WorkData{}, err
+	}
+
+	var g rawgGameDetail
+	if err := json.Unmarshal(raw, &g); err != nil {
+		return WorkData{}, fmt.Errorf("không đọc được chi tiết game từ RAWG: %w", err)
+	}
+
+	title := strings.TrimSpace(g.Name)
+	if title == "" {
+		title = "Không rõ tên"
+	}
+
+	// Tên phụ: alternative_names, loại trùng tên chính.
+	aliases := collectUniqueStrings(title, g.AlternativeNames)
+
+	// Studio: lấy từ developers (không trộn publisher theo đúng lựa chọn của người dùng).
+	devNames := make([]string, 0, len(g.Developers))
+	for _, d := range g.Developers {
+		devNames = append(devNames, d.Name)
+	}
+	creators := collectUniqueStrings("", devNames)
+
+	// Thể loại & Tag: lấy genres + tags tiếng Anh (hoặc không ghi language), khử trùng không phân biệt hoa thường.
+	rawTags := make([]string, 0, len(g.Genres)+len(g.Tags))
+	for _, ge := range g.Genres {
+		rawTags = append(rawTags, ge.Name)
+	}
+	for _, tg := range g.Tags {
+		lang := strings.ToLower(strings.TrimSpace(tg.Language))
+		if lang == "" || lang == "eng" {
+			rawTags = append(rawTags, tg.Name)
+		}
+	}
+	tags := collectUniqueStrings("", rawTags)
+
+	// Hệ máy phát hành.
+	platforms := extractRAWGPlatforms(g.Platforms)
+
+	// Ưu tiên thử lấy bìa dọc 2:3 chuẩn Steam (600x900) nếu game có trên Steam và mạng truy cập được Steam CDN.
+	coverURL := strings.TrimSpace(g.BackgroundImage)
+	if hasSteamStore(g) {
+		if steamCover := r.tryResolveSteamVerticalCover(ctx, idNum); steamCover != "" {
+			coverURL = steamCover
+		}
+	}
+
+	// Chỉ gọi /additions khi additions_count > 0 để tiết kiệm hạn mức 20.000 lượt/tháng.
+	parts := []SourcePart{}
+	if g.AdditionsCount > 0 {
+		if addRaw, err := r.doGET(ctx, fmt.Sprintf("/games/%d/additions", idNum), map[string]string{"page_size": "20"}); err == nil {
+			var addResp struct {
+				Results []struct {
+					ID   int    `json:"id"`
+					Name string `json:"name"`
+				} `json:"results"`
+			}
+			if json.Unmarshal(addRaw, &addResp) == nil {
+				for _, a := range addResp.Results {
+					if name := strings.TrimSpace(a.Name); name != "" {
+						parts = append(parts, SourcePart{
+							SourcePartID: strconv.Itoa(a.ID),
+							Label:        name,
+						})
+					}
+				}
+			}
+		}
+	}
+
+	// Chỉ gọi /game-series khi game_series_count > 0 để tiết kiệm hạn mức.
+	relations := []SourceRelation{}
+	if g.GameSeriesCount > 0 {
+		if serRaw, err := r.doGET(ctx, fmt.Sprintf("/games/%d/game-series", idNum), map[string]string{"page_size": "20"}); err == nil {
+			var serResp struct {
+				Results []struct {
+					ID int `json:"id"`
+				} `json:"results"`
+			}
+			if json.Unmarshal(serRaw, &serResp) == nil {
+				seen := map[int]bool{idNum: true}
+				for _, s := range serResp.Results {
+					if s.ID <= 0 || seen[s.ID] {
+						continue
+					}
+					seen[s.ID] = true
+					relations = append(relations, SourceRelation{
+						Source:           "rawg",
+						TargetSourceType: "game",
+						TargetSourceID:   strconv.Itoa(s.ID),
+						Relation:         "SERIES",
+					})
+				}
+			}
+		}
+	}
+
+	return WorkData{
+		Source:      "rawg",
+		SourceType:  "game",
+		SourceID:    strconv.Itoa(g.ID),
+		Title:       title,
+		Year:        parseYearPrefix(g.Released),
+		Description: strings.TrimSpace(g.DescriptionRaw),
+		CoverURL:    coverURL,
+		SiteURL:     rawgSiteURL(g.Slug, g.ID),
+		Aliases:     aliases,
+		Tags:        tags,
+		Creators:    creators,
+		Platforms:   platforms,
+		Parts:       parts,
+		Relations:   relations,
+		RawJSON:     string(raw),
+	}, nil
+}
+
+func (r *RAWGAdapter) doGET(ctx context.Context, path string, params map[string]string) ([]byte, error) {
+	key := strings.TrimSpace(r.APIKey)
+	if key == "" {
+		return nil, ErrMissingRAWGKey
+	}
+
+	base := strings.TrimRight(r.BaseURL, "/")
+	if base == "" {
+		base = defaultRAWGBaseURL
+	}
+	u, err := url.Parse(base + path)
+	if err != nil {
+		return nil, fmt.Errorf("đường dẫn RAWG không hợp lệ")
+	}
+	q := u.Query()
+	q.Set("key", key)
+	for k, v := range params {
+		q.Set(k, v)
+	}
+	u.RawQuery = q.Encode()
+
+	client := r.Client
+	if client == nil {
+		client = &http.Client{Timeout: 20 * time.Second}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("không tạo được yêu cầu tới RAWG")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "MediaVault/0.1 (Personal Desktop App)")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		// Tuyệt đối không để lọt URL chứa ?key=... vào thông báo lỗi.
+		return nil, fmt.Errorf("không kết nối được tới RAWG (hãy kiểm tra kết nối mạng)")
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if err != nil {
+		return nil, fmt.Errorf("lỗi đọc phản hồi từ RAWG")
+	}
+
+	switch resp.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return nil, fmt.Errorf("RAWG API key không hợp lệ hoặc đã bị từ chối (HTTP %d) — hãy kiểm tra lại trong Cài đặt", resp.StatusCode)
+	case http.StatusNotFound:
+		return nil, fmt.Errorf("không tìm thấy game này trên RAWG (HTTP 404)")
+	case http.StatusTooManyRequests:
+		return nil, fmt.Errorf("RAWG đang giới hạn lượt gọi (HTTP 429), vui lòng thử lại sau")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("RAWG trả về lỗi HTTP %d", resp.StatusCode)
+	}
+	return body, nil
+}
+
+func extractRAWGPlatforms(entries []rawgPlatformEntry) []string {
+	names := make([]string, 0, len(entries))
+	for _, p := range entries {
+		names = append(names, p.Platform.Name)
+	}
+	return collectUniqueStrings("", names)
+}
+
+func parseYearPrefix(released string) *int {
+	s := strings.TrimSpace(released)
+	if len(s) < 4 {
+		return nil
+	}
+	y, err := strconv.Atoi(s[:4])
+	if err != nil || y < 1900 || y > 2100 {
+		return nil
+	}
+	return &y
+}
+
+func rawgSiteURL(slug string, id int) string {
+	s := strings.TrimSpace(slug)
+	if s != "" {
+		return "https://rawg.io/games/" + s
+	}
+	if id > 0 {
+		return fmt.Sprintf("https://rawg.io/games/%d", id)
+	}
+	return "https://rawg.io"
+}
+
+func hasSteamStore(g rawgGameDetail) bool {
+	for _, s := range g.Stores {
+		if s.Store.ID == 1 || strings.EqualFold(s.Store.Slug, "steam") {
+			return true
+		}
+	}
+	return false
+}
+
+// tryResolveSteamVerticalCover tìm Steam AppID từ /games/{id}/stores rồi kiểm tra nhanh ảnh bìa dọc 600x900.
+// Dùng timeout ngắn (3 giây) để nếu mạng chặn Steam CDN sẽ rơi ngay về ảnh ngang RAWG không bị chờ lâu.
+func (r *RAWGAdapter) tryResolveSteamVerticalCover(ctx context.Context, gameID int) string {
+	raw, err := r.doGET(ctx, fmt.Sprintf("/games/%d/stores", gameID), nil)
+	if err != nil {
+		return ""
+	}
+	var resp struct {
+		Results []struct {
+			StoreID int    `json:"store_id"`
+			URL     string `json:"url"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return ""
+	}
+
+	appID := ""
+	for _, item := range resp.Results {
+		if m := reSteamAppID.FindStringSubmatch(item.URL); len(m) == 2 {
+			appID = m[1]
+			break
+		}
+	}
+	if appID == "" {
+		return ""
+	}
+
+	cdnBase := strings.TrimRight(r.SteamCDNBase, "/")
+	if cdnBase == "" {
+		cdnBase = defaultSteamCDNBase
+	}
+	candidates := []string{
+		fmt.Sprintf("%s/store_item_assets/steam/apps/%s/library_600x900_2x.jpg", cdnBase, appID),
+		fmt.Sprintf("%s/store_item_assets/steam/apps/%s/library_600x900.jpg", cdnBase, appID),
+	}
+
+	client := r.Client
+	if client == nil {
+		client = &http.Client{Timeout: 3 * time.Second}
+	}
+
+	for _, candidate := range candidates {
+		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		req, err := http.NewRequestWithContext(probeCtx, http.MethodHead, candidate, nil)
+		if err != nil {
+			cancel()
+			continue
+		}
+		resp, err := client.Do(req)
+		cancel()
+		if err != nil {
+			// Nếu lỗi kết nối/DNS (vd ISP chặn steamstatic.com) thì dừng thử ngay.
+			return ""
+		}
+		_ = resp.Body.Close()
+		ct := strings.ToLower(resp.Header.Get("Content-Type"))
+		if resp.StatusCode == http.StatusOK && strings.HasPrefix(ct, "image/") {
+			return candidate
+		}
+	}
+	return ""
+}

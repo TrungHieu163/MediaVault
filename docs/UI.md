@@ -57,7 +57,7 @@ Nơi chỉ hiện chấm (không kèm chữ) phải có tooltip tên trạng th�
   - Nút/input/tag/ảnh bìa: `2px–4px`
   - Modal/context menu: `4px`
   - Không dùng kiểu bo tròn pill (`999px`) cho nút hoặc thẻ.
-- **Ảnh bìa chuẩn hóa:** Ép toàn bộ về tỉ lệ **`2:3`** (`object-fit: cover`), viền mảnh `1px`.
+- **Ảnh bìa chuẩn hóa:** Ảnh dọc (Anime, Manga, Novel, bìa dọc Game) hiển thị khung **`2:3`** (`130×195px` ở Detail Pane, `object-fit: cover`, viền mảnh `1px`). Ảnh ngang (`rộng > cao`, thường gặp ở ảnh RAWG cho Game) tự thích ứng sang khung ngang **`16:9`** (`260×146px` ở Detail Pane, `64×36px` ở kết quả tìm RAWG) để không bị cắt mất hai bên.
 - **Icon:** Dùng duy nhất 1 bộ icon nét mảnh đơn sắc (ví dụ Lucide, `stroke-width: 1.5`, cỡ `13px–14px`).
 
 ---

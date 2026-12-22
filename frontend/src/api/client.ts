@@ -92,6 +92,7 @@ export interface SearchSourceItem {
   total: number | null;
   unit: string;
   format: string;
+  platforms: string[];
   alreadyInDb: boolean;
   duplicateOf: string;
 }
@@ -102,6 +103,42 @@ export interface AddFromSourceRequest {
   source: string;
   sourceId: string;
   playedPlatforms: string[];
+}
+
+export interface SettingsInfo {
+  rawgApiKey: string;
+  hasRawgKey: boolean;
+  theme: string;
+  accent: string;
+  version: string;
+  dataDir: string;
+  configPath: string;
+}
+
+export interface AttachFieldPreview {
+  field: string;
+  label: string;
+  currentValue: string;
+  sourceValue: string;
+  changed: boolean;
+  defaultKeepUser: boolean;
+}
+
+export interface AttachPreviewResponse {
+  workUuid: string;
+  source: string;
+  sourceId: string;
+  sourceName: string;
+  siteUrl: string;
+  coverUrl: string;
+  fields: AttachFieldPreview[];
+}
+
+export interface AttachSourceRequest {
+  workUuid: string;
+  source: string;
+  sourceId: string;
+  keepFields: string[];
 }
 
 export interface CountsSummary {
@@ -263,6 +300,15 @@ interface WailsAppAPI {
   OpenExternalURL: (rawURL: string) => Promise<void>;
   SearchSource: (category: string, query: string) => Promise<SearchSourceItem[]>;
   AddWorkFromSource: (req: AddFromSourceRequest) => Promise<WorkDetail>;
+  GetSettings: () => Promise<SettingsInfo>;
+  SaveRAWGAPIKey: (apiKey: string) => Promise<SettingsInfo>;
+  TestRAWGAPIKey: (apiKey: string) => Promise<void>;
+  PreviewAttachSource: (
+    workUUID: string,
+    sourceName: string,
+    sourceID: string
+  ) => Promise<AttachPreviewResponse>;
+  AttachSourceToWork: (req: AttachSourceRequest) => Promise<WorkDetail>;
 }
 
 declare global {
@@ -307,4 +353,10 @@ export const api = {
   searchSource: (category: Category, query: string) =>
     getBackend().SearchSource(category, query),
   addWorkFromSource: (req: AddFromSourceRequest) => getBackend().AddWorkFromSource(req),
+  getSettings: () => getBackend().GetSettings(),
+  saveRAWGAPIKey: (apiKey: string) => getBackend().SaveRAWGAPIKey(apiKey),
+  testRAWGAPIKey: (apiKey: string) => getBackend().TestRAWGAPIKey(apiKey),
+  previewAttachSource: (workUUID: string, sourceName: string, sourceID: string) =>
+    getBackend().PreviewAttachSource(workUUID, sourceName, sourceID),
+  attachSourceToWork: (req: AttachSourceRequest) => getBackend().AttachSourceToWork(req),
 };

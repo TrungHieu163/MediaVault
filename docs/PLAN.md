@@ -23,7 +23,7 @@ Làm lần lượt. Mỗi bước phải chạy thử được trước khi sang
 ## Thêm thông tin có sẵn (ưu tiên)
 - [x] **7. Tìm và thêm từ AniList:** tải ảnh bìa, cảnh báo trùng.
   *Kiểm tra:* thêm một anime, manga, light novel; tắt mạng vẫn thấy bìa.
-- [ ] **8. Tìm và thêm từ RAWG, màn hình Cài đặt API key, gắn/đổi nguồn.**
+- [x] **8. Tìm và thêm từ RAWG, màn hình Cài đặt API key, gắn/đổi nguồn.**
   *Kiểm tra:* thêm một game và tick hệ máy đã chơi; gắn nguồn cho một bộ đã nhập tay; thiếu key thì báo rõ.
 - [ ] **9. Sao lưu ZIP và khôi phục ghi đè.**
   *Kiểm tra:* sao lưu, xóa vài bộ, khôi phục lại đủ cả ảnh.

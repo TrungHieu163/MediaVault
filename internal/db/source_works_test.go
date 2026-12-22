@@ -86,3 +86,84 @@ func TestCreateWorkFromSourceAndDuplicateBlocking(t *testing.T) {
 		t.Fatalf("unexpected existing map: %+v", existing)
 	}
 }
+
+func TestAttachSourceToManualWorkPreservesPlayedPlatformsAndKeepFields(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(filepath.Join(dir, "library.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer store.Close()
+
+	// Tạo game nhập tay trước, có ghi chú, link, tên phụ và 1 hệ máy đã chơi.
+	manual, err := store.CreateManualWork(CreateManualWorkInput{
+		Category:  "game",
+		Status:    "active",
+		Title:     "The Witcher 3 (Bản Việt Hóa)",
+		Aliases:   []string{"Thợ Săn Quái Vật 3"},
+		Platforms: []string{"PC"},
+	})
+	if err != nil {
+		t.Fatalf("CreateManualWork failed: %v", err)
+	}
+	if _, err := store.UpdateWorkNotes(manual.UUID, "Ghi chú riêng phải còn nguyên."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddWorkLink(manual.UUID, "Guide", "https://example.com/guide"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Gắn nguồn RAWG, chọn GIỮ tên hiện tại ("title"), còn các trường khác nhận từ RAWG.
+	y2015 := 2015
+	attached, _, err := store.AttachSourceToWork(AttachSourceInput{
+		WorkUUID:    manual.UUID,
+		Source:      "rawg",
+		SourceType:  "game",
+		SourceID:    "3328",
+		Title:       "The Witcher 3: Wild Hunt",
+		Year:        &y2015,
+		Description: "Open world RPG.",
+		CoverFile:   "w3_source.jpg",
+		CoverURL:    "https://cdn.example/w3.jpg",
+		SiteURL:     "https://rawg.io/games/the-witcher-3-wild-hunt",
+		Aliases:     []string{"Wiedźmin 3"},
+		Tags:        []string{"RPG", "Open World"},
+		Creators:    []string{"CD PROJEKT RED"},
+		Platforms:   []string{"PC", "PlayStation 5", "Nintendo Switch"},
+		Parts:       []SourcePartInput{{SourcePartID: "43050", Label: "Hearts of Stone"}},
+		KeepFields:  []string{"title"},
+	})
+	if err != nil {
+		t.Fatalf("AttachSourceToWork failed: %v", err)
+	}
+
+	// Tên giữ nguyên bản nhập tay, còn năm / studio / tag / bìa / mô tả nhận từ RAWG.
+	if attached.Title != "The Witcher 3 (Bản Việt Hóa)" {
+		t.Fatalf("expected title kept, got %q", attached.Title)
+	}
+	if attached.Year == nil || *attached.Year != 2015 || attached.Source != "rawg" || attached.SourceID != "3328" {
+		t.Fatalf("unexpected attached metadata: %+v", attached)
+	}
+	if len(attached.Creators) != 1 || attached.Creators[0] != "CD PROJEKT RED" || len(attached.Tags) != 2 {
+		t.Fatalf("expected RAWG studio & tags, got creators=%+v tags=%+v", attached.Creators, attached.Tags)
+	}
+	if attached.Notes != "Ghi chú riêng phải còn nguyên." || len(attached.Links) != 1 {
+		t.Fatalf("notes or links lost after attach: notes=%q links=%+v", attached.Notes, attached.Links)
+	}
+
+	// Hệ máy PC phải vẫn còn played=true dù đã gắn nguồn mới có thêm PS5, Switch.
+	pcPlayed := false
+	for _, p := range attached.Platforms {
+		if p.Name == "PC" && p.Played && p.FromSource {
+			pcPlayed = true
+		}
+	}
+	if !pcPlayed || len(attached.Platforms) != 3 {
+		t.Fatalf("expected PC played+fromSource and 3 total platforms, got %+v", attached.Platforms)
+	}
+
+	// Tên phụ tự nhập phải còn nguyên cùng tên phụ nguồn.
+	if len(attached.Aliases) != 2 {
+		t.Fatalf("expected 2 aliases (1 user + 1 source), got %+v", attached.Aliases)
+	}
+}

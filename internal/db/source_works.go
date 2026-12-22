@@ -339,3 +339,383 @@ func (s *Store) GetExistingSourceIDs(source, sourceType string, sourceIDs []stri
 	}
 	return out, rows.Err()
 }
+
+// AttachSourceInput chứa dữ liệu gắn hoặc đổi nguồn cho một tác phẩm đã tồn tại trong thư viện.
+type AttachSourceInput struct {
+	WorkUUID   string
+	Source     string
+	SourceType string
+	SourceID   string
+	Title      string
+	Year       *int
+	Description string
+	CoverFile  string // file ảnh mới tải về data/covers/
+	CoverURL   string
+	SiteURL    string
+	Total      *int
+	Unit       string
+	Aliases    []string
+	Tags       []string
+	Creators   []string
+	Platforms  []string
+	Parts      []SourcePartInput
+	Relations  []SourceRelationInput
+	RawJSON    string
+	// KeepFields liệt kê các trường người dùng muốn GIỮ bản hiện tại (khóa lại):
+	// "title", "year", "total", "description", "cover", "creators", "tags".
+	KeepFields []string
+}
+
+// AttachSourceToWork gắn nguồn mới (hoặc đổi nguồn) cho tác phẩm đã có mà không mất ghi chú, link,
+// hệ máy đã chơi, hay vol/DLC đã hoàn thành. Trả về chi tiết mới và danh sách file ảnh cũ cần dọn.
+func (s *Store) AttachSourceToWork(in AttachSourceInput) (WorkDetail, []string, error) {
+	current, err := s.GetWorkDetail(in.WorkUUID)
+	if err != nil {
+		return WorkDetail{}, nil, err
+	}
+
+	sourceName := strings.TrimSpace(in.Source)
+	sourceID := strings.TrimSpace(in.SourceID)
+	sourceType := strings.TrimSpace(in.SourceType)
+	if sourceType == "" {
+		sourceType = current.Category
+	}
+	if sourceName == "" || sourceID == "" {
+		return WorkDetail{}, nil, fmt.Errorf("thiếu thông tin nguồn hoặc ID nguồn")
+	}
+	if sourceType != current.Category {
+		return WorkDetail{}, nil, fmt.Errorf("loại nguồn (%s) không khớp với mục của tác phẩm (%s)", sourceType, current.Category)
+	}
+
+	// Chặn trùng nếu cặp (source, source_type, source_id) đã thuộc về tác phẩm KHÁC.
+	var ownerUUID string
+	err = s.sqlDB.QueryRow(`
+		SELECT work_uuid FROM work_sources
+		WHERE source = ? AND source_type = ? AND source_id = ?
+	`, sourceName, sourceType, sourceID).Scan(&ownerUUID)
+	if err == nil && ownerUUID != in.WorkUUID {
+		return WorkDetail{}, nil, fmt.Errorf("nguồn %s #%s đã được gắn cho một tác phẩm khác trong thư viện", sourceName, sourceID)
+	}
+	if err != nil && err != sql.ErrNoRows {
+		return WorkDetail{}, nil, fmt.Errorf("không kiểm tra được trùng nguồn: %w", err)
+	}
+
+	// Đọc ảnh bìa cũ để dọn sau khi commit nếu có thay thế.
+	var oldUserCover, oldSourceCover sql.NullString
+	_ = s.sqlDB.QueryRow(`
+		SELECT w.cover_file, ws.cover_file
+		FROM works w
+		LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
+		WHERE w.uuid = ?
+	`, in.WorkUUID).Scan(&oldUserCover, &oldSourceCover)
+
+	keep := map[string]bool{}
+	for _, f := range in.KeepFields {
+		keep[strings.ToLower(strings.TrimSpace(f))] = true
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	srcTitle := strings.TrimSpace(in.Title)
+	if srcTitle == "" {
+		srcTitle = "Không rõ tên"
+	}
+
+	var srcYear, srcTotal, srcUnit, srcCoverFile any
+	if in.Year != nil {
+		srcYear = *in.Year
+	}
+	if in.Total != nil && *in.Total > 0 {
+		srcTotal = *in.Total
+	}
+	if u := strings.TrimSpace(in.Unit); u != "" {
+		srcUnit = u
+	}
+	if cf := strings.TrimSpace(in.CoverFile); cf != "" {
+		srcCoverFile = cf
+	}
+
+	// Tính giá trị lưu ở bảng works (NULL = mở khóa để lấy từ nguồn; có giá trị = giữ bản hiện tại).
+	var wTitle, wTitleSearch, wYear, wDesc, wCover, wTotal, wUnit any
+	if keep["title"] {
+		wTitle = current.Title
+		wTitleSearch = NormalizeSearch(current.Title)
+	}
+	if keep["year"] && current.Year != nil {
+		wYear = *current.Year
+	}
+	if keep["description"] {
+		wDesc = current.Description
+	}
+	var oldCoversToRemove []string
+	if keep["cover"] && current.CoverFile != "" {
+		wCover = current.CoverFile
+	} else if oldUserCover.Valid && oldUserCover.String != "" && oldUserCover.String != in.CoverFile {
+		oldCoversToRemove = append(oldCoversToRemove, oldUserCover.String)
+	}
+	if oldSourceCover.Valid && oldSourceCover.String != "" && oldSourceCover.String != in.CoverFile && (!keep["cover"] || oldSourceCover.String != current.CoverFile) {
+		oldCoversToRemove = append(oldCoversToRemove, oldSourceCover.String)
+	}
+	if keep["total"] && current.Total != nil {
+		wTotal = *current.Total
+		if current.Unit != "" {
+			wUnit = current.Unit
+		}
+	}
+
+	tagsLocked := 0
+	if keep["tags"] {
+		tagsLocked = 1
+	}
+	creatorsLocked := 0
+	if keep["creators"] {
+		creatorsLocked = 1
+	}
+
+	tx, err := s.sqlDB.Begin()
+	if err != nil {
+		return WorkDetail{}, nil, fmt.Errorf("không thể bắt đầu giao dịch gắn nguồn: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	// 1. Cập nhật bảng work_sources (insert mới hoặc thay thế nguồn cũ).
+	if _, err := tx.Exec(`
+		INSERT INTO work_sources (
+			work_uuid, source, source_type, source_id,
+			title, title_search, year, description,
+			cover_file, cover_url, total, unit,
+			site_url, raw_json, synced_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(work_uuid) DO UPDATE SET
+			source = excluded.source,
+			source_type = excluded.source_type,
+			source_id = excluded.source_id,
+			title = excluded.title,
+			title_search = excluded.title_search,
+			year = excluded.year,
+			description = excluded.description,
+			cover_file = excluded.cover_file,
+			cover_url = excluded.cover_url,
+			total = excluded.total,
+			unit = excluded.unit,
+			site_url = excluded.site_url,
+			raw_json = excluded.raw_json,
+			synced_at = excluded.synced_at
+	`,
+		in.WorkUUID, sourceName, sourceType, sourceID,
+		srcTitle, NormalizeSearch(srcTitle), srcYear, strings.TrimSpace(in.Description),
+		srcCoverFile, strings.TrimSpace(in.CoverURL), srcTotal, srcUnit,
+		strings.TrimSpace(in.SiteURL), in.RawJSON, now,
+	); err != nil {
+		return WorkDetail{}, nil, fmt.Errorf("không thể lưu thông tin nguồn: %w", err)
+	}
+
+	// 2. Cập nhật bảng works theo lựa chọn giữ hay nhận từ nguồn.
+	if _, err := tx.Exec(`
+		UPDATE works
+		SET title = ?,
+		    title_search = ?,
+		    year = ?,
+		    description = ?,
+		    cover_file = ?,
+		    total = ?,
+		    unit = ?,
+		    tags_locked = ?,
+		    creators_locked = ?,
+		    updated_at = ?
+		WHERE uuid = ?
+	`, wTitle, wTitleSearch, wYear, wDesc, wCover, wTotal, wUnit, tagsLocked, creatorsLocked, now, in.WorkUUID); err != nil {
+		return WorkDetail{}, nil, fmt.Errorf("không thể cập nhật trường của tác phẩm: %w", err)
+	}
+
+	// 3. Tên phụ: thay phần origin='source', giữ nguyên toàn bộ tên phụ người dùng đã tự thêm (origin='user').
+	if _, err := tx.Exec(`DELETE FROM aliases WHERE work_uuid = ? AND origin = 'source'`, in.WorkUUID); err != nil {
+		return WorkDetail{}, nil, err
+	}
+	seenAliases := map[string]bool{}
+	for _, raw := range in.Aliases {
+		alias := strings.TrimSpace(raw)
+		if alias == "" {
+			continue
+		}
+		key := strings.ToLower(alias)
+		if seenAliases[key] {
+			continue
+		}
+		seenAliases[key] = true
+		if _, err := tx.Exec(`
+			INSERT OR IGNORE INTO aliases (work_uuid, name, search, origin)
+			VALUES (?, ?, ?, 'source')
+		`, in.WorkUUID, alias, NormalizeSearch(alias)); err != nil {
+			return WorkDetail{}, nil, err
+		}
+	}
+
+	// 4. Tag: thay origin='source'; nếu người dùng chọn giữ bản hiện tại thì giữ nguyên origin='user'.
+	if _, err := tx.Exec(`DELETE FROM work_tags WHERE work_uuid = ? AND origin = 'source'`, in.WorkUUID); err != nil {
+		return WorkDetail{}, nil, err
+	}
+	seenTags := map[string]bool{}
+	for _, raw := range in.Tags {
+		tagName := strings.TrimSpace(raw)
+		if tagName == "" {
+			continue
+		}
+		key := strings.ToLower(tagName)
+		if seenTags[key] {
+			continue
+		}
+		seenTags[key] = true
+		tagID, err := upsertTagTx(tx, tagName)
+		if err != nil {
+			return WorkDetail{}, nil, err
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO work_tags (work_uuid, tag_id, origin) VALUES (?, ?, 'source')`, in.WorkUUID, tagID); err != nil {
+			return WorkDetail{}, nil, err
+		}
+	}
+	if !keep["tags"] {
+		_, _ = tx.Exec(`DELETE FROM work_tags WHERE work_uuid = ? AND origin = 'user'`, in.WorkUUID)
+	}
+
+	// 5. Studio / Tác giả: thay origin='source'; nếu giữ bản hiện tại thì lưu current.Creators vào origin='user'.
+	if _, err := tx.Exec(`DELETE FROM work_creators WHERE work_uuid = ? AND origin = 'source'`, in.WorkUUID); err != nil {
+		return WorkDetail{}, nil, err
+	}
+	seenCreators := map[string]bool{}
+	for _, raw := range in.Creators {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if seenCreators[key] {
+			continue
+		}
+		seenCreators[key] = true
+		cid, err := upsertCreatorTx(tx, name)
+		if err != nil {
+			return WorkDetail{}, nil, err
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO work_creators (work_uuid, creator_id, origin) VALUES (?, ?, 'source')`, in.WorkUUID, cid); err != nil {
+			return WorkDetail{}, nil, err
+		}
+	}
+	if keep["creators"] {
+		if _, err := tx.Exec(`DELETE FROM work_creators WHERE work_uuid = ? AND origin = 'user'`, in.WorkUUID); err != nil {
+			return WorkDetail{}, nil, err
+		}
+		for _, name := range current.Creators {
+			cid, err := upsertCreatorTx(tx, name)
+			if err != nil {
+				return WorkDetail{}, nil, err
+			}
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO work_creators (work_uuid, creator_id, origin) VALUES (?, ?, 'user')`, in.WorkUUID, cid); err != nil {
+				return WorkDetail{}, nil, err
+			}
+		}
+	} else {
+		_, _ = tx.Exec(`DELETE FROM work_creators WHERE work_uuid = ? AND origin = 'user'`, in.WorkUUID)
+	}
+
+	// 6. Hệ máy (chỉ Game): thêm hệ máy phát hành từ nguồn, KHÔNG BAO GIỜ bỏ tick played=1.
+	if current.Category == "game" {
+		if _, err := tx.Exec(`UPDATE work_platforms SET from_source = 0 WHERE work_uuid = ?`, in.WorkUUID); err != nil {
+			return WorkDetail{}, nil, err
+		}
+		for _, raw := range in.Platforms {
+			name := strings.TrimSpace(raw)
+			if name == "" {
+				continue
+			}
+			if _, err := tx.Exec(`
+				INSERT INTO work_platforms (work_uuid, name, from_source, played)
+				VALUES (?, ?, 1, 0)
+				ON CONFLICT(work_uuid, name) DO UPDATE SET from_source = 1
+			`, in.WorkUUID, name); err != nil {
+				return WorkDetail{}, nil, err
+			}
+		}
+		// Dọn các máy cũ của nguồn trước mà người dùng chưa từng tick.
+		_, _ = tx.Exec(`DELETE FROM work_platforms WHERE work_uuid = ? AND from_source = 0 AND played = 0`, in.WorkUUID)
+	}
+
+	// 7. Checklist Vol / DLC: bổ sung phần mới từ nguồn, KHÔNG BAO GIỜ xóa phần đã đánh dấu (done=1).
+	existingPartIDs := map[string]bool{}
+	var maxPos int
+	pRows, err := tx.Query(`SELECT COALESCE(source_part_id, ''), position FROM parts WHERE work_uuid = ?`, in.WorkUUID)
+	if err != nil {
+		return WorkDetail{}, nil, err
+	}
+	for pRows.Next() {
+		var spid string
+		var pos int
+		if err := pRows.Scan(&spid, &pos); err == nil {
+			if spid != "" {
+				existingPartIDs[spid] = true
+			}
+			if pos > maxPos {
+				maxPos = pos
+			}
+		}
+	}
+	pRows.Close()
+
+	if (current.Category == "manga" || current.Category == "novel") && in.Unit == "volume" && in.Total != nil && *in.Total > 0 {
+		for i := 1; i <= *in.Total; i++ {
+			spid := fmt.Sprintf("vol-%d", i)
+			if existingPartIDs[spid] {
+				continue
+			}
+			maxPos++
+			if _, err := tx.Exec(`
+				INSERT INTO parts (uuid, work_uuid, position, label, source_part_id, done, hidden)
+				VALUES (?, ?, ?, ?, ?, 0, 0)
+			`, uuid.NewString(), in.WorkUUID, maxPos, fmt.Sprintf("Vol %d", i), spid); err != nil {
+				return WorkDetail{}, nil, err
+			}
+		}
+	} else {
+		for _, p := range in.Parts {
+			label := strings.TrimSpace(p.Label)
+			spid := strings.TrimSpace(p.SourcePartID)
+			if label == "" || (spid != "" && existingPartIDs[spid]) {
+				continue
+			}
+			maxPos++
+			if _, err := tx.Exec(`
+				INSERT INTO parts (uuid, work_uuid, position, label, source_part_id, done, hidden)
+				VALUES (?, ?, ?, ?, ?, 0, 0)
+			`, uuid.NewString(), in.WorkUUID, maxPos, label, spid); err != nil {
+				return WorkDetail{}, nil, err
+			}
+		}
+	}
+
+	// 8. Quan hệ nguồn để gợi ý Series.
+	if _, err := tx.Exec(`DELETE FROM source_relations WHERE work_uuid = ?`, in.WorkUUID); err != nil {
+		return WorkDetail{}, nil, err
+	}
+	for _, rel := range in.Relations {
+		if !validCategories[rel.TargetSourceType] || strings.TrimSpace(rel.TargetSourceID) == "" {
+			continue
+		}
+		if _, err := tx.Exec(`
+			INSERT OR IGNORE INTO source_relations (work_uuid, source, target_source_type, target_source_id, relation)
+			VALUES (?, ?, ?, ?, ?)
+		`, in.WorkUUID, sourceName, rel.TargetSourceType, strings.TrimSpace(rel.TargetSourceID), rel.Relation); err != nil {
+			return WorkDetail{}, nil, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return WorkDetail{}, nil, fmt.Errorf("không thể hoàn tất gắn nguồn: %w", err)
+	}
+
+	detail, err := s.GetWorkDetail(in.WorkUUID)
+	if err != nil {
+		return WorkDetail{}, oldCoversToRemove, err
+	}
+	return detail, oldCoversToRemove, nil
+}

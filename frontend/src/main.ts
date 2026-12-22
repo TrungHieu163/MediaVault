@@ -26,9 +26,11 @@ import {
   yearLabel,
 } from "./api/client";
 import { openAddWorkModal } from "./ui/addModal";
+import { openAttachSourceModal } from "./ui/attachSourceModal";
 import { openConfirmDeleteModal } from "./ui/confirmModal";
 import { createIcon, el } from "./ui/dom";
 import { openEditModal } from "./ui/editModal";
+import { openSettingsModal } from "./ui/settingsModal";
 
 interface AppState {
   version: string;
@@ -101,7 +103,17 @@ function buildShell(root: HTMLElement): void {
 
   const sidebar = el("aside", "sidebar");
   sidebarNavEl = el("nav");
-  sidebar.append(sidebarNavEl);
+
+  const sidebarFooter = el("div", "sidebar-footer");
+  const settingsBtn = el("button", "sidebar-action");
+  settingsBtn.type = "button";
+  settingsBtn.append(createIcon("settings", 14), el("span", undefined, "Cài đặt"));
+  settingsBtn.addEventListener("click", () => {
+    openSettingsModal();
+  });
+  sidebarFooter.append(settingsBtn);
+
+  sidebar.append(sidebarNavEl, sidebarFooter);
 
   const center = el("div", "center-region");
   statusTabsEl = el("div", "status-tabs");
@@ -118,9 +130,8 @@ function buildShell(root: HTMLElement): void {
 }
 
 function openAddDialog(): void {
-  // Khi đang ở "Tất cả", mở sẵn Anime để dùng tìm kiếm AniList ngay ở Bước 7.
   const defaultCategory: Category =
-    state.activeCategory === "all" ? "anime" : state.activeCategory;
+    state.activeCategory === "all" ? "game" : state.activeCategory;
   const defaultStatus: WorkStatus =
     state.activeStatus === "all" ? "active" : state.activeStatus;
 
@@ -345,6 +356,17 @@ function renderDetailPane(): void {
     const cover = el("img", "detail-cover");
     cover.src = coverUrl(work.coverFile);
     cover.alt = work.title;
+    // Tự nhận biết ảnh ngang (vd ảnh 16:9 từ RAWG) để mở khung 16:9 không bị cắt hai bên.
+    const syncAspect = () => {
+      const isLandscape =
+        cover.naturalWidth > 0 &&
+        cover.naturalHeight > 0 &&
+        cover.naturalWidth > cover.naturalHeight * 1.15;
+      header.classList.toggle("is-landscape", isLandscape);
+      cover.classList.toggle("is-landscape", isLandscape);
+    };
+    cover.addEventListener("load", syncAspect);
+    if (cover.complete) syncAspect();
     header.append(cover);
   } else {
     const ph = el("div", "detail-cover-placeholder");
@@ -424,6 +446,23 @@ function renderDetailPane(): void {
   });
   statusWrap.append(statusDot, statusSelect);
 
+  const attachBtn = el("button", "btn btn-ghost");
+  attachBtn.type = "button";
+  attachBtn.append(
+    createIcon("link", 13),
+    el("span", undefined, work.source ? "Đổi nguồn" : "Gắn nguồn")
+  );
+  attachBtn.addEventListener("click", async () => {
+    await flushPendingNotes();
+    openAttachSourceModal({
+      work: state.selectedDetail ?? work,
+      onAttached: async (updated) => {
+        state.selectedDetail = updated;
+        await refreshLibrary(updated.uuid);
+      },
+    });
+  });
+
   const editBtn = el("button", "btn btn-ghost");
   editBtn.type = "button";
   editBtn.append(createIcon("edit", 13), el("span", undefined, "Chỉnh sửa"));
@@ -457,7 +496,7 @@ function renderDetailPane(): void {
     });
   });
 
-  actionBar.append(statusWrap, editBtn, deleteBtn);
+  actionBar.append(statusWrap, attachBtn, editBtn, deleteBtn);
   headInfo.append(actionBar);
 
   header.append(headInfo);

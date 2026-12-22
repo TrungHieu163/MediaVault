@@ -1,0 +1,99 @@
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Config lưu cài đặt riêng từng máy trong data/config.json (không đưa vào sao lưu ZIP hay Git).
+type Config struct {
+	RawgAPIKey string `json:"rawg_api_key"`
+	Theme      string `json:"theme,omitempty"`  // "dark" | "light"
+	Accent     string `json:"accent,omitempty"` // "blue" | "orange"
+}
+
+// Default trả về cấu hình mặc định khi máy chưa có file data/config.json.
+func Default() Config {
+	return Config{
+		Theme:  "dark",
+		Accent: "blue",
+	}
+}
+
+// Load đọc data/config.json; nếu file chưa tồn tại thì trả cấu hình mặc định không báo lỗi.
+func Load(path string) (Config, error) {
+	cfg := Default()
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return cfg, nil
+		}
+		return cfg, fmt.Errorf("không đọc được file cấu hình %s: %w", path, err)
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return cfg, nil
+	}
+
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return Default(), fmt.Errorf("file cấu hình data/config.json không đúng định dạng JSON: %w", err)
+	}
+	cfg.RawgAPIKey = strings.TrimSpace(cfg.RawgAPIKey)
+	if cfg.Theme == "" {
+		cfg.Theme = "dark"
+	}
+	if cfg.Accent == "" {
+		cfg.Accent = "blue"
+	}
+	return cfg, nil
+}
+
+// Save ghi cấu hình xuống data/config.json theo kiểu ghi file tạm rồi đổi tên để tránh hỏng file.
+func Save(path string, cfg Config) error {
+	cfg.RawgAPIKey = strings.TrimSpace(cfg.RawgAPIKey)
+	if cfg.Theme == "" {
+		cfg.Theme = "dark"
+	}
+	if cfg.Accent == "" {
+		cfg.Accent = "blue"
+	}
+
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("không tạo được thư mục cấu hình: %w", err)
+	}
+
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return fmt.Errorf("không tạo được JSON cấu hình: %w", err)
+	}
+	data = append(data, '\n')
+
+	tmp, err := os.CreateTemp(dir, ".config-*.tmp")
+	if err != nil {
+		return fmt.Errorf("không tạo được file cấu hình tạm: %w", err)
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("không ghi được file cấu hình: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("không đóng được file cấu hình tạm: %w", err)
+	}
+
+	// Đổi tên đè lên config.json (trên Windows nếu đích đã tồn tại cần xóa hoặc dùng os.Rename).
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(path)
+		if err2 := os.Rename(tmpPath, path); err2 != nil {
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("không lưu được file cấu hình: %w", err2)
+		}
+	}
+	return nil
+}

@@ -1,0 +1,13 @@
+# Dữ liệu người dùng & cài đặt cục bộ (chứa API key và thư viện cá nhân)
+data/
+
+# Kết quả biên dịch & file tạm
+build/bin/
+*.exe
+*.old.exe
+*.new.exe
+
+# Frontend dependencies & build
+frontend/node_modules/
+frontend/dist/
+frontend/wailsjs/

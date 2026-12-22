@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -50,5 +51,28 @@ func TestCoversHandlerServesOnlyInsideCoversDir(t *testing.T) {
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("path %q: status=%d, want 404", p, rec.Code)
 		}
+	}
+}
+
+func TestSaveBase64CoverValidAndRejected(t *testing.T) {
+	coversDir := filepath.Join(t.TempDir(), "covers")
+
+	// Ảnh PNG 1x1 hợp lệ.
+	png1x1 := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	name, err := saveBase64Cover(coversDir, "work-123", "user", png1x1)
+	if err != nil {
+		t.Fatalf("saveBase64Cover valid PNG failed: %v", err)
+	}
+	if name != "work-123_user.png" {
+		t.Fatalf("filename = %q, want work-123_user.png", name)
+	}
+	if _, err := os.Stat(filepath.Join(coversDir, name)); err != nil {
+		t.Fatalf("saved cover file missing: %v", err)
+	}
+
+	// Dữ liệu văn bản giả danh ảnh phải bị từ chối.
+	fake := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("<html>not an image</html>"))
+	if _, err := saveBase64Cover(coversDir, "work-456", "user", fake); err == nil {
+		t.Fatalf("expected non-image payload to be rejected")
 	}
 }

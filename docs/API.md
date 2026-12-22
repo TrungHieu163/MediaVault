@@ -50,6 +50,13 @@ query ($q: String, $type: MediaType, $format: MediaFormat, $formatNot: MediaForm
       coverImage { extraLarge large }
       genres
       tags { name }
+      studios(isMain: true) { nodes { name } }
+      staff(perPage: 10) {
+        edges {
+          role
+          node { name { full } }
+        }
+      }
       relations {
         edges {
           relationType
@@ -71,6 +78,7 @@ query ($q: String, $type: MediaType, $format: MediaFormat, $formatNot: MediaForm
 | `description(asHtml: false)` | mô tả | **Vẫn còn thẻ HTML** (`<br>`, `<i>`, ...) → cần đổi `<br>` thành xuống dòng, bỏ thẻ HTML và hiển thị chữ thuần |
 | `coverImage.extraLarge` (thiếu thì `large`) | ảnh bìa | Ảnh dọc tỉ lệ gần 2:3, tải về `data/covers/` |
 | `genres` + `tags[].name` | thể loại / tag | Lấy thẳng, không lọc spoiler; khử trùng không phân biệt hoa thường |
+| `studios(isMain: true)` (Anime) / `staff` vai trò `Story`, `Story & Art`, `Original Creator` (Manga/Novel) | Studio / Tác giả (`creators`) | Dùng để xem các tác phẩm cùng tác giả/studio |
 | `episodes` / `volumes` / `chapters` | tổng tiến độ | **Thường rỗng (`null`) với Manga/Novel đang ra** |
 | `relations.edges` | gợi ý nối Series | Lưu `node.id`, `node.type`, `relationType` |
 
@@ -123,6 +131,7 @@ query ($q: String, $type: MediaType, $format: MediaFormat, $formatNot: MediaForm
 | `released` | năm | Dạng `YYYY-MM-DD`, lấy 4 ký tự đầu; có thể rỗng |
 | `description_raw` (ở chi tiết) | mô tả | Chữ thuần, không dính thẻ HTML |
 | `genres` + `tags` | thể loại / tag | Lọc tag có `language == "eng"` (hoặc rỗng) và khử trùng với `genres` (vd: `RPG` lặp ở cả hai) |
+| `developers[].name` (ở chi tiết) | Studio (`creators`) | Đã xác nhận có sẵn ở `/games/{id}` (vd: `CD PROJEKT RED`, `FromSoftware`) |
 | `platforms[].platform.name` | hệ máy phát hành | Đưa vào danh sách để người dùng tick hệ máy đã chơi |
 | `background_image` | ảnh bìa | Ảnh ngang (~16:9), không phải bìa dọc 2:3 |
 | `/additions` | checklist `parts` (DLC) | **Có thể lẫn bản GOTY/Complete Edition** |

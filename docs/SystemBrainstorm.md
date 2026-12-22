@@ -49,12 +49,13 @@ MediaVault/
   3. `Manga`
   4. `Novel` — trọng tâm là Light Novel Nhật Bản; nếu có nhu cầu thêm loại khác thì tự nhập tay.
 - Mỗi tác phẩm có một `UUID` riêng, không đổi.
-- **4 trạng thái (Status) áp dụng cho mỗi mục:**
-  1. Đang theo dõi/chơi
-  2. Đã hoàn thành
-  3. Dự định xem/chơi
+- **4 trạng thái (Status) áp dụng cho mỗi mục** (lưu chung 4 mã, hiển thị tự nhiên theo mục):
+  1. Đang theo dõi/chơi (*Game:* Đang chơi · *Anime:* Đang xem · *Manga/Novel:* Đang đọc)
+  2. Đã hoàn thành (*Game:* Đã chơi · *Anime:* Đã xem · *Manga/Novel:* Đã đọc)
+  3. Dự định xem/chơi (*Game:* Dự định chơi · *Anime:* Dự định xem · *Manga/Novel:* Dự định đọc)
   4. Dropped
   - Người dùng di chuyển tự do giữa 4 trạng thái theo ý muốn.
+- **Studio / Tác giả:** Lưu kèm thông tin người/đơn vị tạo tác phẩm (nhãn hiển thị theo mục: *Studio* cho Game & Anime, *Tác giả* cho Manga & Novel) để dễ bấm xem các tác phẩm cùng studio/tác giả trong thư viện.
 
 ## 4. Chức năng & Nghiệp vụ chi tiết
 

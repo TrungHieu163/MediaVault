@@ -15,7 +15,7 @@ Làm lần lượt. Mỗi bước phải chạy thử được trước khi sang
   *Kiểm tra:* chép thư mục app sang chỗ khác vẫn chạy, không sinh dữ liệu trong `%APPDATA%`.
 - [x] **4. Database và migration.**
   *Kiểm tra:* mở lần đầu tạo `library.db`; test migration đạt.
-- [ ] **5. Nhập tay và chế độ Chi tiết:** 4 mục, 4 trạng thái, dán ảnh bìa.
+- [x] **5. Nhập tay và chế độ Chi tiết:** 4 mục, 4 trạng thái, dán ảnh bìa.
   *Kiểm tra:* thêm mỗi mục một bộ, tắt mở lại vẫn còn.
 - [ ] **6. Sửa, xóa, đổi trạng thái, ghi chú, link.**
   *Kiểm tra:* xóa có hỏi xác nhận; link mở bằng trình duyệt.

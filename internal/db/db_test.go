@@ -33,13 +33,15 @@ func TestOpenCreatesFreshDatabaseAndSchemaV1(t *testing.T) {
 		t.Fatalf("schema version = %d, want %d", ver, LatestSchemaVersion)
 	}
 
-	// Kiểm tra đủ toàn bộ 11 bảng theo DATABASE.md.
+	// Kiểm tra đủ toàn bộ các bảng theo DATABASE.md (v2).
 	expectedTables := []string{
 		"works",
 		"work_sources",
 		"aliases",
 		"tags",
 		"work_tags",
+		"creators",
+		"work_creators",
 		"parts",
 		"work_platforms",
 		"links",
@@ -118,10 +120,11 @@ func TestMigrationBacksUpBeforeUpgradeAndPreservesData(t *testing.T) {
 		t.Fatalf("insert sample work failed: %v", err)
 	}
 
-	// Giả lập nâng cấp từ v1 -> v2 (thêm bảng ratings như dự kiến mở rộng sau này).
-	stepsV2 := append([]migrationStep{}, defaultMigrations...)
-	stepsV2 = append(stepsV2, migrationStep{
-		version: 2,
+	// Giả lập nâng cấp từ LatestSchemaVersion -> LatestSchemaVersion+1 (thêm bảng ratings như dự kiến mở rộng sau này).
+	nextVer := LatestSchemaVersion + 1
+	stepsNext := append([]migrationStep{}, defaultMigrations...)
+	stepsNext = append(stepsNext, migrationStep{
+		version: nextVer,
 		name:    "add_ratings_table",
 		sql: `CREATE TABLE ratings (
 			work_uuid TEXT PRIMARY KEY REFERENCES works(uuid) ON DELETE CASCADE,
@@ -130,16 +133,16 @@ func TestMigrationBacksUpBeforeUpgradeAndPreservesData(t *testing.T) {
 		);`,
 	})
 
-	if err := migrateWithSteps(store.DB(), dbPath, backupsDir, stepsV2); err != nil {
-		t.Fatalf("migrate v1->v2 failed: %v", err)
+	if err := migrateWithSteps(store.DB(), dbPath, backupsDir, stepsNext); err != nil {
+		t.Fatalf("migrate to v%d failed: %v", nextVer, err)
 	}
 
 	ver, err := store.SchemaVersion()
 	if err != nil {
 		t.Fatalf("SchemaVersion failed: %v", err)
 	}
-	if ver != 2 {
-		t.Fatalf("version after upgrade = %d, want 2", ver)
+	if ver != nextVer {
+		t.Fatalf("version after upgrade = %d, want %d", ver, nextVer)
 	}
 
 	// Dữ liệu cũ phải còn nguyên.
@@ -156,11 +159,12 @@ func TestMigrationBacksUpBeforeUpgradeAndPreservesData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadDir backups failed: %v", err)
 	}
-	if len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), "library-pre-migrate-v1-to-v2-") {
-		t.Fatalf("expected 1 pre-migrate backup file, got %v", entries)
+	wantPrefix := fmt.Sprintf("library-pre-migrate-v%d-to-v%d-", LatestSchemaVersion, nextVer)
+	if len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), wantPrefix) {
+		t.Fatalf("expected 1 pre-migrate backup file with prefix %q, got %v", wantPrefix, entries)
 	}
 
-	// Bản backup cũng phải đọc được và giữ nguyên schema v1 + dữ liệu cũ.
+	// Bản backup cũng phải đọc được và giữ nguyên schema cũ + dữ liệu cũ.
 	backupPath := filepath.Join(backupsDir, entries[0].Name())
 	bakStore, err := Open(backupPath, "")
 	if err != nil {
@@ -168,8 +172,8 @@ func TestMigrationBacksUpBeforeUpgradeAndPreservesData(t *testing.T) {
 	}
 	defer bakStore.Close()
 	bakVer, _ := bakStore.SchemaVersion()
-	if bakVer != 1 {
-		t.Fatalf("backup DB schema version = %d, want 1", bakVer)
+	if bakVer != LatestSchemaVersion {
+		t.Fatalf("backup DB schema version = %d, want %d", bakVer, LatestSchemaVersion)
 	}
 	var bakTitle string
 	if err := bakStore.DB().QueryRow(`SELECT title FROM works WHERE uuid = 'w-1'`).Scan(&bakTitle); err != nil || bakTitle != "Frieren" {
@@ -190,7 +194,7 @@ func TestFailedMigrationRollsBackCleanly(t *testing.T) {
 
 	badSteps := append([]migrationStep{}, defaultMigrations...)
 	badSteps = append(badSteps, migrationStep{
-		version: 2,
+		version: LatestSchemaVersion + 1,
 		name:    "broken_step",
 		sql:     `CREATE TABLE temp_should_rollback (id INT); INVALID SQL HERE;`,
 	})
@@ -200,10 +204,10 @@ func TestFailedMigrationRollsBackCleanly(t *testing.T) {
 		t.Fatalf("expected broken migration to fail, got nil")
 	}
 
-	// Phiên bản vẫn phải giữ ở v1.
+	// Phiên bản vẫn phải giữ ở LatestSchemaVersion.
 	ver, _ := store.SchemaVersion()
-	if ver != 1 {
-		t.Fatalf("version after rollback = %d, want 1", ver)
+	if ver != LatestSchemaVersion {
+		t.Fatalf("version after rollback = %d, want %d", ver, LatestSchemaVersion)
 	}
 
 	// Bảng tạm trong bước lỗi phải được rollback hoàn toàn.

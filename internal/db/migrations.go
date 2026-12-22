@@ -12,7 +12,7 @@ import (
 
 const (
 	// LatestSchemaVersion là phiên bản schema mới nhất mà bản app này hỗ trợ.
-	LatestSchemaVersion = 1
+	LatestSchemaVersion = 2
 	// MaxBackupFiles giới hạn số bản sao lưu giữ lại trong data/backups/.
 	MaxBackupFiles = 10
 )
@@ -30,6 +30,11 @@ var defaultMigrations = []migrationStep{
 		version: 1,
 		name:    "init_schema_v1",
 		sql:     schemaV1SQL,
+	},
+	{
+		version: 2,
+		name:    "add_creators_tables",
+		sql:     schemaV2SQL,
 	},
 }
 
@@ -152,6 +157,26 @@ CREATE INDEX idx_aliases_search        ON aliases(search);
 CREATE INDEX idx_parts_work            ON parts(work_uuid, position);
 CREATE INDEX idx_links_work            ON links(work_uuid, position);
 CREATE INDEX idx_source_relations_join ON source_relations(source, target_source_type, target_source_id);
+`
+
+const schemaV2SQL = `
+ALTER TABLE works ADD COLUMN creators_locked INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE creators (
+  id     INTEGER PRIMARY KEY,
+  name   TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  search TEXT NOT NULL
+);
+
+CREATE TABLE work_creators (
+  work_uuid  TEXT NOT NULL REFERENCES works(uuid) ON DELETE CASCADE,
+  creator_id INTEGER NOT NULL REFERENCES creators(id) ON DELETE CASCADE,
+  origin     TEXT NOT NULL CHECK (origin IN ('source','user')),
+  PRIMARY KEY (work_uuid, creator_id, origin)
+);
+
+CREATE INDEX idx_work_creators_creator ON work_creators(creator_id);
+CREATE INDEX idx_creators_search       ON creators(search);
 `
 
 func readUserVersion(sqlDB *sql.DB) (int, error) {

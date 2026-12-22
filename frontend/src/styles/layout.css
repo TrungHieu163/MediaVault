@@ -1,8 +1,10 @@
+/* Bố cục toàn màn hình 100vh theo docs/UI.md */
 .shell {
   display: grid;
   grid-template-rows: 42px 1fr;
   height: 100vh;
   width: 100vw;
+  overflow: hidden;
 }
 
 .toolbar {
@@ -49,17 +51,17 @@
   font-variant-numeric: tabular-nums;
 }
 
-.toolbar-meta {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-mute);
-  font-variant-numeric: tabular-nums;
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .workspace {
   display: grid;
   grid-template-columns: 168px 1fr;
   min-height: 0;
+  overflow: hidden;
 }
 
 .sidebar {
@@ -69,6 +71,7 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  overflow-y: auto;
   user-select: none;
 }
 
@@ -81,19 +84,31 @@
 }
 
 .nav-item {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 6px 8px;
+  border: none;
+  border-left: 2px solid transparent;
   border-radius: 3px;
+  background: transparent;
   color: var(--text-sub);
+  font-family: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nav-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-main);
 }
 
 .nav-item.active {
   background: var(--accent-selected);
   color: var(--text-main);
-  border-left: 2px solid var(--accent);
-  padding-left: 6px;
+  border-left-color: var(--accent);
 }
 
 .nav-count {
@@ -103,74 +118,78 @@
   font-variant-numeric: tabular-nums;
 }
 
-.main-pane {
-  overflow: auto;
-  padding: 20px 24px;
-  background: var(--bg-main);
+.center-region {
+  display: grid;
+  grid-template-rows: 36px 1fr;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
-.section-title {
-  margin: 0 0 6px;
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.section-sub {
-  margin: 0 0 16px;
-  color: var(--text-sub);
-}
-
-.kv-table {
-  width: 100%;
-  max-width: 780px;
-  border-collapse: collapse;
-  border: 1px solid var(--border);
+/* Thanh 4 tab trạng thái kiểu Benri (cao 36px) */
+.status-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 0 12px;
   background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  overflow-x: auto;
 }
 
-.kv-table th,
-.kv-table td {
-  text-align: left;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border-sub);
-  vertical-align: top;
-}
-
-.kv-table tr:last-child th,
-.kv-table tr:last-child td {
-  border-bottom: none;
-}
-
-.kv-table th {
-  width: 180px;
+.status-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
   color: var(--text-sub);
-  font-weight: 500;
+  font-family: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
 }
 
-.kv-table td {
-  font-family: var(--font-mono);
-  font-size: 12px;
+.status-tab:hover {
   color: var(--text-main);
-  word-break: break-all;
+  background: var(--bg-hover);
+}
+
+.status-tab.active {
+  color: var(--text-main);
+  border-bottom-color: var(--accent);
+}
+
+.status-tab-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-mute);
   font-variant-numeric: tabular-nums;
 }
 
-.status-line {
-  margin-top: 14px;
-  color: var(--text-sub);
-  display: flex;
-  align-items: center;
-  gap: 8px;
+/* Khung Chế độ Chi tiết: Master List (290px) + Detail Pane (linh hoạt) */
+.details-layout {
+  display: grid;
+  grid-template-columns: 290px 1fr;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--status-completed);
-  flex-shrink: 0;
+.master-list {
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+  min-height: 0;
 }
 
-.status-dot.error {
-  background: var(--status-dropped);
+.detail-pane {
+  background: var(--bg-main);
+  overflow-y: auto;
+  min-width: 0;
+  min-height: 0;
+  container-type: inline-size;
 }

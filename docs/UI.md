@@ -80,7 +80,7 @@ Nơi chỉ hiện chấm (không kèm chữ) phải có tooltip tên trạng th�
    - Đáy sidebar: `Làm mới nhóm`, `Sao lưu & Khôi phục`, `Cài đặt`, nút chuyển nhanh `Dark / Light`.
 
 3. **Vùng giữa (linh hoạt):**
-   - **Thanh 4 tab trạng thái kiểu Benri (cao `36px`):** `Tất cả` · `Đang theo dõi/chơi` · `Đã hoàn thành` · `Dự định xem/chơi` · `Dropped`, kèm chấm màu và số lượng nhỏ.
+   - **Thanh 4 tab trạng thái kiểu Benri (cao `36px`):** `Tất cả` · 4 trạng thái (tự đổi nhãn theo mục đang chọn ở Sidebar: *Game* dùng `Đang chơi / Đã chơi / Dự định chơi`; *Anime* dùng `Đang xem / Đã xem / Dự định xem`; *Manga & Novel* dùng `Đang đọc / Đã đọc / Dự định đọc`; *Tất cả* dùng `Đang theo dõi/chơi / Đã hoàn thành / Dự định xem/chơi`), kèm chấm màu và số lượng nhỏ.
    - **Khung hiển thị chính:** Thay đổi theo 1 trong 3 chế độ xem bên dưới.
 
 4. **Bảng Bộ lọc bên phải (`236px`, mặc định ĐÓNG):**
@@ -97,7 +97,7 @@ Khung **Master–Detail** luôn mở sẵn:
 - **Khung Detail Pane bên phải (chiếm toàn bộ phần còn lại):**
   - *Phần đầu phẳng:* Ảnh bìa `130×195px`, metadata 1 dòng (`Mục · Năm · Nguồn #ID`, tên nguồn là link mở trang gốc), tiêu đề chính (`20px`), tên gốc & aliases cỡ nhỏ mờ, và dãy nút hành động nằm ngang (`Dropdown trạng thái`, `+1 tiến độ`, `Làm mới nguồn`, `Gắn / Đổi nguồn`, `Thêm vào Series`, `Chỉnh sửa`, `Xóa`).
   - *Phần thân chia 2 cột kiểu Playnite:*
-    - **Cột trái (`260px`, dạng Key–Value):** Thông tin cơ bản, Thể loại/Tag chính thức (bấm vào để lọc ngay), **Hệ máy đã chơi** (chỉ Game, tick trực tiếp), Mốc thời gian (`Thêm / Cập nhật`), danh sách **Trường đã khóa** (có nút `Hoàn tác về nguồn` cho từng trường), và **Link cá nhân** (xem/thêm/xóa nhanh).
+    - **Cột trái (`260px`, dạng Key–Value):** Thông tin cơ bản, **Studio / Tác giả** (bấm vào để lọc xem các tác phẩm cùng studio/tác giả), Thể loại/Tag chính thức (bấm vào để lọc ngay), **Hệ máy đã chơi** (chỉ Game, tick trực tiếp), Mốc thời gian (`Thêm / Cập nhật`), danh sách **Trường đã khóa** (có nút `Hoàn tác về nguồn` cho từng trường), và **Link cá nhân** (xem/thêm/xóa nhanh).
     - **Cột phải (`1fr`, nội dung chính):** Tóm tắt, **Tiến độ** (checklist Vol/Phần đánh dấu trực tiếp, hoặc bộ đếm số tập/chương, hoặc dòng thông báo gọn nếu nguồn không có), **Liên kết Series / Franchise** (gồm banner gợi ý nối tự động từ API nếu có + danh sách tác phẩm cùng nhóm bấm vào nhảy thẳng sang), và **Ghi chú cá nhân** tự động lưu.
 
 ### B. Chế độ `Danh sách` (List View)
@@ -124,7 +124,7 @@ Khung **Master–Detail** luôn mở sẵn:
 ---
 
 ## 7. Hộp thoại & trạng thái màn hình
-- **Thêm tác phẩm:** 2 tab `Tìm từ nguồn` và `Nhập tay`. Chọn Mục, gõ tên; mỗi kết quả gồm bìa, tên, năm, nguồn, nhãn chữ `Đã có` nếu trùng; chọn trạng thái (Game: tick thêm hệ máy, có thể bỏ qua) rồi thêm. `Enter` để thêm. Kết quả từ RAWG kèm link `Dữ liệu từ RAWG`.
+- **Thêm tác phẩm:** 2 tab `Tìm từ nguồn` và `Nhập tay`, có thanh chọn nhanh 4 mục (`Game · Anime · Manga · Novel`) ngay đầu hộp thoại để đổi nhãn trạng thái và trường riêng theo từng loại (*Game:* Studio, Hệ máy đã chơi; *Anime:* Studio, Năm phát sóng, Tổng số tập; *Manga / Novel:* Tác giả, Tổng số vol). Mỗi kết quả từ nguồn gồm bìa, tên, năm, nguồn, nhãn chữ `Đã có` nếu trùng. `Enter` để thêm. Kết quả từ RAWG kèm link `Dữ liệu từ RAWG`.
 - **Gắn / Đổi nguồn:** cùng ô tìm kiếm, cho xem trước trường nào thay đổi.
 - **Chỉnh sửa:** đánh dấu trường đã khóa, sửa được tên phụ.
 - **Series:** tạo, đổi tên, xóa; tìm và thêm/gỡ tác phẩm.

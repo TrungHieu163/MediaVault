@@ -1,0 +1,228 @@
+export type Category = "game" | "anime" | "manga" | "novel";
+export type CategoryFilter = "all" | Category;
+
+export type WorkStatus = "active" | "completed" | "planned" | "dropped";
+export type StatusFilter = "all" | WorkStatus;
+
+export interface AppPaths {
+  baseDir: string;
+  dataDir: string;
+  dbPath: string;
+  configPath: string;
+  coversDir: string;
+  webviewDir: string;
+  backupsDir: string;
+}
+
+export interface AppInfo {
+  version: string;
+  webViewVersion: string;
+  dbSchemaVersion: number;
+  paths: AppPaths;
+}
+
+export interface WorkSummary {
+  uuid: string;
+  category: Category;
+  status: WorkStatus;
+  title: string;
+  year: number | null;
+  coverFile: string;
+  source: string;
+  total: number | null;
+  unit: string;
+  progress: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AliasItem {
+  name: string;
+  origin: "source" | "user";
+}
+
+export interface PlatformItem {
+  name: string;
+  fromSource: boolean;
+  played: boolean;
+}
+
+export interface WorkDetail {
+  uuid: string;
+  category: Category;
+  status: WorkStatus;
+  title: string;
+  year: number | null;
+  description: string;
+  coverFile: string;
+  total: number | null;
+  unit: string;
+  progress: number;
+  notes: string;
+  source: string;
+  sourceId: string;
+  siteUrl: string;
+  syncedAt: string;
+  aliases: AliasItem[];
+  creators: string[];
+  sameCreatorWorks: WorkSummary[];
+  platforms: PlatformItem[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CountsSummary {
+  total: number;
+  byCategory: Record<Category, number>;
+  byStatus: Record<WorkStatus, number>;
+  statusAll: number;
+}
+
+export interface CreateManualRequest {
+  category: Category;
+  status: WorkStatus;
+  title: string;
+  year: number | null;
+  total: number | null;
+  description: string;
+  coverDataUrl: string;
+  aliases: string[];
+  creators: string[];
+  platforms: string[];
+}
+
+export const CATEGORIES: { id: Category; label: string }[] = [
+  { id: "game", label: "Game" },
+  { id: "anime", label: "Anime" },
+  { id: "manga", label: "Manga" },
+  { id: "novel", label: "Novel" },
+];
+
+export const STATUS_IDS: WorkStatus[] = ["active", "completed", "planned", "dropped"];
+
+const STATUS_LABELS: Record<CategoryFilter, Record<WorkStatus, string>> = {
+  all: {
+    active: "Đang theo dõi/chơi",
+    completed: "Đã hoàn thành",
+    planned: "Dự định xem/chơi",
+    dropped: "Dropped",
+  },
+  game: {
+    active: "Đang chơi",
+    completed: "Đã chơi",
+    planned: "Dự định chơi",
+    dropped: "Dropped",
+  },
+  anime: {
+    active: "Đang xem",
+    completed: "Đã xem",
+    planned: "Dự định xem",
+    dropped: "Dropped",
+  },
+  manga: {
+    active: "Đang đọc",
+    completed: "Đã đọc",
+    planned: "Dự định đọc",
+    dropped: "Dropped",
+  },
+  novel: {
+    active: "Đang đọc",
+    completed: "Đã đọc",
+    planned: "Dự định đọc",
+    dropped: "Dropped",
+  },
+};
+
+export const MANUAL_GAME_PLATFORMS = [
+  "PC",
+  "Nintendo DS",
+  "Nintendo 3DS",
+  "PSP",
+  "Nintendo Switch",
+];
+
+export function categoryLabel(cat: Category): string {
+  return CATEGORIES.find((c) => c.id === cat)?.label ?? cat;
+}
+
+export function statusLabel(st: WorkStatus, cat: CategoryFilter = "all"): string {
+  return STATUS_LABELS[cat]?.[st] ?? STATUS_LABELS.all[st];
+}
+
+export function creatorLabel(cat: Category): string {
+  if (cat === "game" || cat === "anime") return "Studio";
+  return "Tác giả";
+}
+
+export function sameCreatorHeading(cat: Category): string {
+  if (cat === "game" || cat === "anime") return "Cùng Studio";
+  return "Cùng tác giả";
+}
+
+export function yearLabel(cat: Category): string {
+  return cat === "anime" ? "Năm phát sóng" : "Năm phát hành";
+}
+
+export function formatTotalLabel(total: number | null, unit: string, cat: Category): string {
+  if (!total || total <= 0) return "";
+  if (unit === "episode" || cat === "anime") return `${total} tập`;
+  if (unit === "chapter") return `${total} chương`;
+  return `${total} vol`;
+}
+
+export function sourceLabel(source: string): string {
+  if (source === "anilist") return "AniList";
+  if (source === "rawg") return "RAWG";
+  return "Nhập tay";
+}
+
+export function coverUrl(coverFile: string): string {
+  if (!coverFile) return "";
+  return `/covers/${encodeURIComponent(coverFile)}`;
+}
+
+export function formatLocalDate(iso: string): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+interface WailsAppAPI {
+  GetAppInfo: () => Promise<AppInfo>;
+  ListWorks: (category: string, status: string, creator: string) => Promise<WorkSummary[]>;
+  GetWorkDetail: (workUUID: string) => Promise<WorkDetail>;
+  GetCounts: (activeCategory: string) => Promise<CountsSummary>;
+  CheckDuplicateTitle: (category: string, title: string) => Promise<WorkSummary[]>;
+  CreateManualWork: (req: CreateManualRequest) => Promise<WorkDetail>;
+}
+
+declare global {
+  interface Window {
+    go?: {
+      main?: {
+        App?: WailsAppAPI;
+      };
+    };
+  }
+}
+
+function getBackend(): WailsAppAPI {
+  const backend = window.go?.main?.App;
+  if (!backend) {
+    throw new Error("Không tìm thấy cầu nối Wails (hãy chạy qua MediaVault.exe hoặc wails dev).");
+  }
+  return backend;
+}
+
+export const api = {
+  getAppInfo: () => getBackend().GetAppInfo(),
+  listWorks: (category: CategoryFilter, status: StatusFilter, creator = "") =>
+    getBackend().ListWorks(category, status, creator),
+  getWorkDetail: (uuid: string) => getBackend().GetWorkDetail(uuid),
+  getCounts: (activeCategory: CategoryFilter) => getBackend().GetCounts(activeCategory),
+  checkDuplicateTitle: (category: Category, title: string) =>
+    getBackend().CheckDuplicateTitle(category, title),
+  createManualWork: (req: CreateManualRequest) => getBackend().CreateManualWork(req),
+};

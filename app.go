@@ -18,9 +18,11 @@ import (
 	"mediavault/internal/db"
 	"mediavault/internal/paths"
 	"mediavault/internal/sources"
+	"mediavault/internal/update"
 )
 
-const appVersion = "0.1.0"
+// appVersion có thể được truyền lúc build bản phát hành qua: -ldflags "-X main.appVersion=1.0.0"
+var appVersion = "0.1.0"
 
 // AppInfo cung cấp thông tin cơ bản và đường dẫn portable cho giao diện hiển thị.
 type AppInfo struct {
@@ -77,6 +79,7 @@ type App struct {
 	paths           paths.AppPaths
 	store           *db.Store
 	anilist         *sources.AniListAdapter
+	updater         *update.Checker
 	webViewVersion  string
 	dbSchemaVersion int
 }
@@ -86,6 +89,7 @@ func NewApp(appPaths paths.AppPaths, store *db.Store, webViewVersion string, dbS
 		paths:           appPaths,
 		store:           store,
 		anilist:         sources.NewAniListAdapter(),
+		updater:         update.NewChecker(update.DefaultRepo),
 		webViewVersion:  webViewVersion,
 		dbSchemaVersion: dbSchemaVersion,
 	}
@@ -93,6 +97,12 @@ func NewApp(appPaths paths.AppPaths, store *db.Store, webViewVersion string, dbS
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	// Sau khi bản mới đã khởi động ổn định (DB + cửa sổ sẵn sàng), dọn file MediaVault.old.exe ở nền.
+	if a.paths.BaseDir != "" {
+		go func(dir string) {
+			_ = update.CleanupOldExecutable(dir)
+		}(a.paths.BaseDir)
+	}
 }
 
 func (a *App) shutdown(_ context.Context) {
@@ -454,6 +464,7 @@ type SettingsInfo struct {
 	Theme      string `json:"theme"`
 	Accent     string `json:"accent"`
 	Version    string `json:"version"`
+	RepoURL    string `json:"repoUrl"`
 	DataDir    string `json:"dataDir"`
 	ConfigPath string `json:"configPath"`
 }
@@ -499,6 +510,7 @@ func (a *App) GetSettings() (SettingsInfo, error) {
 		Theme:      cfg.Theme,
 		Accent:     cfg.Accent,
 		Version:    appVersion,
+		RepoURL:    "https://github.com/" + update.DefaultRepo,
 		DataDir:    a.paths.DataDir,
 		ConfigPath: a.paths.ConfigPath,
 	}, nil
@@ -1425,6 +1437,84 @@ func (a *App) MergeBackupFile(req MergeBackupRequest) (backup.MergeResult, error
 	}
 
 	return res, nil
+}
+
+// CheckForUpdate kiểm tra bản phát hành mới nhất từ GitHub Releases (kho công khai, không cần token).
+func (a *App) CheckForUpdate() (update.CheckResult, error) {
+	ctx, cancel := context.WithTimeout(a.requestContext(), 20*time.Second)
+	defer cancel()
+	return a.updater.CheckLatest(ctx, appVersion)
+}
+
+// DownloadAndApplyUpdate tải MediaVault.new.exe, xác thực SHA-256, đổi tên thay thế bản cũ
+// và khởi động lại ứng dụng. Tự khôi phục MediaVault.old.exe nếu bản mới không khởi động được.
+func (a *App) DownloadAndApplyUpdate(downloadURL, expectedSHA256 string, expectedSize int64) error {
+	exePath, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("không xác định được vị trí file đang chạy: %w", err)
+	}
+	if !update.IsPackagedExecutable(exePath) {
+		return fmt.Errorf("chỉ hỗ trợ tự cập nhật khi chạy từ file MediaVault.exe đã đóng gói")
+	}
+
+	emit := func(p update.DownloadProgress) {
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "update:progress", p)
+		}
+	}
+
+	dir := filepath.Dir(exePath)
+	newExe := filepath.Join(dir, "MediaVault.new.exe")
+	oldExe := filepath.Join(dir, "MediaVault.old.exe")
+
+	ctx, cancel := context.WithTimeout(a.requestContext(), 5*time.Minute)
+	defer cancel()
+
+	// 1. Tải MediaVault.new.exe và kiểm tra mã SHA-256 chặt chẽ.
+	if err := a.updater.DownloadAndVerify(ctx, downloadURL, expectedSHA256, expectedSize, newExe, emit); err != nil {
+		return err
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	emit(update.DownloadProgress{
+		Stage:   "swapping",
+		Percent: 100,
+		Message: "Đang thay thế bản cũ (MediaVault.old.exe)...",
+	})
+
+	// 2. Đổi tên file đang chạy -> .old.exe và đưa .new.exe vào thay thế.
+	if err := update.SwapExecutables(exePath, newExe, oldExe); err != nil {
+		return err
+	}
+
+	// 3. Đóng database sạch sẽ trước khi mở bản mới.
+	_ = a.store.Close()
+
+	// 4. Khởi động bản mới; nếu không chạy được thì lập tức khôi phục .old.exe và mở lại DB!
+	if err := update.LaunchUpdatedExecutable(exePath); err != nil {
+		_ = update.RollbackSwap(exePath, oldExe)
+		if reopened, openErr := db.Open(a.paths.DBPath, a.paths.BackupsDir); openErr == nil {
+			a.store = reopened
+		}
+		return fmt.Errorf("bản mới không khởi động được (đã tự khôi phục bản cũ): %w", err)
+	}
+
+	emit(update.DownloadProgress{
+		Stage:   "restarting",
+		Percent: 100,
+		Message: "Đang khởi động lại MediaVault phiên bản mới...",
+	})
+
+	// 5. Thoát tiến trình cũ sau 200ms để giải phóng MediaVault.old.exe cho bản mới tự dọn.
+	if a.ctx != nil {
+		go func(appCtx context.Context) {
+			time.Sleep(200 * time.Millisecond)
+			runtime.Quit(appCtx)
+		}(a.ctx)
+	}
+	return nil
 }
 
 func (a *App) adapterForCategory(category string) (sources.Adapter, error) {

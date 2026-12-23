@@ -1,0 +1,172 @@
+package update
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestCompareVersions(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"0.2.0", "0.1.0", 1},
+		{"v1.0.0", "0.9.9", 1},
+		{"1.0.1", "v1.0.0", 1},
+		{"0.1.0", "v0.1.0", 0},
+		{"0.1.0", "0.2.0", -1},
+		{"1.2.3", "1.2.10", -1},
+	}
+	for _, tc := range cases {
+		if got := CompareVersions(tc.a, tc.b); got != tc.want {
+			t.Errorf("CompareVersions(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+func TestParseSHA256Text(t *testing.T) {
+	h1 := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	h2 := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	multi := fmt.Sprintf("%s  other.zip\n%s  MediaVault.exe\n", h1, h2)
+	if got := ParseSHA256Text(multi, "MediaVault.exe"); got != h2 {
+		t.Fatalf("expected %s, got %q", h2, got)
+	}
+	if got := ParseSHA256Text(h1+"\n", "MediaVault.exe"); got != h1 {
+		t.Fatalf("expected single hash %s, got %q", h1, got)
+	}
+}
+
+func TestCheckLatestAndDownloadVerifySHA256(t *testing.T) {
+	fakeExeBytes := []byte("MZ-fake-mediavault-new-binary-payload-v1.0.0")
+	sum := sha256.Sum256(fakeExeBytes)
+	expectedHash := hex.EncodeToString(sum[:])
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/TrungHieu163/MediaVault/releases/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name":     "v1.0.0",
+				"name":         "MediaVault v1.0.0",
+				"body":         "Bản phát hành đầu tiên",
+				"html_url":     "https://github.com/TrungHieu163/MediaVault/releases/tag/v1.0.0",
+				"published_at": "2026-12-23T06:00:00Z",
+				"assets": []map[string]any{
+					{
+						"name":                 "MediaVault.exe",
+						"size":                 len(fakeExeBytes),
+						"browser_download_url": srv.URL + "/download/MediaVault.exe",
+					},
+					{
+						"name":                 "SHA256SUMS.txt",
+						"size":                 90,
+						"browser_download_url": srv.URL + "/download/SHA256SUMS.txt",
+					},
+				},
+			})
+		case "/download/SHA256SUMS.txt":
+			_, _ = fmt.Fprintf(w, "%s  MediaVault.exe\n", expectedHash)
+		case "/download/MediaVault.exe":
+			_, _ = w.Write(fakeExeBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	checker := &Checker{
+		Repo:       DefaultRepo,
+		APIBaseURL: srv.URL,
+		Client:     srv.Client(),
+	}
+
+	res, err := checker.CheckLatest(context.Background(), "0.1.0")
+	if err != nil {
+		t.Fatalf("CheckLatest failed: %v", err)
+	}
+	if !res.UpdateAvailable || res.LatestVersion != "1.0.0" {
+		t.Fatalf("expected update to 1.0.0 available, got %+v", res)
+	}
+	if res.ExpectedSHA256 != expectedHash {
+		t.Fatalf("expected hash %s, got %s", expectedHash, res.ExpectedSHA256)
+	}
+
+	// Đã ở bản mới nhất thì UpdateAvailable = false.
+	upToDate, err := checker.CheckLatest(context.Background(), "1.0.0")
+	if err != nil {
+		t.Fatalf("CheckLatest up-to-date failed: %v", err)
+	}
+	if upToDate.UpdateAvailable {
+		t.Fatalf("expected UpdateAvailable=false when already 1.0.0")
+	}
+
+	// Tải và kiểm tra SHA-256 đúng.
+	dir := t.TempDir()
+	newExe := filepath.Join(dir, "MediaVault.new.exe")
+	if err := checker.DownloadAndVerify(context.Background(), res.DownloadURL, res.ExpectedSHA256, res.AssetSize, newExe, nil); err != nil {
+		t.Fatalf("DownloadAndVerify valid failed: %v", err)
+	}
+	gotBytes, err := os.ReadFile(newExe)
+	if err != nil || string(gotBytes) != string(fakeExeBytes) {
+		t.Fatalf("downloaded file mismatch: err=%v", err)
+	}
+
+	// Tải với SHA-256 sai -> phải báo lỗi và XÓA ngay file .new.exe!
+	badExe := filepath.Join(dir, "MediaVault.bad.exe")
+	wrongHash := "0000000000000000000000000000000000000000000000000000000000000000"
+	if err := checker.DownloadAndVerify(context.Background(), res.DownloadURL, wrongHash, res.AssetSize, badExe, nil); err == nil {
+		t.Fatalf("expected error on SHA-256 mismatch")
+	}
+	if _, err := os.Stat(badExe); !os.IsNotExist(err) {
+		t.Fatalf("expected mismatched file deleted immediately")
+	}
+}
+
+func TestSwapRollbackAndCleanup(t *testing.T) {
+	dir := t.TempDir()
+	curExe := filepath.Join(dir, "MediaVault.exe")
+	newExe := filepath.Join(dir, "MediaVault.new.exe")
+	oldExe := filepath.Join(dir, "MediaVault.old.exe")
+
+	_ = os.WriteFile(curExe, []byte("old-v0.1.0"), 0o755)
+	_ = os.WriteFile(newExe, []byte("new-v1.0.0"), 0o755)
+
+	if err := SwapExecutables(curExe, newExe, oldExe); err != nil {
+		t.Fatalf("SwapExecutables failed: %v", err)
+	}
+	curBytes, _ := os.ReadFile(curExe)
+	oldBytes, _ := os.ReadFile(oldExe)
+	if string(curBytes) != "new-v1.0.0" || string(oldBytes) != "old-v0.1.0" {
+		t.Fatalf("unexpected swap state: cur=%q old=%q", string(curBytes), string(oldBytes))
+	}
+
+	// Thử rollback khi bản mới không chạy được.
+	if err := RollbackSwap(curExe, oldExe); err != nil {
+		t.Fatalf("RollbackSwap failed: %v", err)
+	}
+	curBytes, _ = os.ReadFile(curExe)
+	if string(curBytes) != "old-v0.1.0" {
+		t.Fatalf("expected rollback to restore old binary, got %q", string(curBytes))
+	}
+
+	// Thử dọn MediaVault.old.exe và .new.exe khi bản mới khởi động ổn định.
+	_ = os.WriteFile(oldExe, []byte("stale-old"), 0o755)
+	_ = os.WriteFile(newExe, []byte("stale-new"), 0o755)
+	if err := CleanupOldExecutable(dir); err != nil {
+		t.Fatalf("CleanupOldExecutable failed: %v", err)
+	}
+	if _, err := os.Stat(oldExe); !os.IsNotExist(err) {
+		t.Fatalf("expected oldExe removed")
+	}
+	if _, err := os.Stat(newExe); !os.IsNotExist(err) {
+		t.Fatalf("expected newExe removed")
+	}
+}

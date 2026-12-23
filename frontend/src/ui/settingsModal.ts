@@ -1,4 +1,11 @@
-import { AccentColor, api, SettingsInfo, ThemeMode } from "../api/client";
+import {
+  AccentColor,
+  api,
+  formatLocalDate,
+  SettingsInfo,
+  ThemeMode,
+  UpdateCheckResult,
+} from "../api/client";
 import { createIcon, el } from "./dom";
 
 export interface SettingsModalOptions {
@@ -143,22 +150,45 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
   blueBtn.addEventListener("click", () => void applyAndSaveAppearance(selectedTheme, "blue"));
   orangeBtn.addEventListener("click", () => void applyAndSaveAppearance(selectedTheme, "orange"));
 
-  // === Mục Thông tin ứng dụng ===
+  // === Mục Thông tin ứng dụng & Cập nhật ===
   const aboutSec = el("section", "settings-section");
-  aboutSec.append(el("h3", "panel-block-title", "Thông tin ứng dụng"));
+  const aboutHead = el("div", "settings-sec-head");
+  aboutHead.append(el("h3", "panel-block-title", "Phiên bản & Cập nhật"));
+  const checkUpdateBtn = el("button", "btn btn-ghost btn-sm");
+  checkUpdateBtn.type = "button";
+  checkUpdateBtn.append(createIcon("refresh", 12), el("span", undefined, "Kiểm tra cập nhật"));
+  aboutHead.append(checkUpdateBtn);
+
   const infoKv = el("dl", "kv-list");
   const verDd = el("dd", "mono", "—");
+  const repoDd = el("dd");
+  const repoLinkBtn = el("button", "source-origin-link", "TrungHieu163/MediaVault");
+  repoLinkBtn.type = "button";
+  let repoUrl = "https://github.com/TrungHieu163/MediaVault";
+  repoLinkBtn.addEventListener("click", () => {
+    void api.openExternalURL(repoUrl);
+  });
+  repoDd.append(repoLinkBtn);
   const dataDd = el("dd", "mono", "—");
   const cfgDd = el("dd", "mono", "—");
   infoKv.append(
     el("dt", undefined, "Phiên bản"),
     verDd,
+    el("dt", undefined, "Kho GitHub"),
+    repoDd,
     el("dt", undefined, "Thư mục data/"),
     dataDd,
     el("dt", undefined, "File cấu hình"),
     cfgDd
   );
-  aboutSec.append(infoKv);
+
+  const updateStatus = el("div", "settings-status");
+  updateStatus.hidden = true;
+
+  const updateBox = el("div", "update-box");
+  updateBox.hidden = true;
+
+  aboutSec.append(aboutHead, infoKv, updateStatus, updateBox);
 
   body.append(rawgSec, appearanceSec, aboutSec);
 
@@ -182,6 +212,156 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
     testStatus.hidden = false;
   };
 
+  const setUpdateStatus = (kind: "ok" | "error" | "info", msg: string) => {
+    updateStatus.className = `settings-status settings-status-${kind}`;
+    updateStatus.textContent = msg;
+    updateStatus.hidden = false;
+  };
+
+  let updating = false;
+  let unsubUpdate: (() => void) | null = null;
+
+  const formatMB = (bytes: number) =>
+    bytes > 0 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : "";
+
+  const renderUpdateAvailable = (res: UpdateCheckResult) => {
+    const frag = document.createDocumentFragment();
+    const head = el("div", "update-box-head");
+    head.append(
+      el("strong", undefined, `Có phiên bản mới: v${res.latestVersion}`),
+      el(
+        "span",
+        "mono muted-text",
+        [formatMB(res.assetSize), res.publishedAt ? formatLocalDate(res.publishedAt) : ""]
+          .filter(Boolean)
+          .join(" · ")
+      )
+    );
+    frag.append(head);
+
+    if (res.releaseNotes) {
+      const notes = el("div", "update-notes", res.releaseNotes);
+      frag.append(notes);
+    }
+
+    if (res.expectedSha256) {
+      frag.append(
+        el(
+          "div",
+          "update-sha mono",
+          `SHA-256: ${res.expectedSha256.slice(0, 16)}…${res.expectedSha256.slice(-8)}`
+        )
+      );
+    }
+
+    const progWrap = el("div", "update-prog-wrap");
+    progWrap.hidden = true;
+    const progBar = el("div", "refresh-progress-bar");
+    const progFill = el("div", "refresh-progress-fill");
+    progBar.append(progFill);
+    const progText = el("div", "muted-text", "");
+    progWrap.append(progBar, progText);
+    frag.append(progWrap);
+
+    const actionsRow = el("div", "update-actions-row");
+    if (res.releaseUrl) {
+      const relBtn = el("button", "btn btn-ghost btn-sm");
+      relBtn.type = "button";
+      relBtn.append(createIcon("externalLink", 12), el("span", undefined, "Xem trên GitHub"));
+      relBtn.addEventListener("click", () => void api.openExternalURL(res.releaseUrl));
+      actionsRow.append(relBtn);
+    }
+
+    if (res.downloadUrl && res.expectedSha256) {
+      const applyBtn = el("button", "btn btn-primary btn-sm");
+      applyBtn.type = "button";
+      applyBtn.append(createIcon("download", 12), el("span", undefined, "Tải & cập nhật ngay"));
+      applyBtn.addEventListener("click", async () => {
+        if (updating) return;
+        updating = true;
+        applyBtn.disabled = true;
+        checkUpdateBtn.disabled = true;
+        saveBtn.disabled = true;
+        cancelBtn.disabled = true;
+        closeBtn.disabled = true;
+        updateStatus.hidden = true;
+        progWrap.hidden = false;
+        progFill.style.width = "0%";
+        progText.textContent = "Đang kết nối tới GitHub...";
+
+        unsubUpdate = api.onUpdateProgress((p) => {
+          progFill.style.width = `${p.percent}%`;
+          progText.textContent = p.message || `${p.percent}%`;
+        });
+
+        try {
+          await api.downloadAndApplyUpdate(res.downloadUrl, res.expectedSha256, res.assetSize);
+          progFill.style.width = "100%";
+          progText.textContent = "Đã tải xong và xác thực SHA-256. Đang khởi động lại...";
+        } catch (err) {
+          setUpdateStatus(
+            "error",
+            err instanceof Error ? err.message : "Cập nhật thất bại."
+          );
+          updating = false;
+          applyBtn.disabled = false;
+          checkUpdateBtn.disabled = false;
+          saveBtn.disabled = false;
+          cancelBtn.disabled = false;
+          closeBtn.disabled = false;
+          progWrap.hidden = true;
+        } finally {
+          unsubUpdate?.();
+          unsubUpdate = null;
+        }
+      });
+      actionsRow.append(applyBtn);
+    } else {
+      setUpdateStatus(
+        "error",
+        "Bản phát hành trên GitHub thiếu file MediaVault.exe hoặc mã SHA-256 nên không thể tự cập nhật."
+      );
+    }
+
+    frag.append(
+      actionsRow,
+      el(
+        "div",
+        "update-note-small",
+        "Lưu ý: file .exe không ký số có thể khiến Windows SmartScreen hỏi xác nhận khi mở bản mới. Dữ liệu trong data/ luôn giữ nguyên."
+      )
+    );
+
+    updateBox.replaceChildren(frag);
+    updateBox.hidden = false;
+  };
+
+  checkUpdateBtn.addEventListener("click", async () => {
+    if (updating) return;
+    checkUpdateBtn.disabled = true;
+    updateBox.hidden = true;
+    setUpdateStatus("info", "Đang kiểm tra bản phát hành mới nhất trên GitHub...");
+    try {
+      const res = await api.checkForUpdate();
+      if (res.updateAvailable) {
+        updateStatus.hidden = true;
+        renderUpdateAvailable(res);
+      } else {
+        setUpdateStatus(
+          "ok",
+          `Bạn đang dùng phiên bản mới nhất (v${res.currentVersion}).`
+        );
+      }
+    } catch (err) {
+      setUpdateStatus(
+        "error",
+        err instanceof Error ? err.message : "Không kiểm tra được cập nhật."
+      );
+    } finally {
+      checkUpdateBtn.disabled = false;
+    }
+  });
+
   // Tải cài đặt hiện tại
   void (async () => {
     try {
@@ -191,6 +371,10 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
       selectedAccent = info.accent === "orange" ? "orange" : "blue";
       syncAppearanceBtns();
       verDd.textContent = `v${info.version}`;
+      if (info.repoUrl) {
+        repoUrl = info.repoUrl;
+        repoLinkBtn.textContent = info.repoUrl.replace(/^https?:\/\/github\.com\//i, "");
+      }
       dataDd.textContent = info.dataDir;
       cfgDd.textContent = info.configPath;
     } catch (err) {
@@ -220,6 +404,9 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
   });
 
   const cleanup = () => {
+    if (updating) return;
+    unsubUpdate?.();
+    unsubUpdate = null;
     window.removeEventListener("keydown", onKeyDown);
     backdrop.remove();
   };

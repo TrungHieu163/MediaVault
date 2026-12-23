@@ -3,6 +3,7 @@ data/
 
 # Kết quả biên dịch & file tạm
 build/bin/
+dist-release/
 *.exe
 *.old.exe
 *.new.exe

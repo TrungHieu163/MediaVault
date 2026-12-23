@@ -210,8 +210,32 @@ export interface SettingsInfo {
   theme: string;
   accent: string;
   version: string;
+  repoUrl: string;
   dataDir: string;
   configPath: string;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseName: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  publishedAt: string;
+  assetName: string;
+  assetSize: number;
+  downloadUrl: string;
+  expectedSha256: string;
+  repoUrl: string;
+}
+
+export interface UpdateDownloadProgress {
+  stage: "downloading" | "verifying" | "swapping" | "restarting";
+  downloaded: number;
+  total: number;
+  percent: number;
+  message: string;
 }
 
 export interface AttachFieldPreview {
@@ -673,6 +697,12 @@ interface WailsAppAPI {
     redownloadCovers: boolean
   ) => Promise<BackupRestoreResult>;
   MergeBackupFile: (req: MergeBackupRequest) => Promise<MergeResult>;
+  CheckForUpdate: () => Promise<UpdateCheckResult>;
+  DownloadAndApplyUpdate: (
+    downloadURL: string,
+    expectedSHA256: string,
+    expectedSize: number
+  ) => Promise<void>;
 }
 
 interface WailsRuntimeAPI {
@@ -792,4 +822,25 @@ export const api = {
   restoreBackupJSONOverwrite: (jsonPath: string, redownloadCovers: boolean) =>
     getBackend().RestoreBackupJSONOverwrite(jsonPath, redownloadCovers),
   mergeBackupFile: (req: MergeBackupRequest) => getBackend().MergeBackupFile(req),
+  checkForUpdate: () => getBackend().CheckForUpdate(),
+  downloadAndApplyUpdate: (
+    downloadURL: string,
+    expectedSHA256: string,
+    expectedSize: number
+  ) => getBackend().DownloadAndApplyUpdate(downloadURL, expectedSHA256, expectedSize),
+  onUpdateProgress: (cb: (p: UpdateDownloadProgress) => void): (() => void) => {
+    const rt = window.runtime;
+    if (rt?.EventsOnMultiple) {
+      return rt.EventsOnMultiple(
+        "update:progress",
+        (data: unknown) => {
+          if (data && typeof data === "object") {
+            cb(data as UpdateDownloadProgress);
+          }
+        },
+        -1
+      );
+    }
+    return () => {};
+  },
 };

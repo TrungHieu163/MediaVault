@@ -3114,3 +3114,72 @@
 :root[data-theme="light"] .modal-backdrop {
   background: rgba(20, 20, 22, 0.38);
 }
+
+/* Bước 17: Khối kiểm tra & tự cập nhật trong Cài đặt */
+.settings-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.settings-sec-head .panel-block-title {
+  margin: 0;
+}
+
+.update-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 3px;
+  border: 1px solid var(--accent);
+  background: var(--bg-main);
+}
+
+.update-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-main);
+}
+
+.update-notes {
+  max-height: 110px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text-sub);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  line-height: 1.45;
+}
+
+.update-sha {
+  font-size: 10.5px;
+  color: var(--text-mute);
+}
+
+.update-prog-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11.5px;
+}
+
+.update-actions-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.update-note-small {
+  font-size: 11px;
+  color: var(--text-mute);
+  line-height: 1.4;
+}

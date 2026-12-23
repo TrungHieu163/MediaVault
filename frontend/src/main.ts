@@ -891,6 +891,10 @@ function openAddDialog(): void {
       state.selectedDetail = created;
       await refreshLibrary(created.uuid);
     },
+    onBatchFinished: async () => {
+      await flushPendingNotes();
+      await refreshLibrary(state.selectedUUID ?? undefined);
+    },
   });
 }
 

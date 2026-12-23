@@ -204,6 +204,69 @@ export interface AddFromSourceRequest {
   playedPlatforms: string[];
 }
 
+export interface BatchProgressEvent {
+  phase: "search" | "commit";
+  current: number;
+  total: number;
+  query: string;
+  message: string;
+  succeeded: number;
+  skipped: number;
+  failed: number;
+}
+
+export interface BatchSearchRow {
+  index: number;
+  query: string;
+  results: SearchSourceItem[];
+  searchError: string;
+  canceled: boolean;
+}
+
+export interface BatchSearchResponse {
+  category: Category;
+  total: number;
+  canceled: boolean;
+  rows: BatchSearchRow[];
+}
+
+export type BatchRowAction = "source" | "manual" | "skip";
+
+export interface BatchCommitRow {
+  index: number;
+  query: string;
+  action: BatchRowAction;
+  category: Category;
+  status: WorkStatus;
+  source: string;
+  sourceId: string;
+  title: string;
+  playedPlatforms: string[];
+}
+
+export interface BatchCommitRequest {
+  category: Category;
+  rows: BatchCommitRow[];
+}
+
+export interface BatchCommitItemResult {
+  index: number;
+  query: string;
+  title: string;
+  outcome: "added" | "skipped" | "failed";
+  workUuid: string;
+  error: string;
+}
+
+export interface BatchCommitResult {
+  total: number;
+  added: number;
+  skipped: number;
+  failed: number;
+  canceled: boolean;
+  items: BatchCommitItemResult[];
+}
+
 export interface SettingsInfo {
   rawgApiKey: string;
   hasRawgKey: boolean;
@@ -677,6 +740,9 @@ interface WailsAppAPI {
   OpenExternalURL: (rawURL: string) => Promise<void>;
   SearchSource: (category: string, query: string) => Promise<SearchSourceItem[]>;
   AddWorkFromSource: (req: AddFromSourceRequest) => Promise<WorkDetail>;
+  BatchSearchNames: (category: string, lines: string[]) => Promise<BatchSearchResponse>;
+  BatchCommitAdd: (req: BatchCommitRequest) => Promise<BatchCommitResult>;
+  CancelBatchAdd: () => Promise<void>;
   GetSettings: () => Promise<SettingsInfo>;
   SaveRAWGAPIKey: (apiKey: string) => Promise<SettingsInfo>;
   SaveAppearance: (theme: string, accent: string) => Promise<SettingsInfo>;
@@ -789,6 +855,25 @@ export const api = {
   searchSource: (category: Category, query: string) =>
     getBackend().SearchSource(category, query),
   addWorkFromSource: (req: AddFromSourceRequest) => getBackend().AddWorkFromSource(req),
+  batchSearchNames: (category: Category, lines: string[]) =>
+    getBackend().BatchSearchNames(category, lines),
+  batchCommitAdd: (req: BatchCommitRequest) => getBackend().BatchCommitAdd(req),
+  cancelBatchAdd: () => getBackend().CancelBatchAdd(),
+  onBatchProgress: (cb: (ev: BatchProgressEvent) => void): (() => void) => {
+    const rt = window.runtime;
+    if (rt?.EventsOnMultiple) {
+      return rt.EventsOnMultiple(
+        "batch:progress",
+        (data: unknown) => {
+          if (data && typeof data === "object") {
+            cb(data as BatchProgressEvent);
+          }
+        },
+        -1
+      );
+    }
+    return () => {};
+  },
   getSettings: () => getBackend().GetSettings(),
   saveRAWGAPIKey: (apiKey: string) => getBackend().SaveRAWGAPIKey(apiKey),
   saveAppearance: (theme: ThemeMode, accent: AccentColor) =>

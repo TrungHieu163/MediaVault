@@ -13,12 +13,15 @@ import {
   WorkStatus,
 } from "../api/client";
 import { createIcon, el } from "./dom";
+import { openBatchAddModal } from "./batchAddModal";
 import { openSettingsModal } from "./settingsModal";
 
 export interface AddModalOptions {
   defaultCategory: Category;
   defaultStatus: WorkStatus;
+  initialMode?: "source" | "manual";
   onCreated: (work: WorkDetail) => void;
+  onBatchFinished?: (addedCount: number) => void;
 }
 
 type AddMode = "source" | "manual";
@@ -77,7 +80,7 @@ function readImageAsDataURL(file: Blob): Promise<string> {
 
 export function openAddWorkModal(opts: AddModalOptions): void {
   let selectedCategory: Category = opts.defaultCategory;
-  let activeMode: AddMode = "source";
+  let activeMode: AddMode = opts.initialMode ?? "source";
   let hasRawgKey: boolean | null = null;
   let searchSeq = 0;
 
@@ -96,7 +99,9 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   sourceModeBtn.type = "button";
   const manualModeBtn = el("button", "mode-tab", "Nhập tay");
   manualModeBtn.type = "button";
-  modeTabs.append(sourceModeBtn, manualModeBtn);
+  const batchModeBtn = el("button", "mode-tab", "Thêm hàng loạt");
+  batchModeBtn.type = "button";
+  modeTabs.append(sourceModeBtn, manualModeBtn, batchModeBtn);
   headerLeft.append(modeTabs);
 
   const closeBtn = el("button", "icon-btn");
@@ -659,6 +664,27 @@ export function openAddWorkModal(opts: AddModalOptions): void {
 
   sourceModeBtn.addEventListener("click", () => setMode("source"));
   manualModeBtn.addEventListener("click", () => setMode("manual"));
+  batchModeBtn.addEventListener("click", () => {
+    const curStatus = (
+      activeMode === "source" ? sourceStatusSelect.value : statusSelect.value
+    ) as WorkStatus;
+    cleanup();
+    openBatchAddModal({
+      defaultCategory: selectedCategory,
+      defaultStatus: curStatus,
+      onFinished: (addedCount) => {
+        opts.onBatchFinished?.(addedCount);
+      },
+      onSwitchMode: (mode, cat, st) => {
+        openAddWorkModal({
+          ...opts,
+          defaultCategory: cat,
+          defaultStatus: st,
+          initialMode: mode,
+        });
+      },
+    });
+  });
 
   let dupTimer: number | undefined;
   const checkDup = () => {
@@ -855,7 +881,6 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   });
 
   applyCategoryUI(selectedCategory);
-  setMode(activeMode);
   document.body.append(backdrop);
-  searchInput.focus();
+  setMode(activeMode);
 }

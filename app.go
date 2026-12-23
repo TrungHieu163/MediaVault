@@ -77,6 +77,8 @@ type App struct {
 	mu              sync.Mutex
 	refreshMu       sync.Mutex
 	refreshCancel   context.CancelFunc
+	batchMu         sync.Mutex
+	batchCancel     context.CancelFunc
 	paths           paths.AppPaths
 	store           *db.Store
 	anilist         *sources.AniListAdapter
@@ -405,13 +407,16 @@ func (a *App) OpenExternalURL(rawURL string) error {
 // SearchSource tìm kiếm tác phẩm từ nguồn phù hợp theo mục (Bước 7: AniList cho Anime/Manga/Novel)
 // và gắn sẵn cờ đánh dấu tác phẩm đã có trong thư viện hoặc trùng tên cùng mục.
 func (a *App) SearchSource(category, query string) ([]sources.SearchItem, error) {
+	ctx, cancel := context.WithTimeout(a.requestContext(), 25*time.Second)
+	defer cancel()
+	return a.searchSourceCtx(ctx, category, query)
+}
+
+func (a *App) searchSourceCtx(ctx context.Context, category, query string) ([]sources.SearchItem, error) {
 	adapter, err := a.adapterForCategory(category)
 	if err != nil {
 		return nil, err
 	}
-
-	ctx, cancel := context.WithTimeout(a.requestContext(), 25*time.Second)
-	defer cancel()
 
 	items, err := adapter.Search(ctx, category, query)
 	if err != nil {
@@ -445,13 +450,16 @@ func (a *App) SearchSource(category, query string) ([]sources.SearchItem, error)
 
 // AddWorkFromSource lấy chi tiết tác phẩm từ nguồn, tải ảnh bìa về data/covers/ rồi lưu vào SQLite.
 func (a *App) AddWorkFromSource(req AddFromSourceRequest) (db.WorkDetail, error) {
+	ctx, cancel := context.WithTimeout(a.requestContext(), 30*time.Second)
+	defer cancel()
+	return a.addWorkFromSourceCtx(ctx, req)
+}
+
+func (a *App) addWorkFromSourceCtx(ctx context.Context, req AddFromSourceRequest) (db.WorkDetail, error) {
 	adapter, err := a.adapterForCategory(req.Category)
 	if err != nil {
 		return db.WorkDetail{}, err
 	}
-
-	ctx, cancel := context.WithTimeout(a.requestContext(), 30*time.Second)
-	defer cancel()
 
 	data, err := adapter.GetDetail(ctx, req.Category, req.SourceID)
 	if err != nil {

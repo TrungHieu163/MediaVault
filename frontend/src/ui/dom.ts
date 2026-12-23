@@ -28,7 +28,8 @@ export type IconName =
   | "arrowLeft"
   | "archive"
   | "download"
-  | "filter";
+  | "filter"
+  | "layers";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -94,6 +95,11 @@ const ICON_PATHS: Record<IconName, string[]> = {
     "M12 15V3",
   ],
   filter: ["M22 3H2l8 9.46V19l4 2v-8.54L22 3z"],
+  layers: [
+    "m12 2 10 5-10 5-10-5 10-5z",
+    "m2 17 10 5 10-5",
+    "m2 12 10 5 10-5",
+  ],
 };
 
 export function createIcon(name: IconName, size = 14): SVGSVGElement {

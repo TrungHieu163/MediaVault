@@ -1,0 +1,494 @@
+package db
+
+import (
+	"database/sql"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// SeriesInfo là dòng tóm tắt gọn cho danh sách Series trong hộp thoại quản lý.
+type SeriesInfo struct {
+	UUID        string `json:"uuid"`
+	Name        string `json:"name"`
+	MemberCount int    `json:"memberCount"`
+	UpdatedAt   string `json:"updatedAt"`
+}
+
+// SeriesMember biểu diễn một tác phẩm nằm trong nhóm Series kèm nhãn vai trò ngắn.
+type SeriesMember struct {
+	Work WorkSummary `json:"work"`
+	Role string      `json:"role"`
+}
+
+// SeriesDetail chứa thông tin đầy đủ của một nhóm Series và toàn bộ thành viên.
+type SeriesDetail struct {
+	UUID      string         `json:"uuid"`
+	Name      string         `json:"name"`
+	UpdatedAt string         `json:"updatedAt"`
+	Members   []SeriesMember `json:"members"`
+}
+
+// SeriesSuggestion biểu diễn 1 gợi ý nối từ dữ liệu relations của API (AniList / RAWG)
+// với một tác phẩm khác đã có sẵn trong thư viện. Chỉ có hiệu lực khi người dùng xác nhận.
+type SeriesSuggestion struct {
+	TargetWork       WorkSummary `json:"targetWork"`
+	RelationCode     string      `json:"relationCode"`
+	RelationLabel    string      `json:"relationLabel"`
+	TargetSeriesUUID string      `json:"targetSeriesUuid"`
+	TargetSeriesName string      `json:"targetSeriesName"`
+}
+
+// ListSeries trả về toàn bộ nhóm Series cùng số lượng tác phẩm trong mỗi nhóm.
+func (s *Store) ListSeries() ([]SeriesInfo, error) {
+	rows, err := s.sqlDB.Query(`
+		SELECT s.uuid, s.name, s.updated_at, COUNT(sm.work_uuid) AS member_count
+		FROM series s
+		LEFT JOIN series_members sm ON sm.series_uuid = s.uuid
+		GROUP BY s.uuid
+		ORDER BY s.name COLLATE NOCASE ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("không thể đọc danh sách Series: %w", err)
+	}
+	defer rows.Close()
+
+	list := []SeriesInfo{}
+	for rows.Next() {
+		var item SeriesInfo
+		if err := rows.Scan(&item.UUID, &item.Name, &item.UpdatedAt, &item.MemberCount); err != nil {
+			return nil, err
+		}
+		list = append(list, item)
+	}
+	return list, rows.Err()
+}
+
+// GetSeriesDetail đọc thông tin một Series cùng toàn bộ tác phẩm thành viên.
+func (s *Store) GetSeriesDetail(seriesUUID string) (SeriesDetail, error) {
+	var d SeriesDetail
+	err := s.sqlDB.QueryRow(`SELECT uuid, name, updated_at FROM series WHERE uuid = ?`, seriesUUID).Scan(
+		&d.UUID, &d.Name, &d.UpdatedAt,
+	)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return SeriesDetail{}, fmt.Errorf("không tìm thấy nhóm Series")
+		}
+		return SeriesDetail{}, fmt.Errorf("không thể đọc Series: %w", err)
+	}
+
+	rows, err := s.sqlDB.Query(`
+		SELECT
+			sm.role,
+			w.uuid,
+			w.category,
+			w.status,
+			COALESCE(w.title, ws.title, '') AS eff_title,
+			COALESCE(w.year, ws.year) AS eff_year,
+			COALESCE(w.cover_file, ws.cover_file, '') AS eff_cover,
+			COALESCE(ws.source, '') AS source_name,
+			COALESCE((
+				SELECT cr.name
+				FROM work_creators wc
+				JOIN creators cr ON cr.id = wc.creator_id
+				WHERE wc.work_uuid = w.uuid
+				  AND wc.origin = CASE WHEN w.creators_locked = 1 OR ws.work_uuid IS NULL THEN 'user' ELSE 'source' END
+				ORDER BY cr.name COLLATE NOCASE ASC
+				LIMIT 1
+			), '') AS primary_creator,
+			COALESCE(w.total, ws.total) AS eff_total,
+			COALESCE(w.unit, ws.unit, '') AS eff_unit,
+			w.progress,
+			(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0) AS parts_total,
+			(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0 AND p.done = 1) AS parts_done,
+			w.created_at,
+			w.updated_at
+		FROM series_members sm
+		JOIN works w ON w.uuid = sm.work_uuid
+		LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
+		WHERE sm.series_uuid = ?
+		ORDER BY COALESCE(w.year, ws.year, 9999) ASC, COALESCE(w.title_search, ws.title_search, '') ASC
+	`, seriesUUID)
+	if err != nil {
+		return SeriesDetail{}, fmt.Errorf("không thể đọc thành viên Series: %w", err)
+	}
+	defer rows.Close()
+
+	d.Members = []SeriesMember{}
+	for rows.Next() {
+		var m SeriesMember
+		var year, total sql.NullInt64
+		if err := rows.Scan(
+			&m.Role,
+			&m.Work.UUID,
+			&m.Work.Category,
+			&m.Work.Status,
+			&m.Work.Title,
+			&year,
+			&m.Work.CoverFile,
+			&m.Work.Source,
+			&m.Work.Creator,
+			&total,
+			&m.Work.Unit,
+			&m.Work.Progress,
+			&m.Work.PartsTotal,
+			&m.Work.PartsDone,
+			&m.Work.CreatedAt,
+			&m.Work.UpdatedAt,
+		); err != nil {
+			return SeriesDetail{}, err
+		}
+		if year.Valid {
+			y := int(year.Int64)
+			m.Work.Year = &y
+		}
+		if total.Valid {
+			t := int(total.Int64)
+			m.Work.Total = &t
+		}
+		d.Members = append(d.Members, m)
+	}
+	if err := rows.Err(); err != nil {
+		return SeriesDetail{}, err
+	}
+	return d, nil
+}
+
+// CreateSeries tạo một nhóm Series mới.
+func (s *Store) CreateSeries(name string) (SeriesDetail, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return SeriesDetail{}, fmt.Errorf("tên Series không được để trống")
+	}
+
+	id := uuid.NewString()
+	now := time.Now().UTC().Format(time.RFC3339)
+	if _, err := s.sqlDB.Exec(`INSERT INTO series (uuid, name, updated_at) VALUES (?, ?, ?)`, id, trimmed, now); err != nil {
+		return SeriesDetail{}, fmt.Errorf("không thể tạo Series: %w", err)
+	}
+	return s.GetSeriesDetail(id)
+}
+
+// RenameSeries đổi tên một nhóm Series.
+func (s *Store) RenameSeries(seriesUUID, newName string) (SeriesDetail, error) {
+	trimmed := strings.TrimSpace(newName)
+	if trimmed == "" {
+		return SeriesDetail{}, fmt.Errorf("tên Series không được để trống")
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	res, err := s.sqlDB.Exec(`UPDATE series SET name = ?, updated_at = ? WHERE uuid = ?`, trimmed, now, seriesUUID)
+	if err != nil {
+		return SeriesDetail{}, fmt.Errorf("không thể đổi tên Series: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return SeriesDetail{}, fmt.Errorf("không tìm thấy nhóm Series")
+	}
+	return s.GetSeriesDetail(seriesUUID)
+}
+
+// DeleteSeries xóa nhóm Series (chỉ xóa liên kết series_members, KHÔNG bao giờ xóa tác phẩm).
+func (s *Store) DeleteSeries(seriesUUID string) error {
+	res, err := s.sqlDB.Exec(`DELETE FROM series WHERE uuid = ?`, seriesUUID)
+	if err != nil {
+		return fmt.Errorf("không thể xóa Series: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("không tìm thấy nhóm Series để xóa")
+	}
+	return nil
+}
+
+// AddWorkToSeries gắn tác phẩm vào nhóm Series (mỗi tác phẩm tối đa 1 Series; nếu đang ở Series khác sẽ chuyển sang).
+func (s *Store) AddWorkToSeries(seriesUUID, workUUID, role string) (SeriesDetail, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	role = strings.TrimSpace(role)
+
+	tx, err := s.sqlDB.Begin()
+	if err != nil {
+		return SeriesDetail{}, err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	var exists int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM series WHERE uuid = ?`, seriesUUID).Scan(&exists); err != nil || exists == 0 {
+		return SeriesDetail{}, fmt.Errorf("không tìm thấy nhóm Series")
+	}
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM works WHERE uuid = ?`, workUUID).Scan(&exists); err != nil || exists == 0 {
+		return SeriesDetail{}, fmt.Errorf("không tìm thấy tác phẩm")
+	}
+
+	// Gỡ khỏi Series cũ (nếu có) để bảo đảm ràng buộc 1 Series mỗi tác phẩm.
+	if _, err := tx.Exec(`DELETE FROM series_members WHERE work_uuid = ?`, workUUID); err != nil {
+		return SeriesDetail{}, err
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO series_members (series_uuid, work_uuid, role)
+		VALUES (?, ?, ?)
+	`, seriesUUID, workUUID, role); err != nil {
+		return SeriesDetail{}, fmt.Errorf("không thể thêm tác phẩm vào Series: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE series SET updated_at = ? WHERE uuid = ?`, now, seriesUUID); err != nil {
+		return SeriesDetail{}, err
+	}
+	if _, err := tx.Exec(`UPDATE works SET updated_at = ? WHERE uuid = ?`, now, workUUID); err != nil {
+		return SeriesDetail{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return SeriesDetail{}, err
+	}
+	return s.GetSeriesDetail(seriesUUID)
+}
+
+// UpdateSeriesMemberRole sửa nhãn vai trò ngắn của một tác phẩm trong Series.
+func (s *Store) UpdateSeriesMemberRole(seriesUUID, workUUID, role string) (SeriesDetail, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	res, err := s.sqlDB.Exec(`
+		UPDATE series_members SET role = ? WHERE series_uuid = ? AND work_uuid = ?
+	`, strings.TrimSpace(role), seriesUUID, workUUID)
+	if err != nil {
+		return SeriesDetail{}, fmt.Errorf("không thể cập nhật vai trò: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return SeriesDetail{}, fmt.Errorf("tác phẩm không thuộc Series này")
+	}
+	_, _ = s.sqlDB.Exec(`UPDATE series SET updated_at = ? WHERE uuid = ?`, now, seriesUUID)
+	_, _ = s.sqlDB.Exec(`UPDATE works SET updated_at = ? WHERE uuid = ?`, now, workUUID)
+	return s.GetSeriesDetail(seriesUUID)
+}
+
+// RemoveWorkFromSeries gỡ một tác phẩm khỏi nhóm Series (không xóa tác phẩm hay Series).
+func (s *Store) RemoveWorkFromSeries(seriesUUID, workUUID string) (SeriesDetail, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	if _, err := s.sqlDB.Exec(`DELETE FROM series_members WHERE series_uuid = ? AND work_uuid = ?`, seriesUUID, workUUID); err != nil {
+		return SeriesDetail{}, fmt.Errorf("không thể gỡ tác phẩm khỏi Series: %w", err)
+	}
+	_, _ = s.sqlDB.Exec(`UPDATE series SET updated_at = ? WHERE uuid = ?`, now, seriesUUID)
+	_, _ = s.sqlDB.Exec(`UPDATE works SET updated_at = ? WHERE uuid = ?`, now, workUUID)
+	return s.GetSeriesDetail(seriesUUID)
+}
+
+// AcceptSeriesSuggestion xác nhận một gợi ý nối giữa workUUID và targetWorkUUID:
+// - Nếu workUUID đã có Series -> đưa targetWorkUUID vào Series đó.
+// - Nếu targetWorkUUID đã có Series -> đưa workUUID vào Series của targetWorkUUID.
+// - Nếu cả hai chưa có Series -> tạo Series mới lấy tên từ tác phẩm hiện tại (hoặc gợi ý) và gắn cả hai vào.
+func (s *Store) AcceptSeriesSuggestion(workUUID, targetWorkUUID, suggestedRole string) (SeriesDetail, error) {
+	if workUUID == targetWorkUUID {
+		return SeriesDetail{}, fmt.Errorf("không thể nối tác phẩm với chính nó")
+	}
+
+	w1, err := s.GetWorkDetail(workUUID)
+	if err != nil {
+		return SeriesDetail{}, err
+	}
+	w2, err := s.GetWorkDetail(targetWorkUUID)
+	if err != nil {
+		return SeriesDetail{}, err
+	}
+
+	role := strings.TrimSpace(suggestedRole)
+	if role == "Cùng series" {
+		role = ""
+	}
+
+	// Trường hợp 1: work hiện tại đã thuộc 1 Series -> thêm target vào Series đó.
+	if w1.Series != nil {
+		return s.AddWorkToSeries(w1.Series.UUID, targetWorkUUID, role)
+	}
+	// Trường hợp 2: target đã thuộc 1 Series -> thêm work hiện tại vào Series của target.
+	if w2.Series != nil {
+		return s.AddWorkToSeries(w2.Series.UUID, workUUID, "")
+	}
+
+	// Trường hợp 3: cả 2 đều chưa có Series -> tạo Series mới và thêm cả 2 vào.
+	seriesName := w1.Title
+	if strings.EqualFold(role, "Nguyên tác") || strings.EqualFold(role, "Bản gốc") {
+		seriesName = w2.Title
+	}
+	created, err := s.CreateSeries(seriesName)
+	if err != nil {
+		return SeriesDetail{}, err
+	}
+	if _, err := s.AddWorkToSeries(created.UUID, workUUID, ""); err != nil {
+		return SeriesDetail{}, err
+	}
+	return s.AddWorkToSeries(created.UUID, targetWorkUUID, role)
+}
+
+func (s *Store) getWorkSeriesDetail(workUUID string) (*SeriesDetail, error) {
+	var seriesUUID string
+	err := s.sqlDB.QueryRow(`SELECT series_uuid FROM series_members WHERE work_uuid = ?`, workUUID).Scan(&seriesUUID)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("không đọc được Series của tác phẩm: %w", err)
+	}
+	detail, err := s.GetSeriesDetail(seriesUUID)
+	if err != nil {
+		return nil, err
+	}
+	return &detail, nil
+}
+
+// getSeriesSuggestions tìm các tác phẩm khác đã có sẵn trong thư viện mà dữ liệu relations của API
+// (AniList / RAWG) báo có liên quan tới workUUID nhưng chưa nằm chung Series.
+func (s *Store) getSeriesSuggestions(workUUID string, currentSeriesUUID string) ([]SeriesSuggestion, error) {
+	// Kiểm tra tác phẩm hiện tại có gắn nguồn không.
+	var mySource, mySourceType, mySourceID string
+	err := s.sqlDB.QueryRow(`
+		SELECT source, source_type, source_id FROM work_sources WHERE work_uuid = ?
+	`, workUUID).Scan(&mySource, &mySourceType, &mySourceID)
+	if err == sql.ErrNoRows {
+		return []SeriesSuggestion{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("không kiểm tra được nguồn cho gợi ý Series: %w", err)
+	}
+
+	// Tìm 2 chiều:
+	// - Chiều đi: workUUID -> target (sr.work_uuid = workUUID)
+	// - Chiều về: target -> workUUID (sr.target = mySource/mySourceType/mySourceID)
+	rows, err := s.sqlDB.Query(`
+		SELECT
+			cand.target_uuid,
+			cand.rel_code,
+			COALESCE(sm.series_uuid, '') AS target_series_uuid,
+			COALESCE(ser.name, '') AS target_series_name,
+			w.category,
+			w.status,
+			COALESCE(w.title, ws.title, '') AS eff_title,
+			COALESCE(w.year, ws.year) AS eff_year,
+			COALESCE(w.cover_file, ws.cover_file, '') AS eff_cover,
+			COALESCE(ws.source, '') AS source_name,
+			COALESCE((
+				SELECT cr.name
+				FROM work_creators wc
+				JOIN creators cr ON cr.id = wc.creator_id
+				WHERE wc.work_uuid = w.uuid
+				  AND wc.origin = CASE WHEN w.creators_locked = 1 OR ws.work_uuid IS NULL THEN 'user' ELSE 'source' END
+				ORDER BY cr.name COLLATE NOCASE ASC
+				LIMIT 1
+			), '') AS primary_creator,
+			COALESCE(w.total, ws.total) AS eff_total,
+			COALESCE(w.unit, ws.unit, '') AS eff_unit,
+			w.progress,
+			(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0) AS parts_total,
+			(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0 AND p.done = 1) AS parts_done,
+			w.created_at,
+			w.updated_at
+		FROM (
+			-- Chiều đi: tác phẩm hiện tại trỏ tới tác phẩm đích
+			SELECT ws2.work_uuid AS target_uuid, sr.relation AS rel_code, 0 AS prio
+			FROM source_relations sr
+			JOIN work_sources ws2
+			  ON ws2.source = sr.source
+			 AND ws2.source_type = sr.target_source_type
+			 AND ws2.source_id = sr.target_source_id
+			WHERE sr.work_uuid = ?
+			  AND ws2.work_uuid != ?
+
+			UNION ALL
+
+			-- Chiều về: tác phẩm khác trỏ ngược về tác phẩm hiện tại
+			SELECT sr.work_uuid AS target_uuid,
+			       CASE sr.relation
+			           WHEN 'SOURCE'     THEN 'ADAPTATION'
+			           WHEN 'ADAPTATION' THEN 'SOURCE'
+			           WHEN 'PREQUEL'    THEN 'SEQUEL'
+			           WHEN 'SEQUEL'     THEN 'PREQUEL'
+			           WHEN 'PARENT'     THEN 'SIDE_STORY'
+			           WHEN 'SIDE_STORY' THEN 'PARENT'
+			           WHEN 'SPIN_OFF'   THEN 'PARENT'
+			           ELSE sr.relation
+			       END AS rel_code,
+			       1 AS prio
+			FROM source_relations sr
+			WHERE sr.source = ?
+			  AND sr.target_source_type = ?
+			  AND sr.target_source_id = ?
+			  AND sr.work_uuid != ?
+		) cand
+		JOIN works w ON w.uuid = cand.target_uuid
+		LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
+		LEFT JOIN series_members sm ON sm.work_uuid = w.uuid
+		LEFT JOIN series ser ON ser.uuid = sm.series_uuid
+		ORDER BY cand.prio ASC, COALESCE(w.year, ws.year, 9999) ASC, eff_title COLLATE NOCASE ASC
+	`, workUUID, workUUID, mySource, mySourceType, mySourceID, workUUID)
+	if err != nil {
+		return nil, fmt.Errorf("không thể tìm gợi ý nối Series: %w", err)
+	}
+	defer rows.Close()
+
+	seen := map[string]bool{}
+	out := []SeriesSuggestion{}
+	for rows.Next() {
+		var sg SeriesSuggestion
+		var year, total sql.NullInt64
+		if err := rows.Scan(
+			&sg.TargetWork.UUID,
+			&sg.RelationCode,
+			&sg.TargetSeriesUUID,
+			&sg.TargetSeriesName,
+			&sg.TargetWork.Category,
+			&sg.TargetWork.Status,
+			&sg.TargetWork.Title,
+			&year,
+			&sg.TargetWork.CoverFile,
+			&sg.TargetWork.Source,
+			&sg.TargetWork.Creator,
+			&total,
+			&sg.TargetWork.Unit,
+			&sg.TargetWork.Progress,
+			&sg.TargetWork.PartsTotal,
+			&sg.TargetWork.PartsDone,
+			&sg.TargetWork.CreatedAt,
+			&sg.TargetWork.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if seen[sg.TargetWork.UUID] {
+			continue
+		}
+		// Bỏ qua nếu đã nằm chung Series với tác phẩm hiện tại.
+		if currentSeriesUUID != "" && sg.TargetSeriesUUID == currentSeriesUUID {
+			continue
+		}
+		seen[sg.TargetWork.UUID] = true
+		if year.Valid {
+			y := int(year.Int64)
+			sg.TargetWork.Year = &y
+		}
+		if total.Valid {
+			t := int(total.Int64)
+			sg.TargetWork.Total = &t
+		}
+		sg.RelationLabel = relationCodeToVietnamese(sg.RelationCode)
+		out = append(out, sg)
+	}
+	return out, rows.Err()
+}
+
+func relationCodeToVietnamese(code string) string {
+	switch strings.ToUpper(strings.TrimSpace(code)) {
+	case "SOURCE":
+		return "Nguyên tác"
+	case "ADAPTATION":
+		return "Chuyển thể"
+	case "PARENT":
+		return "Bản gốc"
+	case "PREQUEL":
+		return "Phần trước"
+	case "SEQUEL":
+		return "Phần tiếp theo"
+	case "SIDE_STORY", "SPIN_OFF":
+		return "Ngoại truyện"
+	case "SERIES":
+		return "Cùng series"
+	default:
+		return "Liên quan"
+	}
+}

@@ -32,7 +32,7 @@ Làm lần lượt. Mỗi bước phải chạy thử được trước khi sang
 ## Hoàn thiện
 - [x] **10. Tiến độ:** bộ đếm, checklist Vol/DLC, nút `+1`.
 - [x] **11. Tìm kiếm (cả không dấu, tên phụ), lọc, sắp xếp.**
-- [ ] **12. Series và gợi ý nối.**
+- [x] **12. Series và gợi ý nối.**
 - [ ] **13. Làm mới từ nguồn, khóa và hoàn tác trường.**
 - [ ] **14. Chế độ Danh sách, Lưới, menu chuột phải, phím tắt.**
 - [ ] **15. Sao lưu JSON và Gộp.**

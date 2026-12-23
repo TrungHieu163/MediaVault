@@ -1662,6 +1662,291 @@
   width: 100%;
 }
 
+/* Khối Series / Franchise & Banner gợi ý nối trong Detail Pane */
+.series-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.series-head-row .panel-block-title {
+  margin: 0;
+}
+
+.series-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.series-suggest-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 9px 11px;
+  border-radius: 3px;
+  border: 1px solid var(--accent);
+  background: var(--accent-selected);
+}
+
+.series-suggest-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.series-suggest-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-sub);
+}
+
+.series-suggest-row:first-of-type {
+  border-top: none;
+  padding-top: 0;
+}
+
+.series-suggest-info {
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-main);
+}
+
+.series-role-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-sub);
+  font-size: 11px;
+  margin-right: 6px;
+}
+
+.related-row.is-current {
+  background: var(--accent-selected);
+  cursor: default;
+}
+
+.series-empty-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+/* Hộp thoại quản lý Series */
+.modal-series {
+  max-width: 780px;
+  height: 580px;
+}
+
+.series-modal-grid {
+  display: grid;
+  grid-template-columns: 230px 1fr;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.series-list-pane {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  background: var(--bg-main);
+  min-height: 0;
+}
+
+.series-create-form {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  padding: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.series-create-form .input {
+  height: 26px;
+  padding: 2px 7px;
+  font-size: 12px;
+}
+
+.series-list-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.series-list-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: none;
+  border-left: 2px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-sub);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.series-list-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-main);
+}
+
+.series-list-item.active {
+  background: var(--accent-selected);
+  border-left-color: var(--accent);
+  color: var(--text-main);
+}
+
+.series-list-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.series-empty-hint {
+  padding: 10px 8px;
+  font-size: 11.5px;
+}
+
+.series-editor-pane {
+  padding: 12px 14px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+}
+
+.series-rename-bar {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 6px;
+}
+
+.series-rename-bar .input {
+  height: 26px;
+  padding: 2px 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.series-delete-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 3px;
+  border: 1px solid var(--status-dropped);
+  background: var(--bg-main);
+  color: var(--text-main);
+  font-size: 12px;
+}
+
+.series-subsec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.series-member-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-main);
+}
+
+.series-member-row {
+  display: grid;
+  grid-template-columns: 24px 1fr 136px auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-sub);
+}
+
+.series-member-row:last-child {
+  border-bottom: none;
+}
+
+.series-role-wrap {
+  width: 136px;
+}
+
+.series-role-wrap .series-role-select {
+  width: 100%;
+  height: 26px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  line-height: 24px;
+}
+
+.series-role-wrap .series-role-custom-input {
+  width: 100%;
+  height: 26px;
+  padding: 2px 7px;
+  font-size: 11.5px;
+}
+
+.series-add-controls {
+  display: grid;
+  grid-template-columns: 1fr 136px;
+  gap: 6px;
+  align-items: center;
+}
+
+.series-add-controls .input {
+  height: 26px;
+  padding: 2px 7px;
+  font-size: 12px;
+}
+
+.series-cand-list {
+  max-height: 170px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-main);
+}
+
+.series-cand-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-sub);
+}
+
+.series-cand-row:last-child {
+  border-bottom: none;
+}
+
 .category-tabs {
   display: grid;
   grid-template-columns: repeat(4, 1fr);

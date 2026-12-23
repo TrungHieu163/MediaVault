@@ -61,8 +61,10 @@ type WorkDetail struct {
 	Aliases          []AliasItem    `json:"aliases"`
 	Tags             []string       `json:"tags"`
 	Creators         []string       `json:"creators"`
-	SameCreatorWorks []WorkSummary  `json:"sameCreatorWorks"`
-	Platforms        []PlatformItem `json:"platforms"`
+	SameCreatorWorks  []WorkSummary      `json:"sameCreatorWorks"`
+	Series            *SeriesDetail      `json:"series"`
+	SeriesSuggestions []SeriesSuggestion `json:"seriesSuggestions"`
+	Platforms         []PlatformItem     `json:"platforms"`
 	Parts            []PartItem     `json:"parts"`
 	Links            []LinkItem     `json:"links"`
 	CreatedAt        string         `json:"createdAt"`
@@ -614,6 +616,22 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 		return WorkDetail{}, err
 	}
 	d.Parts = parts
+
+	// Đọc nhóm Series hiện tại và gợi ý nối từ relations của API.
+	seriesDetail, err := s.getWorkSeriesDetail(workUUID)
+	if err != nil {
+		return WorkDetail{}, err
+	}
+	d.Series = seriesDetail
+	currentSeriesUUID := ""
+	if seriesDetail != nil {
+		currentSeriesUUID = seriesDetail.UUID
+	}
+	suggestions, err := s.getSeriesSuggestions(workUUID, currentSeriesUUID)
+	if err != nil {
+		return WorkDetail{}, err
+	}
+	d.SeriesSuggestions = suggestions
 
 	// Đọc danh sách link cá nhân.
 	links, err := s.listWorkLinks(workUUID)

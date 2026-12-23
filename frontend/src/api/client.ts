@@ -70,6 +70,42 @@ export interface LinkItem {
   position: number;
 }
 
+export interface SeriesInfo {
+  uuid: string;
+  name: string;
+  memberCount: number;
+  updatedAt: string;
+}
+
+export interface SeriesMember {
+  work: WorkSummary;
+  role: string;
+}
+
+export interface SeriesDetail {
+  uuid: string;
+  name: string;
+  updatedAt: string;
+  members: SeriesMember[];
+}
+
+export interface SeriesSuggestion {
+  targetWork: WorkSummary;
+  relationCode: string;
+  relationLabel: string;
+  targetSeriesUuid: string;
+  targetSeriesName: string;
+}
+
+export const SERIES_ROLE_PRESETS = [
+  "Nguyên tác",
+  "Chuyển thể",
+  "Bản gốc",
+  "Phần trước",
+  "Phần tiếp theo",
+  "Ngoại truyện",
+];
+
 export interface WorkDetail {
   uuid: string;
   category: Category;
@@ -90,6 +126,8 @@ export interface WorkDetail {
   tags: string[];
   creators: string[];
   sameCreatorWorks: WorkSummary[];
+  series: SeriesDetail | null;
+  seriesSuggestions: SeriesSuggestion[];
   platforms: PlatformItem[];
   parts: PartItem[];
   links: LinkItem[];
@@ -425,6 +463,23 @@ interface WailsAppAPI {
   ) => Promise<ProgressActionResult>;
   AddWorkPart: (workUUID: string, label: string) => Promise<WorkDetail>;
   RemoveWorkPart: (workUUID: string, partUUID: string) => Promise<WorkDetail>;
+  ListSeries: () => Promise<SeriesInfo[]>;
+  GetSeriesDetail: (seriesUUID: string) => Promise<SeriesDetail>;
+  CreateSeries: (name: string) => Promise<SeriesDetail>;
+  RenameSeries: (seriesUUID: string, newName: string) => Promise<SeriesDetail>;
+  DeleteSeries: (seriesUUID: string) => Promise<void>;
+  AddWorkToSeries: (seriesUUID: string, workUUID: string, role: string) => Promise<SeriesDetail>;
+  UpdateSeriesMemberRole: (
+    seriesUUID: string,
+    workUUID: string,
+    role: string
+  ) => Promise<SeriesDetail>;
+  RemoveWorkFromSeries: (seriesUUID: string, workUUID: string) => Promise<SeriesDetail>;
+  AcceptSeriesSuggestion: (
+    workUUID: string,
+    targetWorkUUID: string,
+    suggestedRole: string
+  ) => Promise<SeriesDetail>;
   ToggleWorkPlatform: (workUUID: string, name: string, played: boolean) => Promise<PlatformItem[]>;
   AddWorkLink: (workUUID: string, label: string, rawURL: string) => Promise<LinkItem[]>;
   DeleteWorkLink: (workUUID: string, linkUUID: string) => Promise<LinkItem[]>;
@@ -488,6 +543,20 @@ export const api = {
     getBackend().ToggleWorkPart(uuid, partUUID, done),
   addWorkPart: (uuid: string, label: string) => getBackend().AddWorkPart(uuid, label),
   removeWorkPart: (uuid: string, partUUID: string) => getBackend().RemoveWorkPart(uuid, partUUID),
+  listSeries: () => getBackend().ListSeries(),
+  getSeriesDetail: (seriesUUID: string) => getBackend().GetSeriesDetail(seriesUUID),
+  createSeries: (name: string) => getBackend().CreateSeries(name),
+  renameSeries: (seriesUUID: string, newName: string) =>
+    getBackend().RenameSeries(seriesUUID, newName),
+  deleteSeries: (seriesUUID: string) => getBackend().DeleteSeries(seriesUUID),
+  addWorkToSeries: (seriesUUID: string, workUUID: string, role: string) =>
+    getBackend().AddWorkToSeries(seriesUUID, workUUID, role),
+  updateSeriesMemberRole: (seriesUUID: string, workUUID: string, role: string) =>
+    getBackend().UpdateSeriesMemberRole(seriesUUID, workUUID, role),
+  removeWorkFromSeries: (seriesUUID: string, workUUID: string) =>
+    getBackend().RemoveWorkFromSeries(seriesUUID, workUUID),
+  acceptSeriesSuggestion: (workUUID: string, targetWorkUUID: string, suggestedRole: string) =>
+    getBackend().AcceptSeriesSuggestion(workUUID, targetWorkUUID, suggestedRole),
   toggleWorkPlatform: (uuid: string, name: string, played: boolean) =>
     getBackend().ToggleWorkPlatform(uuid, name, played),
   addWorkLink: (uuid: string, label: string, rawURL: string) =>

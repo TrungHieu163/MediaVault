@@ -40,6 +40,7 @@ import {
   FilterState,
   renderFilterPanel,
 } from "./ui/filterPanel";
+import { openSeriesModal } from "./ui/seriesModal";
 import { openSettingsModal } from "./ui/settingsModal";
 
 interface AppState {
@@ -712,6 +713,22 @@ function renderDetailPane(): void {
     });
   });
 
+  const seriesBtn = el("button", "btn btn-ghost");
+  seriesBtn.type = "button";
+  seriesBtn.append(
+    createIcon("layers", 13),
+    el("span", undefined, work.series ? "Series" : "Thêm vào Series")
+  );
+  seriesBtn.addEventListener("click", async () => {
+    await flushPendingNotes();
+    openSeriesModal({
+      contextWork: state.selectedDetail ?? work,
+      onChanged: async () => {
+        await refreshLibrary(work.uuid);
+      },
+    });
+  });
+
   const editBtn = el("button", "btn btn-ghost");
   editBtn.type = "button";
   editBtn.append(createIcon("edit", 13), el("span", undefined, "Chỉnh sửa"));
@@ -745,7 +762,7 @@ function renderDetailPane(): void {
     });
   });
 
-  actionBar.append(statusWrap, incBtn, attachBtn, editBtn, deleteBtn);
+  actionBar.append(statusWrap, incBtn, attachBtn, seriesBtn, editBtn, deleteBtn);
   headInfo.append(actionBar);
 
   header.append(headInfo);
@@ -1070,6 +1087,9 @@ function renderDetailPane(): void {
 
   // 1b. Khối Tiến độ (bộ đếm tập/chương hoặc checklist Vol/DLC + gợi ý hoàn thành)
   main.append(buildProgressSection(work));
+
+  // 1c. Khối Liên kết Series / Franchise (gợi ý nối tự động từ API + tác phẩm cùng nhóm)
+  main.append(buildSeriesSection(work));
 
   // 2. Cùng Studio / Cùng tác giả
   if (work.sameCreatorWorks.length > 0) {
@@ -1481,6 +1501,169 @@ function buildProgressSection(work: WorkDetail): HTMLElement {
   }
 
   sec.append(box);
+  return sec;
+}
+
+function buildSeriesSection(work: WorkDetail): HTMLElement {
+  const sec = el("section");
+
+  const head = el("div", "series-head-row");
+  const titleText = work.series
+    ? `Series / Franchise · ${work.series.name}`
+    : "Series / Franchise";
+  head.append(el("h2", "panel-block-title", titleText));
+
+  const headActions = el("div", "series-head-actions");
+  if (work.series) {
+    const filterBtn = el("button", "btn btn-ghost btn-sm", "Lọc nhóm");
+    filterBtn.type = "button";
+    filterBtn.addEventListener("click", async () => {
+      await flushPendingNotes();
+      state.filters.seriesUuid = work.series!.uuid;
+      state.activeCategory = "all";
+      state.activeStatus = "all";
+      syncFilterPanelUI();
+      await refreshLibrary(work.uuid);
+    });
+
+    const manageBtn = el("button", "btn btn-ghost btn-sm", "Quản lý");
+    manageBtn.type = "button";
+    manageBtn.addEventListener("click", async () => {
+      await flushPendingNotes();
+      openSeriesModal({
+        contextWork: work,
+        onChanged: async () => {
+          await refreshLibrary(work.uuid);
+        },
+      });
+    });
+
+    const leaveBtn = el("button", "btn btn-ghost btn-sm", "Gỡ");
+    leaveBtn.type = "button";
+    leaveBtn.title = "Gỡ tác phẩm này khỏi Series";
+    leaveBtn.addEventListener("click", async () => {
+      leaveBtn.disabled = true;
+      try {
+        await flushPendingNotes();
+        await api.removeWorkFromSeries(work.series!.uuid, work.uuid);
+        await refreshLibrary(work.uuid);
+      } catch (err) {
+        leaveBtn.disabled = false;
+        alert(err instanceof Error ? err.message : "Không gỡ được khỏi Series.");
+      }
+    });
+
+    headActions.append(filterBtn, manageBtn, leaveBtn);
+  }
+  head.append(headActions);
+  sec.append(head);
+
+  // Banner gợi ý nối từ relations của API (chỉ có hiệu lực khi người dùng bấm xác nhận)
+  if (work.seriesSuggestions.length > 0) {
+    const sBox = el("div", "series-suggest-box");
+    sBox.append(el("div", "series-suggest-title", "Gợi ý nối Series từ nguồn dữ liệu:"));
+    for (const sg of work.seriesSuggestions) {
+      const row = el("div", "series-suggest-row");
+      const info = el("div", "series-suggest-info");
+      info.append(
+        el("span", "series-role-badge", sg.relationLabel),
+        el("strong", undefined, sg.targetWork.title),
+        el("span", "muted-text", ` (${categoryLabel(sg.targetWork.category)})`)
+      );
+      const acceptBtn = el("button", "btn btn-primary btn-sm");
+      acceptBtn.type = "button";
+      acceptBtn.textContent = sg.targetSeriesName
+        ? `Nối vào "${sg.targetSeriesName}"`
+        : "Nối vào Series";
+      acceptBtn.addEventListener("click", async () => {
+        acceptBtn.disabled = true;
+        acceptBtn.textContent = "Đang nối...";
+        try {
+          await flushPendingNotes();
+          await api.acceptSeriesSuggestion(work.uuid, sg.targetWork.uuid, sg.relationLabel);
+          await refreshLibrary(work.uuid);
+        } catch (err) {
+          acceptBtn.disabled = false;
+          acceptBtn.textContent = "Nối vào Series";
+          alert(err instanceof Error ? err.message : "Không nối được Series.");
+        }
+      });
+      row.append(info, acceptBtn);
+      sBox.append(row);
+    }
+    sec.append(sBox);
+  }
+
+  // Danh sách các tác phẩm cùng nhóm Series
+  if (work.series && work.series.members.length > 0) {
+    const list = el("div", "related-list");
+    for (const m of work.series.members) {
+      const isCurrent = m.work.uuid === work.uuid;
+      const row = el("button", isCurrent ? "related-row is-current" : "related-row");
+      row.type = "button";
+
+      if (m.work.coverFile) {
+        const img = el("img", "related-thumb");
+        img.src = coverUrl(m.work.coverFile);
+        img.alt = "";
+        row.append(img);
+      } else {
+        const ph = el("div", "related-thumb-ph");
+        ph.append(createIcon("image", 11));
+        row.append(ph);
+      }
+
+      const info = el("div", "related-info");
+      const titleRow = el("div", "related-title");
+      if (m.role) {
+        titleRow.append(el("span", "series-role-badge", m.role));
+      }
+      titleRow.append(document.createTextNode(m.work.title));
+
+      const subParts = [categoryLabel(m.work.category)];
+      if (m.work.year) subParts.push(String(m.work.year));
+      subParts.push(statusLabel(m.work.status, m.work.category));
+      if (isCurrent) subParts.push("Đang xem");
+
+      info.append(titleRow, el("div", "related-sub", subParts.join(" · ")));
+
+      const dot = el("span", `status-dot status-dot-${m.work.status}`);
+      dot.title = statusLabel(m.work.status, m.work.category);
+      row.append(info, dot);
+
+      if (!isCurrent) {
+        row.addEventListener("click", async () => {
+          await flushPendingNotes();
+          if (state.activeCategory !== "all" && state.activeCategory !== m.work.category) {
+            state.activeCategory = "all";
+          }
+          if (state.activeStatus !== "all" && state.activeStatus !== m.work.status) {
+            state.activeStatus = "all";
+          }
+          await refreshLibrary(m.work.uuid);
+        });
+      }
+      list.append(row);
+    }
+    sec.append(list);
+  } else {
+    const emptyRow = el("div", "series-empty-row");
+    emptyRow.append(el("span", "muted-text", "Chưa thuộc nhóm Series nào."));
+    const addBtn = el("button", "btn btn-ghost btn-sm", "Thêm vào Series");
+    addBtn.type = "button";
+    addBtn.addEventListener("click", async () => {
+      await flushPendingNotes();
+      openSeriesModal({
+        contextWork: work,
+        onChanged: async () => {
+          await refreshLibrary(work.uuid);
+        },
+      });
+    });
+    emptyRow.append(addBtn);
+    sec.append(emptyRow);
+  }
+
   return sec;
 }
 

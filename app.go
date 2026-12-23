@@ -246,6 +246,51 @@ func (a *App) RemoveWorkPart(workUUID, partUUID string) (db.WorkDetail, error) {
 	return a.store.RemoveWorkPart(workUUID, partUUID)
 }
 
+// ListSeries trả về toàn bộ nhóm Series hiện có.
+func (a *App) ListSeries() ([]db.SeriesInfo, error) {
+	return a.store.ListSeries()
+}
+
+// GetSeriesDetail đọc chi tiết 1 Series cùng toàn bộ tác phẩm thành viên.
+func (a *App) GetSeriesDetail(seriesUUID string) (db.SeriesDetail, error) {
+	return a.store.GetSeriesDetail(seriesUUID)
+}
+
+// CreateSeries tạo một nhóm Series mới.
+func (a *App) CreateSeries(name string) (db.SeriesDetail, error) {
+	return a.store.CreateSeries(name)
+}
+
+// RenameSeries đổi tên một nhóm Series.
+func (a *App) RenameSeries(seriesUUID, newName string) (db.SeriesDetail, error) {
+	return a.store.RenameSeries(seriesUUID, newName)
+}
+
+// DeleteSeries xóa nhóm Series (không xóa tác phẩm bên trong).
+func (a *App) DeleteSeries(seriesUUID string) error {
+	return a.store.DeleteSeries(seriesUUID)
+}
+
+// AddWorkToSeries thêm tác phẩm vào Series kèm nhãn vai trò ngắn (tùy chọn).
+func (a *App) AddWorkToSeries(seriesUUID, workUUID, role string) (db.SeriesDetail, error) {
+	return a.store.AddWorkToSeries(seriesUUID, workUUID, role)
+}
+
+// UpdateSeriesMemberRole sửa nhãn vai trò của tác phẩm trong Series.
+func (a *App) UpdateSeriesMemberRole(seriesUUID, workUUID, role string) (db.SeriesDetail, error) {
+	return a.store.UpdateSeriesMemberRole(seriesUUID, workUUID, role)
+}
+
+// RemoveWorkFromSeries gỡ tác phẩm khỏi Series.
+func (a *App) RemoveWorkFromSeries(seriesUUID, workUUID string) (db.SeriesDetail, error) {
+	return a.store.RemoveWorkFromSeries(seriesUUID, workUUID)
+}
+
+// AcceptSeriesSuggestion xác nhận gợi ý nối 2 tác phẩm từ relations của API.
+func (a *App) AcceptSeriesSuggestion(workUUID, targetWorkUUID, suggestedRole string) (db.SeriesDetail, error) {
+	return a.store.AcceptSeriesSuggestion(workUUID, targetWorkUUID, suggestedRole)
+}
+
 // ToggleWorkPlatform đánh dấu hoặc bỏ đánh dấu hệ máy đã chơi cho Game.
 func (a *App) ToggleWorkPlatform(workUUID, name string, played bool) ([]db.PlatformItem, error) {
 	return a.store.ToggleWorkPlatform(workUUID, name, played)

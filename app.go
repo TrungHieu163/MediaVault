@@ -199,6 +199,11 @@ func (a *App) QueryWorks(filter db.ListWorksFilter) ([]db.WorkSummary, error) {
 	return a.store.QueryWorks(filter)
 }
 
+// QueryWorksPage truy vấn phân trang trực tiếp từ SQLite (LIMIT / OFFSET).
+func (a *App) QueryWorksPage(filter db.ListWorksFilter, page, pageSize int) (db.WorkPageResult, error) {
+	return a.store.QueryWorksPage(filter, page, pageSize)
+}
+
 // GetFilterOptions trả về danh sách các giá trị lọc hiện có (Năm, Hệ máy, Series, Studio/Tác giả, Tag).
 func (a *App) GetFilterOptions() (db.FilterOptions, error) {
 	return a.store.GetFilterOptions()

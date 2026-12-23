@@ -3745,3 +3745,175 @@
 .refresh-result-row.skipped .refresh-result-badge {
   color: var(--text-mute);
 }
+
+/* Modal Xóa hàng loạt tác phẩm */
+.modal-batch-delete {
+  width: min(640px, calc(100vw - 40px));
+  max-height: calc(100vh - 56px);
+}
+
+.batch-delete-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.batch-delete-tools {
+  display: grid;
+  grid-template-columns: 1fr 140px;
+  gap: 8px;
+}
+
+.batch-delete-tools .batch-delete-search,
+.batch-delete-tools .batch-delete-cat {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.batch-delete-quickbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.batch-delete-count {
+  font-size: 11.5px;
+  color: var(--text-sub);
+  font-variant-numeric: tabular-nums;
+}
+
+.batch-delete-quickbtns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.batch-delete-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.batch-del-row {
+  display: grid;
+  grid-template-columns: auto auto 1fr auto;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 9px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--bg-main);
+  cursor: pointer;
+}
+
+.batch-del-row:hover {
+  background: var(--bg-hover);
+}
+
+.batch-del-row.selected {
+  border-color: var(--status-dropped);
+  background: rgba(154, 96, 96, 0.14);
+}
+
+.batch-del-row input[type="checkbox"] {
+  margin: 0;
+  accent-color: #9A3B3B;
+}
+
+.batch-del-thumb {
+  width: 24px;
+  height: 34px;
+  object-fit: cover;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.batch-del-thumb-ph {
+  width: 24px;
+  height: 34px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-mute);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.batch-del-info {
+  min-width: 0;
+}
+
+.batch-del-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.batch-del-meta {
+  font-size: 11px;
+  color: var(--text-mute);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.batch-delete-preview {
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-main);
+}
+
+.batch-del-preview-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--border-sub);
+  font-size: 12px;
+}
+
+.batch-del-preview-item:last-child {
+  border-bottom: none;
+}
+
+.batch-del-preview-title {
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.batch-del-preview-meta {
+  color: var(--text-mute);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.batch-delete-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-sub);
+}
+
+.batch-delete-pageinfo {
+  font-size: 11px;
+  color: var(--text-sub);
+}

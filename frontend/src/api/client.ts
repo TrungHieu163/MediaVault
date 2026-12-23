@@ -433,7 +433,15 @@ export interface MergeResult {
   safetyBackupPath: string;
 }
 
-export type SortBy = "updated_desc" | "created_desc" | "title_asc";
+export type SortBy = "updated_desc" | "created_desc" | "title_asc" | "category_asc";
+
+export interface WorkPageResult {
+  items: WorkSummary[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
 
 export interface ListWorksFilter {
   category: CategoryFilter;
@@ -704,6 +712,7 @@ interface WailsAppAPI {
   GetAppInfo: () => Promise<AppInfo>;
   ListWorks: (category: string, status: string, creator: string) => Promise<WorkSummary[]>;
   QueryWorks: (filter: ListWorksFilter) => Promise<WorkSummary[]>;
+  QueryWorksPage: (filter: ListWorksFilter, page: number, pageSize: number) => Promise<WorkPageResult>;
   GetFilterOptions: () => Promise<FilterOptions>;
   GetWorkDetail: (workUUID: string) => Promise<WorkDetail>;
   GetCounts: (activeCategory: string) => Promise<CountsSummary>;
@@ -825,6 +834,8 @@ export const api = {
   listWorks: (category: CategoryFilter, status: StatusFilter, creator = "") =>
     getBackend().ListWorks(category, status, creator),
   queryWorks: (filter: ListWorksFilter) => getBackend().QueryWorks(filter),
+  queryWorksPage: (filter: ListWorksFilter, page: number, pageSize: number) =>
+    getBackend().QueryWorksPage(filter, page, pageSize),
   getFilterOptions: () => getBackend().GetFilterOptions(),
   getWorkDetail: (uuid: string) => getBackend().GetWorkDetail(uuid),
   getCounts: (activeCategory: CategoryFilter) => getBackend().GetCounts(activeCategory),

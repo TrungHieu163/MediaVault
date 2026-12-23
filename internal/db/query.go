@@ -38,14 +38,135 @@ type FilterOptions struct {
 	UserTags  []string       `json:"userTags"`
 }
 
+// WorkPageResult chứa một trang dữ liệu phân trang trực tiếp bằng SQLite (LIMIT / OFFSET).
+type WorkPageResult struct {
+	Items      []WorkSummary `json:"items"`
+	Total      int           `json:"total"`
+	Page       int           `json:"page"`
+	PageSize   int           `json:"pageSize"`
+	TotalPages int           `json:"totalPages"`
+}
+
 // QueryWorks tìm kiếm, lọc và sắp xếp danh sách tác phẩm theo toàn bộ tiêu chí trong ListWorksFilter.
 func (s *Store) QueryWorks(f ListWorksFilter) ([]WorkSummary, error) {
+	whereSQL, args, orderBy, err := buildWorksWhereAndOrder(f)
+	if err != nil {
+		return nil, err
+	}
+
+	query := workSummarySelectBase + whereSQL + " ORDER BY " + orderBy
+	rows, err := s.sqlDB.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("không thể tìm kiếm và lọc danh sách tác phẩm: %w", err)
+	}
+	defer rows.Close()
+
+	return scanWorkSummaries(rows)
+}
+
+// QueryWorksPage truy vấn phân trang trực tiếp từ SQLite (LIMIT / OFFSET) để chạy nhanh kể cả khi thư viện rất lớn.
+func (s *Store) QueryWorksPage(f ListWorksFilter, page, pageSize int) (WorkPageResult, error) {
+	if pageSize <= 0 {
+		pageSize = 50
+	}
+	if pageSize > 200 {
+		pageSize = 200
+	}
+	if page < 1 {
+		page = 1
+	}
+
+	whereSQL, args, orderBy, err := buildWorksWhereAndOrder(f)
+	if err != nil {
+		return WorkPageResult{}, err
+	}
+
+	var total int
+	countSQL := `
+		SELECT COUNT(*)
+		FROM works w
+		LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
+	` + whereSQL
+	if err := s.sqlDB.QueryRow(countSQL, args...).Scan(&total); err != nil {
+		return WorkPageResult{}, fmt.Errorf("không thể đếm danh sách tác phẩm: %w", err)
+	}
+
+	totalPages := 1
+	if total > 0 {
+		totalPages = (total + pageSize - 1) / pageSize
+	}
+	if page > totalPages {
+		page = totalPages
+	}
+	offset := (page - 1) * pageSize
+
+	pageArgs := make([]any, 0, len(args)+2)
+	pageArgs = append(pageArgs, args...)
+	pageArgs = append(pageArgs, pageSize, offset)
+
+	query := workSummarySelectBase + whereSQL + " ORDER BY " + orderBy + " LIMIT ? OFFSET ?"
+	rows, err := s.sqlDB.Query(query, pageArgs...)
+	if err != nil {
+		return WorkPageResult{}, fmt.Errorf("không thể đọc trang danh sách tác phẩm: %w", err)
+	}
+	defer rows.Close()
+
+	items, err := scanWorkSummaries(rows)
+	if err != nil {
+		return WorkPageResult{}, err
+	}
+	return WorkPageResult{
+		Items:      items,
+		Total:      total,
+		Page:       page,
+		PageSize:   pageSize,
+		TotalPages: totalPages,
+	}, nil
+}
+
+const workSummarySelectBase = `
+	SELECT
+		w.uuid,
+		w.category,
+		w.status,
+		COALESCE(w.title, ws.title, '') AS eff_title,
+		COALESCE(w.year, ws.year) AS eff_year,
+		COALESCE(w.cover_file, ws.cover_file, '') AS eff_cover,
+		COALESCE(ws.source, '') AS source_name,
+		COALESCE((
+			SELECT cr.name
+			FROM work_creators wc
+			JOIN creators cr ON cr.id = wc.creator_id
+			WHERE wc.work_uuid = w.uuid
+			  AND wc.origin = CASE WHEN w.creators_locked = 1 OR ws.work_uuid IS NULL THEN 'user' ELSE 'source' END
+			ORDER BY cr.name COLLATE NOCASE ASC
+			LIMIT 1
+		), '') AS primary_creator,
+		COALESCE((
+			SELECT s.name
+			FROM series_members sm
+			JOIN series s ON s.uuid = sm.series_uuid
+			WHERE sm.work_uuid = w.uuid
+			LIMIT 1
+		), '') AS series_name,
+		COALESCE(w.total, ws.total) AS eff_total,
+		COALESCE(w.unit, ws.unit, '') AS eff_unit,
+		w.progress,
+		(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0) AS parts_total,
+		(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0 AND p.done = 1) AS parts_done,
+		w.created_at,
+		w.updated_at
+	FROM works w
+	LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
+`
+
+func buildWorksWhereAndOrder(f ListWorksFilter) (string, []any, string, error) {
 	where := []string{}
 	args := []any{}
 
 	if f.Category != "" && f.Category != "all" {
 		if !validCategories[f.Category] {
-			return nil, fmt.Errorf("mục lọc không hợp lệ: %q", f.Category)
+			return "", nil, "", fmt.Errorf("mục lọc không hợp lệ: %q", f.Category)
 		}
 		where = append(where, "w.category = ?")
 		args = append(args, f.Category)
@@ -53,7 +174,7 @@ func (s *Store) QueryWorks(f ListWorksFilter) ([]WorkSummary, error) {
 
 	if f.Status != "" && f.Status != "all" {
 		if !validStatuses[f.Status] {
-			return nil, fmt.Errorf("trạng thái lọc không hợp lệ: %q", f.Status)
+			return "", nil, "", fmt.Errorf("trạng thái lọc không hợp lệ: %q", f.Status)
 		}
 		where = append(where, "w.status = ?")
 		args = append(args, f.Status)
@@ -179,59 +300,25 @@ func (s *Store) QueryWorks(f ListWorksFilter) ([]WorkSummary, error) {
 		orderBy = "w.created_at DESC, eff_title COLLATE NOCASE ASC"
 	case "title_asc":
 		orderBy = "COALESCE(w.title_search, ws.title_search, '') ASC, eff_title COLLATE NOCASE ASC"
+	case "category_asc":
+		orderBy = `CASE w.category
+			WHEN 'game' THEN 0
+			WHEN 'anime' THEN 1
+			WHEN 'manga' THEN 2
+			WHEN 'novel' THEN 3
+			ELSE 4
+		END ASC, COALESCE(w.title_search, ws.title_search, '') ASC, eff_title COLLATE NOCASE ASC`
 	case "", "updated_desc":
 		orderBy = "w.updated_at DESC, eff_title COLLATE NOCASE ASC"
 	default:
-		return nil, fmt.Errorf("kiểu sắp xếp không hợp lệ: %q", f.SortBy)
+		return "", nil, "", fmt.Errorf("kiểu sắp xếp không hợp lệ: %q", f.SortBy)
 	}
 
-	query := `
-		SELECT
-			w.uuid,
-			w.category,
-			w.status,
-			COALESCE(w.title, ws.title, '') AS eff_title,
-			COALESCE(w.year, ws.year) AS eff_year,
-			COALESCE(w.cover_file, ws.cover_file, '') AS eff_cover,
-			COALESCE(ws.source, '') AS source_name,
-			COALESCE((
-				SELECT cr.name
-				FROM work_creators wc
-				JOIN creators cr ON cr.id = wc.creator_id
-				WHERE wc.work_uuid = w.uuid
-				  AND wc.origin = CASE WHEN w.creators_locked = 1 OR ws.work_uuid IS NULL THEN 'user' ELSE 'source' END
-				ORDER BY cr.name COLLATE NOCASE ASC
-				LIMIT 1
-			), '') AS primary_creator,
-			COALESCE((
-				SELECT s.name
-				FROM series_members sm
-				JOIN series s ON s.uuid = sm.series_uuid
-				WHERE sm.work_uuid = w.uuid
-				LIMIT 1
-			), '') AS series_name,
-			COALESCE(w.total, ws.total) AS eff_total,
-			COALESCE(w.unit, ws.unit, '') AS eff_unit,
-			w.progress,
-			(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0) AS parts_total,
-			(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0 AND p.done = 1) AS parts_done,
-			w.created_at,
-			w.updated_at
-		FROM works w
-		LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
-	`
+	whereSQL := ""
 	if len(where) > 0 {
-		query += " WHERE " + strings.Join(where, " AND ")
+		whereSQL = " WHERE " + strings.Join(where, " AND ")
 	}
-	query += " ORDER BY " + orderBy
-
-	rows, err := s.sqlDB.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("không thể tìm kiếm và lọc danh sách tác phẩm: %w", err)
-	}
-	defer rows.Close()
-
-	return scanWorkSummaries(rows)
+	return whereSQL, args, orderBy, nil
 }
 
 // GetFilterOptions tổng hợp các giá trị lọc (Năm, Hệ máy đã chơi, Series, Studio/Tác giả, Thể loại/Tag)

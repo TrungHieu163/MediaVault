@@ -37,6 +37,7 @@ import { openAddWorkModal } from "./ui/addModal";
 import { applyAccentTokens, DEFAULT_ACCENT_HEX, normalizeAccentHex } from "./ui/accent";
 import { openAttachSourceModal } from "./ui/attachSourceModal";
 import { openBackupModal } from "./ui/backupModal";
+import { openBatchDeleteModal } from "./ui/batchDeleteModal";
 import { openConfirmDeleteModal } from "./ui/confirmModal";
 import {
   closeContextMenu,
@@ -439,6 +440,7 @@ function buildShell(root: HTMLElement): void {
     ["updated_desc", "Cập nhật gần nhất"],
     ["created_desc", "Ngày thêm"],
     ["title_asc", "Tên A–Z"],
+    ["category_asc", "Theo mục"],
   ];
   for (const [val, label] of sortOptions) {
     const opt = el("option", undefined, label);
@@ -541,7 +543,21 @@ function buildShell(root: HTMLElement): void {
     }
   });
 
-  sidebarFooter.append(refreshGroupBtn, backupBtn, settingsBtn, themeToggleBtnEl);
+  const batchDeleteBtn = el("button", "sidebar-action");
+  batchDeleteBtn.type = "button";
+  batchDeleteBtn.append(createIcon("trash", 14), el("span", undefined, "Xóa hàng loạt"));
+  batchDeleteBtn.addEventListener("click", async () => {
+    await flushPendingNotes();
+    openBatchDeleteModal({
+      onFinished: async () => {
+        state.selectedUUID = null;
+        state.selectedDetail = null;
+        await refreshLibrary();
+      },
+    });
+  });
+
+  sidebarFooter.append(refreshGroupBtn, batchDeleteBtn, backupBtn, settingsBtn, themeToggleBtnEl);
 
   sidebar.append(sidebarNavEl, sidebarFooter);
 

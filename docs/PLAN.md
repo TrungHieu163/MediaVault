@@ -45,7 +45,7 @@ Làm lần lượt. Mỗi bước phải chạy thử được trước khi sang
   *Kiểm tra:* đang mở MediaVault, mở thêm lần 2 thì cửa sổ cũ hiện lên (không mở cửa sổ thứ 2); thu nhỏ cửa sổ rồi mở lần 2 vẫn khôi phục lên trước; khi tự cập nhật từ bản cũ, bản mới chờ bản cũ thoát hẳn rồi mở lên bình thường, không bị chặn bởi khóa 1 cửa sổ.
 - [x] **19. Tự sao lưu ZIP tối đa 1 lần/ngày khi đóng app, chọn được thư mục trong Cài đặt, giữ 10 bản.**
   *Kiểm tra:* chọn thư mục tự sao lưu trong Cài đặt, đóng app thấy sinh 1 file ZIP; mở rồi đóng lại cùng ngày không sinh thêm bản thứ 2; vượt quá 10 bản thì tự xóa bản cũ nhất; test đơn vị đạt.
-- [ ] **20. Kiểm tra bản mới khi mở app, chỉ thông báo, không tự cài.**
+- [x] **20. Kiểm tra bản mới khi mở app, chỉ thông báo, không tự cài.**
   *Kiểm tra:* mở app khi có bản mới hơn trên GitHub thì hiện thông báo nhẹ (không tự tải/cài), bấm vào mở phần cập nhật; tắt mạng khi mở app không hiện lỗi làm phiền.
 
 Bước 10–16: AI ghi cách kiểm tra cụ thể trước khi bắt đầu từng bước, theo đặc tả.

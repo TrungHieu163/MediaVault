@@ -26,6 +26,7 @@ import {
   StatusFilter,
   statusLabel,
   ThemeMode,
+  UpdateCheckResult,
   ViewMode,
   WorkDetail,
   WorkStatus,
@@ -114,6 +115,7 @@ const state: AppState = {
 };
 
 let versionBadgeEl: HTMLElement;
+let updateNoticeBtnEl: HTMLButtonElement;
 let searchInputEl: HTMLInputElement;
 let searchClearBtnEl: HTMLButtonElement;
 let searchKbdEl: HTMLElement;
@@ -128,10 +130,41 @@ let detailPaneEl: HTMLElement;
 let listViewEl: HTMLElement;
 let gridViewEl: HTMLElement;
 let filterPanelEl: HTMLElement;
+let settingsDotEl: HTMLElement;
 let themeToggleBtnEl: HTMLButtonElement;
 
 let currentTheme: ThemeMode = "dark";
 let currentAccent: AccentColor = "blue";
+let availableUpdate: UpdateCheckResult | null = null;
+
+function syncUpdateNoticeUI(): void {
+  const hasUpdate = Boolean(availableUpdate?.updateAvailable);
+  if (updateNoticeBtnEl) {
+    updateNoticeBtnEl.hidden = !hasUpdate;
+    if (hasUpdate && availableUpdate) {
+      updateNoticeBtnEl.replaceChildren(
+        createIcon("download", 11),
+        el("span", undefined, `Có v${availableUpdate.latestVersion}`)
+      );
+      updateNoticeBtnEl.title = `Có phiên bản mới v${availableUpdate.latestVersion} — bấm để xem chi tiết (không tự cài)`;
+    }
+  }
+  if (settingsDotEl) {
+    settingsDotEl.hidden = !hasUpdate;
+  }
+}
+
+async function checkForUpdateSilently(): Promise<void> {
+  try {
+    const res = await api.checkForUpdate();
+    if (res.updateAvailable) {
+      availableUpdate = res;
+      syncUpdateNoticeUI();
+    }
+  } catch {
+    // Tắt mạng hoặc GitHub lỗi -> bỏ qua im lặng, không hiện thông báo làm phiền người dùng.
+  }
+}
 
 function syncThemeToggleButton(): void {
   if (!themeToggleBtnEl) return;
@@ -317,10 +350,27 @@ function buildShell(root: HTMLElement): void {
   const toolbar = el("header", "toolbar");
   const brand = el("div", "brand");
   versionBadgeEl = el("span", "brand-version", `v${state.version}`);
+  updateNoticeBtnEl = el("button", "brand-update-badge");
+  updateNoticeBtnEl.type = "button";
+  updateNoticeBtnEl.hidden = true;
+  updateNoticeBtnEl.addEventListener("click", () => {
+    updateNoticeBtnEl.blur();
+    openSettingsModal({
+      initialUpdate: availableUpdate,
+      onAppearanceChange: (theme, accent) => {
+        applyAppearance(theme, accent);
+      },
+      onUpdateChecked: (res) => {
+        availableUpdate = res.updateAvailable ? res : null;
+        syncUpdateNoticeUI();
+      },
+    });
+  });
   brand.append(
     el("span", "brand-mark", "MV"),
     el("span", "brand-name", "MediaVault"),
-    versionBadgeEl
+    versionBadgeEl,
+    updateNoticeBtnEl
   );
 
   const searchWrap = el("div", "toolbar-search");
@@ -461,11 +511,19 @@ function buildShell(root: HTMLElement): void {
 
   const settingsBtn = el("button", "sidebar-action");
   settingsBtn.type = "button";
-  settingsBtn.append(createIcon("settings", 14), el("span", undefined, "Cài đặt"));
+  settingsDotEl = el("span", "sidebar-update-dot");
+  settingsDotEl.hidden = true;
+  settingsDotEl.title = "Có phiên bản mới";
+  settingsBtn.append(createIcon("settings", 14), el("span", undefined, "Cài đặt"), settingsDotEl);
   settingsBtn.addEventListener("click", () => {
     openSettingsModal({
+      initialUpdate: availableUpdate,
       onAppearanceChange: (theme, accent) => {
         applyAppearance(theme, accent);
+      },
+      onUpdateChecked: (res) => {
+        availableUpdate = res.updateAvailable ? res : null;
+        syncUpdateNoticeUI();
       },
     });
   });
@@ -2534,6 +2592,11 @@ async function init(): Promise<void> {
 
   await refreshLibrary();
   initNavHistory();
+
+  // Kiểm tra bản mới âm thầm ở nền sau khi giao diện đã sẵn sàng (chỉ hiện thông báo nhẹ, không tự cài).
+  window.setTimeout(() => {
+    void checkForUpdateSilently();
+  }, 1200);
 }
 
 void init();

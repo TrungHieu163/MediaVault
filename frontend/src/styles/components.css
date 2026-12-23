@@ -3183,3 +3183,36 @@
   color: var(--text-mute);
   line-height: 1.4;
 }
+
+/* Bước 20: Nhãn thông báo có phiên bản mới nhẹ nhàng trên Toolbar & Sidebar */
+.brand-update-badge {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 3px;
+  border: 1px solid var(--accent);
+  background: var(--accent-selected);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.brand-update-badge:hover {
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+  color: #FFFFFF;
+}
+
+.sidebar-update-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  margin-left: auto;
+  flex-shrink: 0;
+}

@@ -11,6 +11,8 @@ import { createIcon, el } from "./dom";
 export interface SettingsModalOptions {
   onSaved?: (info: SettingsInfo) => void;
   onAppearanceChange?: (theme: ThemeMode, accent: AccentColor) => void;
+  initialUpdate?: UpdateCheckResult | null;
+  onUpdateChecked?: (res: UpdateCheckResult) => void;
 }
 
 export function openSettingsModal(opts: SettingsModalOptions = {}): void {
@@ -449,6 +451,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
     setUpdateStatus("info", "Đang kiểm tra bản phát hành mới nhất trên GitHub...");
     try {
       const res = await api.checkForUpdate();
+      opts.onUpdateChecked?.(res);
       if (res.updateAvailable) {
         updateStatus.hidden = true;
         renderUpdateAvailable(res);
@@ -548,5 +551,10 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
   });
 
   document.body.append(backdrop);
-  keyInput.focus();
+  if (opts.initialUpdate?.updateAvailable) {
+    renderUpdateAvailable(opts.initialUpdate);
+    aboutSec.scrollIntoView({ block: "end" });
+  } else {
+    keyInput.focus();
+  }
 }

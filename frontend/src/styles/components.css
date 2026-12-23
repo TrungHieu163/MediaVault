@@ -1104,8 +1104,8 @@
 }
 
 .settings-status-ok {
-  border-color: var(--status-completed);
-  color: var(--status-completed);
+  border-color: #5BA87A;
+  color: #5BA87A;
 }
 
 .settings-status-error {
@@ -1217,6 +1217,47 @@
   margin: 0;
   font-size: 11.5px;
   color: var(--text-mute);
+}
+
+/* Hộp thoại Sao lưu & Khôi phục */
+.backup-action-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.backup-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--bg-main);
+}
+
+.backup-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 3px;
+  border: 1px solid var(--status-planned);
+  background: var(--bg-panel);
+  color: var(--status-planned);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.backup-warning svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.backup-confirm-row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .category-tabs {

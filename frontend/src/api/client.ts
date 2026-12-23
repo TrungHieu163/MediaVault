@@ -142,6 +142,32 @@ export interface AttachSourceRequest {
   keepFields: string[];
 }
 
+export interface BackupExportResult {
+  filePath: string;
+  workCount: number;
+  coverCount: number;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface BackupZIPSummary {
+  filePath: string;
+  fileName: string;
+  formatVersion: number;
+  schemaVersion: number;
+  appVersion: string;
+  createdAt: string;
+  workCount: number;
+  coverCount: number;
+  sizeBytes: number;
+}
+
+export interface BackupRestoreResult {
+  workCount: number;
+  coverCount: number;
+  safetyBackupPath: string;
+}
+
 export interface CountsSummary {
   total: number;
   byCategory: Record<Category, number>;
@@ -310,6 +336,9 @@ interface WailsAppAPI {
     sourceID: string
   ) => Promise<AttachPreviewResponse>;
   AttachSourceToWork: (req: AttachSourceRequest) => Promise<WorkDetail>;
+  ExportBackupZIP: () => Promise<BackupExportResult | null>;
+  PickAndInspectBackupZIP: () => Promise<BackupZIPSummary | null>;
+  RestoreBackupZIPOverwrite: (zipPath: string) => Promise<BackupRestoreResult>;
 }
 
 declare global {
@@ -360,4 +389,8 @@ export const api = {
   previewAttachSource: (workUUID: string, sourceName: string, sourceID: string) =>
     getBackend().PreviewAttachSource(workUUID, sourceName, sourceID),
   attachSourceToWork: (req: AttachSourceRequest) => getBackend().AttachSourceToWork(req),
+  exportBackupZIP: () => getBackend().ExportBackupZIP(),
+  pickAndInspectBackupZIP: () => getBackend().PickAndInspectBackupZIP(),
+  restoreBackupZIPOverwrite: (zipPath: string) =>
+    getBackend().RestoreBackupZIPOverwrite(zipPath),
 };

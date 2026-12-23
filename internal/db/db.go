@@ -79,6 +79,30 @@ func (s *Store) SchemaVersion() (int, error) {
 	return readUserVersion(s.sqlDB)
 }
 
+// SnapshotTo chụp toàn bộ database hiện tại (gồm cả WAL) thành một file SQLite độc lập bằng VACUUM INTO.
+func (s *Store) SnapshotTo(destPath string) error {
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+		return fmt.Errorf("không thể tạo thư mục đích cho bản chụp DB: %w", err)
+	}
+	// VACUUM INTO yêu cầu file đích chưa tồn tại.
+	if err := os.Remove(destPath); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("không thể dọn file đích cũ: %w", err)
+	}
+	if _, err := s.sqlDB.Exec(`VACUUM INTO ?;`, destPath); err != nil {
+		return fmt.Errorf("chụp database bằng VACUUM INTO thất bại: %w", err)
+	}
+	return nil
+}
+
+// WorkCount trả về tổng số tác phẩm hiện có trong thư viện.
+func (s *Store) WorkCount() (int, error) {
+	var count int
+	if err := s.sqlDB.QueryRow(`SELECT COUNT(*) FROM works`).Scan(&count); err != nil {
+		return 0, fmt.Errorf("không thể đếm số tác phẩm: %w", err)
+	}
+	return count, nil
+}
+
 func buildSQLiteDSN(dbPath string) string {
 	// Dùng URI file:///... để hỗ trợ đường dẫn Windows có ổ đĩa (C:/...), dấu cách, tiếng Việt
 	// và đảm bảo mọi kết nối SQLite tự áp dụng PRAGMA ngay khi mở.

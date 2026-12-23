@@ -25,7 +25,9 @@ export type IconName =
   | "link"
   | "eye"
   | "eyeOff"
-  | "arrowLeft";
+  | "arrowLeft"
+  | "archive"
+  | "download";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -80,6 +82,16 @@ const ICON_PATHS: Record<IconName, string[]> = {
     "M1 1l22 22",
   ],
   arrowLeft: ["M19 12H5", "m12 19-7-7 7-7"],
+  archive: [
+    "M21 8v13H3V8",
+    "M1 3h22v5H1z",
+    "M10 12h4",
+  ],
+  download: [
+    "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4",
+    "m7 10 5 5 5-5",
+    "M12 15V3",
+  ],
 };
 
 export function createIcon(name: IconName, size = 14): SVGSVGElement {

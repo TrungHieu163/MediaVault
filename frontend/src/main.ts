@@ -27,6 +27,7 @@ import {
 } from "./api/client";
 import { openAddWorkModal } from "./ui/addModal";
 import { openAttachSourceModal } from "./ui/attachSourceModal";
+import { openBackupModal } from "./ui/backupModal";
 import { openConfirmDeleteModal } from "./ui/confirmModal";
 import { createIcon, el } from "./ui/dom";
 import { openEditModal } from "./ui/editModal";
@@ -105,13 +106,32 @@ function buildShell(root: HTMLElement): void {
   sidebarNavEl = el("nav");
 
   const sidebarFooter = el("div", "sidebar-footer");
+
+  const backupBtn = el("button", "sidebar-action");
+  backupBtn.type = "button";
+  backupBtn.append(createIcon("archive", 14), el("span", undefined, "Sao lưu & Khôi phục"));
+  backupBtn.addEventListener("click", async () => {
+    await flushPendingNotes();
+    openBackupModal({
+      onRestored: async () => {
+        state.activeCategory = "all";
+        state.activeStatus = "all";
+        state.activeCreator = "";
+        state.selectedUUID = null;
+        state.selectedDetail = null;
+        await refreshLibrary();
+      },
+    });
+  });
+
   const settingsBtn = el("button", "sidebar-action");
   settingsBtn.type = "button";
   settingsBtn.append(createIcon("settings", 14), el("span", undefined, "Cài đặt"));
   settingsBtn.addEventListener("click", () => {
     openSettingsModal();
   });
-  sidebarFooter.append(settingsBtn);
+
+  sidebarFooter.append(backupBtn, settingsBtn);
 
   sidebar.append(sidebarNavEl, sidebarFooter);
 

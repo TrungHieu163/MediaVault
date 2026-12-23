@@ -40,8 +40,8 @@ Chỉ dùng cho: nút hành động chính, gạch chân tab đang chọn, viề
 
 ### 4 chấm màu trạng thái (`6px` tròn)
 Không dùng badge nền màu cầu vồng; chỉ hiển thị 1 chấm màu nhỏ kèm chữ ngắn gọn:
-- **Đang theo dõi/chơi:** `#4C82F7` (cố định, để không lẫn với Dropped khi chọn màu cam)
-- **Đã hoàn thành:** `#5BA87A` (xanh lá dịu)
+- **Đang theo dõi/chơi:** `#5BA87A` (xanh lá dịu)
+- **Đã hoàn thành:** `#4C82F7` (xanh lam, cố định để không lẫn với Dropped khi chọn màu cam)
 - **Dự định xem/chơi:** `#B8955A` (vàng đất dịu)
 - **Dropped:** `#9A6060` (đỏ trầm)
 

@@ -6,11 +6,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"mediavault/internal/backup"
 	"mediavault/internal/config"
 	"mediavault/internal/db"
 	"mediavault/internal/paths"
@@ -68,6 +70,7 @@ type AddFromSourceRequest struct {
 // App chứa các hàm Go được Wails đưa sang cho frontend gọi.
 type App struct {
 	ctx             context.Context
+	mu              sync.Mutex
 	paths           paths.AppPaths
 	store           *db.Store
 	anilist         *sources.AniListAdapter
@@ -653,6 +656,122 @@ func (a *App) AttachSourceToWork(req AttachSourceRequest) (db.WorkDetail, error)
 	}
 	removeCoverFiles(a.paths.CoversDir, oldCovers)
 	return detail, nil
+}
+
+// ExportBackupZIP mở hộp thoại lưu file của Windows và xuất sao lưu ZIP (DB + toàn bộ ảnh bìa, không gồm config.json).
+// Trả về nil nếu người dùng bấm Hủy ở hộp thoại chọn file.
+func (a *App) ExportBackupZIP() (*backup.ExportResult, error) {
+	if a.ctx == nil {
+		return nil, fmt.Errorf("ứng dụng chưa sẵn sàng để mở hộp thoại lưu file")
+	}
+
+	defaultName := fmt.Sprintf("MediaVault-backup-%s.zip", time.Now().Format("20060102-150405"))
+	destPath, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "Xuất sao lưu MediaVault (ZIP)",
+		DefaultFilename: defaultName,
+		Filters: []runtime.FileFilter{
+			{DisplayName: "File sao lưu MediaVault (*.zip)", Pattern: "*.zip"},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("không mở được hộp thoại lưu file: %w", err)
+	}
+	if strings.TrimSpace(destPath) == "" {
+		return nil, nil
+	}
+	if !strings.HasSuffix(strings.ToLower(destPath), ".zip") {
+		destPath += ".zip"
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	res, err := backup.ExportZIP(a.store, a.paths.CoversDir, destPath, appVersion)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// PickAndInspectBackupZIP mở hộp thoại chọn file ZIP và kiểm tra sơ bộ để người dùng xem trước trước khi khôi phục.
+// Trả về nil nếu người dùng bấm Hủy.
+func (a *App) PickAndInspectBackupZIP() (*backup.ZIPSummary, error) {
+	if a.ctx == nil {
+		return nil, fmt.Errorf("ứng dụng chưa sẵn sàng để mở hộp thoại chọn file")
+	}
+
+	zipPath, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Chọn file sao lưu MediaVault (ZIP)",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "File sao lưu MediaVault (*.zip)", Pattern: "*.zip"},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("không mở được hộp thoại chọn file: %w", err)
+	}
+	if strings.TrimSpace(zipPath) == "" {
+		return nil, nil
+	}
+
+	summary, err := backup.InspectZIP(zipPath)
+	if err != nil {
+		return nil, err
+	}
+	return &summary, nil
+}
+
+// RestoreBackupZIPOverwrite khôi phục ghi đè toàn bộ thư viện + ảnh bìa từ file ZIP.
+// Luôn giải nén kiểm chứng trước, tự tạo 1 bản sao lưu an toàn vào data/backups/ rồi mới ghi đè.
+func (a *App) RestoreBackupZIPOverwrite(zipPath string) (backup.RestoreResult, error) {
+	if strings.TrimSpace(zipPath) == "" {
+		return backup.RestoreResult{}, fmt.Errorf("chưa chọn file sao lưu để khôi phục")
+	}
+
+	// 1. Giải nén và kiểm tra toàn vẹn DB trong thư mục tạm TRƯỚC khi chạm vào thư viện hiện tại.
+	staged, err := backup.ExtractAndVerifyZIP(zipPath)
+	if err != nil {
+		return backup.RestoreResult{}, err
+	}
+	defer os.RemoveAll(staged.RootDir)
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	// 2. Tự động tạo 1 bản sao lưu ZIP an toàn vào data/backups/ trước khi ghi đè (giữ tối đa 10 bản).
+	safetyPath, err := backup.CreateSafetyBackup(a.store, a.paths.CoversDir, a.paths.BackupsDir, appVersion)
+	if err != nil {
+		return backup.RestoreResult{}, err
+	}
+
+	// 3. Đóng kết nối SQLite hiện tại để giải phóng khóa file trên Windows.
+	if err := a.store.Close(); err != nil {
+		return backup.RestoreResult{}, fmt.Errorf("không đóng được database hiện tại: %w", err)
+	}
+
+	// 4. Thay thế library.db và data/covers/.
+	replaceErr := backup.ReplaceLibraryFiles(a.paths.DBPath, a.paths.CoversDir, staged)
+
+	// 5. Mở lại database (dù replaceErr có xảy ra hay không cũng cần mở lại để app không bị mất kết nối).
+	reopened, openErr := db.Open(a.paths.DBPath, a.paths.BackupsDir)
+	if openErr == nil {
+		a.store = reopened
+		if ver, err := reopened.SchemaVersion(); err == nil {
+			a.dbSchemaVersion = ver
+		}
+	}
+
+	if replaceErr != nil {
+		return backup.RestoreResult{}, fmt.Errorf("khôi phục thất bại (bản sao lưu an toàn đã lưu tại %s): %w", safetyPath, replaceErr)
+	}
+	if openErr != nil {
+		return backup.RestoreResult{}, fmt.Errorf("đã chép dữ liệu nhưng mở lại database lỗi (bản sao lưu an toàn tại %s): %w", safetyPath, openErr)
+	}
+
+	return backup.RestoreResult{
+		WorkCount:        staged.WorkCount,
+		CoverCount:       staged.CoverCount,
+		SafetyBackupPath: safetyPath,
+	}, nil
 }
 
 func (a *App) adapterForCategory(category string) (sources.Adapter, error) {

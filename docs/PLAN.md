@@ -25,7 +25,7 @@ Làm lần lượt. Mỗi bước phải chạy thử được trước khi sang
   *Kiểm tra:* thêm một anime, manga, light novel; tắt mạng vẫn thấy bìa.
 - [x] **8. Tìm và thêm từ RAWG, màn hình Cài đặt API key, gắn/đổi nguồn.**
   *Kiểm tra:* thêm một game và tick hệ máy đã chơi; gắn nguồn cho một bộ đã nhập tay; thiếu key thì báo rõ.
-- [ ] **9. Sao lưu ZIP và khôi phục ghi đè.**
+- [x] **9. Sao lưu ZIP và khôi phục ghi đè.**
   *Kiểm tra:* sao lưu, xóa vài bộ, khôi phục lại đủ cả ảnh.
   **Xong bước này mới nên nhập dữ liệu thật.**
 

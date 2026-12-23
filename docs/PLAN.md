@@ -37,7 +37,7 @@ Làm lần lượt. Mỗi bước phải chạy thử được trước khi sang
 - [x] **14. Chế độ Danh sách, Lưới, menu chuột phải, phím tắt.**
 - [x] **15. Sao lưu JSON và Gộp.**
 - [x] **16. Light mode và màu nhấn.**
-- [ ] **17. Đưa lên GitHub công khai và tự cập nhật.**
+- [x] **17. Đưa lên GitHub công khai và tự cập nhật.**
   *Kiểm tra:* trước khi đẩy, chắc chắn không có `data/`; cập nhật thử từ bản cũ, dữ liệu còn nguyên.
 
 Bước 10–16: AI ghi cách kiểm tra cụ thể trước khi bắt đầu từng bước, theo đặc tả.

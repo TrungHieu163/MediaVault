@@ -8,13 +8,14 @@
 }
 
 .toolbar {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(220px, 440px) auto;
   align-items: center;
   justify-content: space-between;
   padding: 0 12px;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
-  gap: 12px;
+  gap: 14px;
   user-select: none;
 }
 
@@ -58,10 +59,39 @@
 }
 
 .workspace {
+  position: relative;
   display: grid;
   grid-template-columns: 168px 1fr;
   min-height: 0;
   overflow: hidden;
+}
+
+/* Từ 1440px trở lên, bảng Bộ lọc (236px) đẩy cột; dưới 1440px nổi đè lên nội dung */
+@media (min-width: 1440px) {
+  .workspace.filter-open {
+    grid-template-columns: 168px 1fr 236px;
+  }
+}
+
+.filter-panel {
+  width: 236px;
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+@media (max-width: 1439px) {
+  .filter-panel {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    box-shadow: -8px 0 24px rgba(0, 0, 0, 0.45);
+  }
 }
 
 .sidebar {

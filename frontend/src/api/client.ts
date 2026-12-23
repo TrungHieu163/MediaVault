@@ -184,6 +184,36 @@ export interface BackupRestoreResult {
   safetyBackupPath: string;
 }
 
+export type SortBy = "updated_desc" | "created_desc" | "title_asc";
+
+export interface ListWorksFilter {
+  category: CategoryFilter;
+  status: StatusFilter;
+  query: string;
+  source: string;
+  manualOnly: boolean;
+  hasLockedFields: boolean;
+  year: number | null;
+  platform: string;
+  seriesUuid: string;
+  creator: string;
+  tags: string[];
+  sortBy: SortBy;
+}
+
+export interface SeriesOption {
+  uuid: string;
+  name: string;
+}
+
+export interface FilterOptions {
+  years: number[];
+  platforms: string[];
+  series: SeriesOption[];
+  creators: string[];
+  tags: string[];
+}
+
 export interface CountsSummary {
   total: number;
   byCategory: Record<Category, number>;
@@ -372,6 +402,8 @@ export function displayLinkLabel(link: LinkItem): string {
 interface WailsAppAPI {
   GetAppInfo: () => Promise<AppInfo>;
   ListWorks: (category: string, status: string, creator: string) => Promise<WorkSummary[]>;
+  QueryWorks: (filter: ListWorksFilter) => Promise<WorkSummary[]>;
+  GetFilterOptions: () => Promise<FilterOptions>;
   GetWorkDetail: (workUUID: string) => Promise<WorkDetail>;
   GetCounts: (activeCategory: string) => Promise<CountsSummary>;
   CheckDuplicateTitle: (category: string, title: string) => Promise<WorkSummary[]>;
@@ -436,6 +468,8 @@ export const api = {
   getAppInfo: () => getBackend().GetAppInfo(),
   listWorks: (category: CategoryFilter, status: StatusFilter, creator = "") =>
     getBackend().ListWorks(category, status, creator),
+  queryWorks: (filter: ListWorksFilter) => getBackend().QueryWorks(filter),
+  getFilterOptions: () => getBackend().GetFilterOptions(),
   getWorkDetail: (uuid: string) => getBackend().GetWorkDetail(uuid),
   getCounts: (activeCategory: CategoryFilter) => getBackend().GetCounts(activeCategory),
   checkDuplicateTitle: (category: Category, title: string) =>

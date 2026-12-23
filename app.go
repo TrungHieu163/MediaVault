@@ -113,6 +113,16 @@ func (a *App) ListWorks(category, status, creator string) ([]db.WorkSummary, err
 	return a.store.ListWorks(category, status, creator)
 }
 
+// QueryWorks tìm kiếm, lọc đa tiêu chí và sắp xếp danh sách tác phẩm.
+func (a *App) QueryWorks(filter db.ListWorksFilter) ([]db.WorkSummary, error) {
+	return a.store.QueryWorks(filter)
+}
+
+// GetFilterOptions trả về danh sách các giá trị lọc hiện có (Năm, Hệ máy, Series, Studio/Tác giả, Tag).
+func (a *App) GetFilterOptions() (db.FilterOptions, error) {
+	return a.store.GetFilterOptions()
+}
+
 // GetWorkDetail trả về chi tiết đầy đủ của một tác phẩm.
 func (a *App) GetWorkDetail(workUUID string) (db.WorkDetail, error) {
 	return a.store.GetWorkDetail(workUUID)

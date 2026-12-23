@@ -27,7 +27,8 @@ export type IconName =
   | "eyeOff"
   | "arrowLeft"
   | "archive"
-  | "download";
+  | "download"
+  | "filter";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -92,6 +93,7 @@ const ICON_PATHS: Record<IconName, string[]> = {
     "m7 10 5 5 5-5",
     "M12 15V3",
   ],
+  filter: ["M22 3H2l8 9.46V19l4 2v-8.54L22 3z"],
 };
 
 export function createIcon(name: IconName, size = 14): SVGSVGElement {

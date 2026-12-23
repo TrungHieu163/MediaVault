@@ -12,11 +12,13 @@ import {
   coverUrl,
   creatorLabel,
   displayLinkLabel,
+  FilterOptions,
   formatLocalDate,
   formatProgressSummary,
   getIncrementAction,
   MANUAL_GAME_PLATFORMS,
   sameCreatorHeading,
+  SortBy,
   sourceLabel,
   STATUS_IDS,
   StatusFilter,
@@ -32,13 +34,24 @@ import { openBackupModal } from "./ui/backupModal";
 import { openConfirmDeleteModal } from "./ui/confirmModal";
 import { createIcon, el } from "./ui/dom";
 import { openEditModal } from "./ui/editModal";
+import {
+  countActiveFilters,
+  createEmptyFilterState,
+  FilterState,
+  renderFilterPanel,
+} from "./ui/filterPanel";
 import { openSettingsModal } from "./ui/settingsModal";
 
 interface AppState {
   version: string;
   activeCategory: CategoryFilter;
   activeStatus: StatusFilter;
-  activeCreator: string;
+  searchQuery: string;
+  sortBy: SortBy;
+  filters: FilterState;
+  filterOptions: FilterOptions;
+  filterPanelOpen: boolean;
+  tagSearch: string;
   works: WorkSummary[];
   selectedUUID: string | null;
   selectedDetail: WorkDetail | null;
@@ -51,7 +64,18 @@ const state: AppState = {
   version: "0.1.0",
   activeCategory: "all",
   activeStatus: "all",
-  activeCreator: "",
+  searchQuery: "",
+  sortBy: "updated_desc",
+  filters: createEmptyFilterState(),
+  filterOptions: {
+    years: [],
+    platforms: [],
+    series: [],
+    creators: [],
+    tags: [],
+  },
+  filterPanelOpen: false,
+  tagSearch: "",
   works: [],
   selectedUUID: null,
   selectedDetail: null,
@@ -66,10 +90,18 @@ const state: AppState = {
 };
 
 let versionBadgeEl: HTMLElement;
+let searchInputEl: HTMLInputElement;
+let searchClearBtnEl: HTMLButtonElement;
+let searchKbdEl: HTMLElement;
+let filterToggleBtnEl: HTMLButtonElement;
+let workspaceEl: HTMLElement;
 let sidebarNavEl: HTMLElement;
 let statusTabsEl: HTMLElement;
 let masterListEl: HTMLElement;
 let detailPaneEl: HTMLElement;
+let filterPanelEl: HTMLElement;
+
+let searchDebounceTimer: number | undefined;
 
 // Trạng thái tự lưu ghi chú để đảm bảo lưu trước khi chuyển tác phẩm khác.
 let pendingNotesFlush: (() => Promise<void>) | null = null;
@@ -83,7 +115,7 @@ async function flushPendingNotes(): Promise<void> {
 function buildShell(root: HTMLElement): void {
   const shell = el("div", "shell");
 
-  // 1. Toolbar trên cùng (42px)
+  // 1. Toolbar trên cùng (42px): Trái Logo · Giữa Ô tìm kiếm · Phải Sắp xếp, Bộ lọc, + Thêm
   const toolbar = el("header", "toolbar");
   const brand = el("div", "brand");
   versionBadgeEl = el("span", "brand-version", `v${state.version}`);
@@ -93,17 +125,78 @@ function buildShell(root: HTMLElement): void {
     versionBadgeEl
   );
 
+  const searchWrap = el("div", "toolbar-search");
+  searchWrap.append(createIcon("search", 13));
+  searchInputEl = el("input", "toolbar-search-input");
+  searchInputEl.type = "text";
+  searchInputEl.placeholder = "Tìm tên chính, tên Nhật, tên phụ (gõ không dấu)...";
+  searchKbdEl = el("span", "toolbar-search-kbd", "Ctrl+K");
+  searchClearBtnEl = el("button", "toolbar-search-clear");
+  searchClearBtnEl.type = "button";
+  searchClearBtnEl.title = "Xóa tìm kiếm";
+  searchClearBtnEl.hidden = true;
+  searchClearBtnEl.append(createIcon("close", 12));
+  searchWrap.append(searchInputEl, searchClearBtnEl, searchKbdEl);
+
+  const syncSearchUI = () => {
+    const hasText = searchInputEl.value.length > 0;
+    searchClearBtnEl.hidden = !hasText;
+    searchKbdEl.hidden = hasText;
+  };
+  searchInputEl.addEventListener("input", () => {
+    syncSearchUI();
+    window.clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = window.setTimeout(() => {
+      state.searchQuery = searchInputEl.value;
+      void refreshLibrary();
+    }, 180);
+  });
+  searchClearBtnEl.addEventListener("click", () => {
+    window.clearTimeout(searchDebounceTimer);
+    searchInputEl.value = "";
+    state.searchQuery = "";
+    syncSearchUI();
+    void refreshLibrary();
+    searchInputEl.focus();
+  });
+
   const actions = el("div", "toolbar-actions");
+
+  const sortSelect = el("select", "select toolbar-sort");
+  sortSelect.title = "Sắp xếp danh sách";
+  const sortOptions: [SortBy, string][] = [
+    ["updated_desc", "Cập nhật gần nhất"],
+    ["created_desc", "Ngày thêm"],
+    ["title_asc", "Tên A–Z"],
+  ];
+  for (const [val, label] of sortOptions) {
+    const opt = el("option", undefined, label);
+    opt.value = val;
+    if (val === state.sortBy) opt.selected = true;
+    sortSelect.append(opt);
+  }
+  sortSelect.addEventListener("change", () => {
+    state.sortBy = sortSelect.value as SortBy;
+    void refreshLibrary();
+  });
+
+  filterToggleBtnEl = el("button", "btn btn-ghost");
+  filterToggleBtnEl.type = "button";
+  filterToggleBtnEl.addEventListener("click", () => {
+    state.filterPanelOpen = !state.filterPanelOpen;
+    syncFilterPanelUI();
+  });
+
   const addBtn = el("button", "btn btn-primary");
   addBtn.type = "button";
   addBtn.append(createIcon("plus", 14), el("span", undefined, "Thêm"));
   addBtn.addEventListener("click", openAddDialog);
-  actions.append(addBtn);
 
-  toolbar.append(brand, actions);
+  actions.append(sortSelect, filterToggleBtnEl, addBtn);
+  toolbar.append(brand, searchWrap, actions);
 
-  // 2. Thân ứng dụng: Sidebar trái (168px) + Vùng giữa
-  const workspace = el("div", "workspace");
+  // 2. Thân ứng dụng: Sidebar trái (168px) + Vùng giữa + Bảng Bộ lọc bên phải (236px, mặc định ĐÓNG)
+  workspaceEl = el("div", "workspace");
 
   const sidebar = el("aside", "sidebar");
   sidebarNavEl = el("nav");
@@ -119,7 +212,10 @@ function buildShell(root: HTMLElement): void {
       onRestored: async () => {
         state.activeCategory = "all";
         state.activeStatus = "all";
-        state.activeCreator = "";
+        state.searchQuery = "";
+        searchInputEl.value = "";
+        syncSearchUI();
+        state.filters = createEmptyFilterState();
         state.selectedUUID = null;
         state.selectedDetail = null;
         await refreshLibrary();
@@ -147,9 +243,101 @@ function buildShell(root: HTMLElement): void {
   detailsLayout.append(masterListEl, detailPaneEl);
 
   center.append(statusTabsEl, detailsLayout);
-  workspace.append(sidebar, center);
-  shell.append(toolbar, workspace);
+
+  filterPanelEl = el("aside", "filter-panel");
+  filterPanelEl.hidden = true;
+
+  workspaceEl.append(sidebar, center, filterPanelEl);
+  shell.append(toolbar, workspaceEl);
   root.replaceChildren(shell);
+
+  syncFilterPanelUI();
+  bindGlobalShortcuts();
+}
+
+function bindGlobalShortcuts(): void {
+  window.addEventListener("keydown", (e) => {
+    // Nếu đang mở hộp thoại nổi (modal) thì nhường phím tắt cho modal xử lý trước.
+    if (document.querySelector(".modal-backdrop")) return;
+
+    const target = e.target as HTMLElement | null;
+    const isTyping =
+      target !== null &&
+      (target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.tagName === "SELECT" ||
+        target.isContentEditable);
+
+    // Ctrl+K luôn nhảy vào ô tìm kiếm.
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      searchInputEl.focus();
+      searchInputEl.select();
+      return;
+    }
+
+    // Phím '/' nhảy vào ô tìm kiếm (chỉ khi không đang gõ trong ô nhập).
+    if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey && !isTyping) {
+      e.preventDefault();
+      searchInputEl.focus();
+      searchInputEl.select();
+      return;
+    }
+
+    // Esc đóng Bảng Bộ lọc nếu đang mở (hoặc xóa nhanh ô tìm kiếm khi đang focus).
+    if (e.key === "Escape") {
+      if (state.filterPanelOpen) {
+        e.preventDefault();
+        state.filterPanelOpen = false;
+        syncFilterPanelUI();
+      } else if (document.activeElement === searchInputEl && searchInputEl.value) {
+        e.preventDefault();
+        searchInputEl.value = "";
+        state.searchQuery = "";
+        searchClearBtnEl.hidden = true;
+        searchKbdEl.hidden = false;
+        void refreshLibrary();
+      }
+    }
+  });
+}
+
+function syncFilterPanelUI(): void {
+  const activeCount = countActiveFilters(state.filters);
+  filterToggleBtnEl.classList.toggle("btn-filter-active", activeCount > 0 || state.filterPanelOpen);
+  filterToggleBtnEl.replaceChildren(
+    createIcon("filter", 13),
+    el("span", undefined, activeCount > 0 ? `Lọc (${activeCount})` : "Lọc")
+  );
+
+  workspaceEl.classList.toggle("filter-open", state.filterPanelOpen);
+  filterPanelEl.hidden = !state.filterPanelOpen;
+
+  if (state.filterPanelOpen) {
+    renderFilterPanel({
+      container: filterPanelEl,
+      filters: state.filters,
+      options: state.filterOptions,
+      tagSearch: state.tagSearch,
+      onTagSearchChange: (q) => {
+        state.tagSearch = q;
+      },
+      onChange: () => {
+        syncFilterPanelUI();
+        void refreshLibrary();
+      },
+      onClearAll: () => {
+        state.filters = createEmptyFilterState();
+        state.tagSearch = "";
+        syncFilterPanelUI();
+        void refreshLibrary();
+      },
+      onClose: () => {
+        state.filterPanelOpen = false;
+        syncFilterPanelUI();
+      },
+    });
+  }
 }
 
 function openAddDialog(): void {
@@ -163,7 +351,11 @@ function openAddDialog(): void {
     defaultStatus,
     onCreated: async (created) => {
       await flushPendingNotes();
-      state.activeCreator = "";
+      state.filters = createEmptyFilterState();
+      state.searchQuery = "";
+      searchInputEl.value = "";
+      searchClearBtnEl.hidden = true;
+      searchKbdEl.hidden = false;
       if (state.activeCategory !== "all" && state.activeCategory !== created.category) {
         state.activeCategory = created.category;
       }
@@ -258,15 +450,30 @@ function renderMasterList(): void {
 
   const frag = document.createDocumentFragment();
 
-  if (state.activeCreator) {
+  const activeFilterSummaryParts: string[] = [];
+  if (state.filters.creator) activeFilterSummaryParts.push(state.filters.creator);
+  for (const t of state.filters.tags) activeFilterSummaryParts.push(`#${t}`);
+  if (state.filters.source) activeFilterSummaryParts.push(sourceLabel(state.filters.source));
+  if (state.filters.manualOnly) activeFilterSummaryParts.push("Chỉ nhập tay");
+  if (state.filters.hasLockedFields) activeFilterSummaryParts.push("Đã khóa");
+  if (state.filters.year !== null) activeFilterSummaryParts.push(String(state.filters.year));
+  if (state.filters.platform) activeFilterSummaryParts.push(state.filters.platform);
+  if (state.filters.seriesUuid) {
+    const serName = state.filterOptions.series.find((s) => s.uuid === state.filters.seriesUuid)?.name;
+    activeFilterSummaryParts.push(serName ? `Series: ${serName}` : "Series");
+  }
+
+  if (activeFilterSummaryParts.length > 0) {
     const bar = el("div", "active-filter-bar");
-    const txt = el("span", "active-filter-text", `Đang lọc: ${state.activeCreator}`);
-    txt.title = state.activeCreator;
+    const labelText = `Lọc: ${activeFilterSummaryParts.join(" · ")}`;
+    const txt = el("span", "active-filter-text", labelText);
+    txt.title = labelText;
     const clearBtn = el("button", "active-filter-clear", "Bỏ lọc");
     clearBtn.type = "button";
     clearBtn.addEventListener("click", async () => {
       await flushPendingNotes();
-      state.activeCreator = "";
+      state.filters = createEmptyFilterState();
+      syncFilterPanelUI();
       await refreshLibrary();
     });
     bar.append(txt, clearBtn);
@@ -578,7 +785,7 @@ function renderDetailPane(): void {
   if (work.creators.length > 0) {
     const chips = el("div", "chip-list");
     for (const name of work.creators) {
-      const isFiltered = state.activeCreator.toLowerCase() === name.toLowerCase();
+      const isFiltered = state.filters.creator.toLowerCase() === name.toLowerCase();
       const btn = el("button", isFiltered ? "chip-btn active" : "chip-btn", name);
       btn.type = "button";
       btn.title = isFiltered
@@ -587,12 +794,13 @@ function renderDetailPane(): void {
       btn.addEventListener("click", async () => {
         await flushPendingNotes();
         if (isFiltered) {
-          state.activeCreator = "";
+          state.filters.creator = "";
         } else {
-          state.activeCreator = name;
+          state.filters.creator = name;
           state.activeCategory = "all";
           state.activeStatus = "all";
         }
+        syncFilterPanelUI();
         await refreshLibrary(work.uuid);
       });
       chips.append(btn);
@@ -603,7 +811,7 @@ function renderDetailPane(): void {
   }
   side.append(creatorBlock);
 
-  // 2b. Thể loại / Tag chính thức từ nguồn
+  // 2b. Thể loại / Tag chính thức từ nguồn (bấm trực tiếp để lọc ngay)
   if (work.tags.length > 0) {
     const tagBlock = el("section");
     tagBlock.append(el("h2", "panel-block-title", "Thể loại & Tag"));
@@ -612,9 +820,26 @@ function renderDetailPane(): void {
     let expanded = false;
     const renderTags = () => {
       const tFrag = document.createDocumentFragment();
+      const selectedTagSet = new Set(state.filters.tags.map((x) => x.toLowerCase()));
       const visible = expanded ? work.tags : work.tags.slice(0, limit);
       for (const t of visible) {
-        tFrag.append(el("span", "chip", t));
+        const isActive = selectedTagSet.has(t.toLowerCase());
+        const btn = el("button", isActive ? "chip-btn active" : "chip-btn", t);
+        btn.type = "button";
+        btn.title = isActive ? `Bỏ lọc tag "${t}"` : `Lọc tác phẩm có tag "${t}"`;
+        btn.addEventListener("click", async () => {
+          await flushPendingNotes();
+          if (isActive) {
+            state.filters.tags = state.filters.tags.filter(
+              (x) => x.toLowerCase() !== t.toLowerCase()
+            );
+          } else {
+            state.filters.tags = [...state.filters.tags, t];
+          }
+          syncFilterPanelUI();
+          await refreshLibrary(work.uuid);
+        });
+        tFrag.append(btn);
       }
       if (work.tags.length > limit) {
         const moreBtn = el(
@@ -1284,12 +1509,27 @@ async function selectWork(uuid: string): Promise<void> {
 async function refreshLibrary(preferUUID?: string): Promise<void> {
   state.errorMessage = "";
   try {
-    const [counts, works] = await Promise.all([
+    const [counts, works, filterOptions] = await Promise.all([
       api.getCounts(state.activeCategory),
-      api.listWorks(state.activeCategory, state.activeStatus, state.activeCreator),
+      api.queryWorks({
+        category: state.activeCategory,
+        status: state.activeStatus,
+        query: state.searchQuery,
+        source: state.filters.source,
+        manualOnly: state.filters.manualOnly,
+        hasLockedFields: state.filters.hasLockedFields,
+        year: state.filters.year,
+        platform: state.filters.platform,
+        seriesUuid: state.filters.seriesUuid,
+        creator: state.filters.creator,
+        tags: state.filters.tags,
+        sortBy: state.sortBy,
+      }),
+      api.getFilterOptions(),
     ]);
     state.counts = counts;
     state.works = works;
+    state.filterOptions = filterOptions;
 
     const target = preferUUID ?? state.selectedUUID;
     const exists = target && works.some((w) => w.uuid === target);
@@ -1305,6 +1545,7 @@ async function refreshLibrary(preferUUID?: string): Promise<void> {
     renderSidebar();
     renderStatusTabs();
     renderMasterList();
+    syncFilterPanelUI();
 
     if (state.selectedUUID) {
       state.selectedDetail = await api.getWorkDetail(state.selectedUUID);
@@ -1316,6 +1557,7 @@ async function refreshLibrary(preferUUID?: string): Promise<void> {
     renderSidebar();
     renderStatusTabs();
     renderMasterList();
+    syncFilterPanelUI();
     renderDetailPane();
   }
 }

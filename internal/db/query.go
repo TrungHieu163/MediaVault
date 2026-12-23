@@ -1,0 +1,321 @@
+package db
+
+import (
+	"fmt"
+	"strings"
+)
+
+// ListWorksFilter chứa toàn bộ tiêu chí tìm kiếm, lọc và sắp xếp thư viện.
+type ListWorksFilter struct {
+	Category        string   `json:"category"`        // "all" | "game" | "anime" | "manga" | "novel"
+	Status          string   `json:"status"`          // "all" | "active" | "completed" | "planned" | "dropped"
+	Query           string   `json:"query"`           // tên chính, tên Nhật, tên phụ (có dấu hoặc không dấu)
+	Source          string   `json:"source"`          // "" | "anilist" | "rawg" | "manual"
+	ManualOnly      bool     `json:"manualOnly"`      // chỉ hiện tác phẩm chưa gắn nguồn
+	HasLockedFields bool     `json:"hasLockedFields"` // chỉ hiện tác phẩm có nguồn và có ít nhất 1 trường bị sửa đè (khóa)
+	Year            *int     `json:"year"`
+	Platform        string   `json:"platform"` // hệ máy đã tick chơi (played = 1)
+	SeriesUUID      string   `json:"seriesUuid"`
+	Creator         string   `json:"creator"`
+	Tags            []string `json:"tags"`   // chọn nhiều tag (khớp TẤT CẢ tag đã chọn)
+	SortBy          string   `json:"sortBy"` // "updated_desc" | "created_desc" | "title_asc"
+}
+
+// SeriesOption là mục chọn gọn cho dropdown lọc theo Series.
+type SeriesOption struct {
+	UUID string `json:"uuid"`
+	Name string `json:"name"`
+}
+
+// FilterOptions cung cấp danh sách giá trị lọc thực tế đang có trong thư viện.
+type FilterOptions struct {
+	Years     []int          `json:"years"`
+	Platforms []string       `json:"platforms"`
+	Series    []SeriesOption `json:"series"`
+	Creators  []string       `json:"creators"`
+	Tags      []string       `json:"tags"`
+}
+
+// QueryWorks tìm kiếm, lọc và sắp xếp danh sách tác phẩm theo toàn bộ tiêu chí trong ListWorksFilter.
+func (s *Store) QueryWorks(f ListWorksFilter) ([]WorkSummary, error) {
+	where := []string{}
+	args := []any{}
+
+	if f.Category != "" && f.Category != "all" {
+		if !validCategories[f.Category] {
+			return nil, fmt.Errorf("mục lọc không hợp lệ: %q", f.Category)
+		}
+		where = append(where, "w.category = ?")
+		args = append(args, f.Category)
+	}
+
+	if f.Status != "" && f.Status != "all" {
+		if !validStatuses[f.Status] {
+			return nil, fmt.Errorf("trạng thái lọc không hợp lệ: %q", f.Status)
+		}
+		where = append(where, "w.status = ?")
+		args = append(args, f.Status)
+	}
+
+	// Tìm kiếm theo tên chính, tên gốc tiếng Nhật và toàn bộ tên phụ (kể cả gõ không dấu).
+	if rawQ := strings.TrimSpace(f.Query); rawQ != "" {
+		normQ := NormalizeSearch(rawQ)
+		lowerQ := strings.ToLower(rawQ)
+		likeNorm := "%" + escapeLike(normQ) + "%"
+		likeRaw := "%" + escapeLike(lowerQ) + "%"
+		where = append(where, `(
+			COALESCE(w.title_search, ws.title_search, '') LIKE ? ESCAPE '\'
+			OR LOWER(COALESCE(w.title, ws.title, '')) LIKE ? ESCAPE '\'
+			OR EXISTS (
+				SELECT 1 FROM aliases a
+				WHERE a.work_uuid = w.uuid
+				  AND (a.search LIKE ? ESCAPE '\' OR LOWER(a.name) LIKE ? ESCAPE '\')
+			)
+		)`)
+		args = append(args, likeNorm, likeRaw, likeNorm, likeRaw)
+	}
+
+	// Lọc theo nguồn hoặc chỉ nhập tay.
+	if f.ManualOnly || f.Source == "manual" {
+		where = append(where, "ws.work_uuid IS NULL")
+	} else if src := strings.TrimSpace(f.Source); src != "" && src != "all" {
+		where = append(where, "ws.source = ?")
+		args = append(args, src)
+	}
+
+	// Lọc tác phẩm có nguồn và có ít nhất 1 trường bị người dùng sửa đè (đã khóa).
+	if f.HasLockedFields {
+		where = append(where, `(
+			ws.work_uuid IS NOT NULL AND (
+				w.title IS NOT NULL
+				OR w.year IS NOT NULL
+				OR w.description IS NOT NULL
+				OR w.cover_file IS NOT NULL
+				OR w.total IS NOT NULL
+				OR w.tags_locked = 1
+				OR w.creators_locked = 1
+			)
+		)`)
+	}
+
+	if f.Year != nil && *f.Year > 0 {
+		where = append(where, "COALESCE(w.year, ws.year) = ?")
+		args = append(args, *f.Year)
+	}
+
+	if plat := strings.TrimSpace(f.Platform); plat != "" {
+		where = append(where, `EXISTS (
+			SELECT 1 FROM work_platforms wp
+			WHERE wp.work_uuid = w.uuid
+			  AND wp.played = 1
+			  AND wp.name = ? COLLATE NOCASE
+		)`)
+		args = append(args, plat)
+	}
+
+	if ser := strings.TrimSpace(f.SeriesUUID); ser != "" {
+		where = append(where, `EXISTS (
+			SELECT 1 FROM series_members sm
+			WHERE sm.work_uuid = w.uuid AND sm.series_uuid = ?
+		)`)
+		args = append(args, ser)
+	}
+
+	if c := strings.TrimSpace(f.Creator); c != "" {
+		where = append(where, `EXISTS (
+			SELECT 1
+			FROM work_creators wc
+			JOIN creators cr ON cr.id = wc.creator_id
+			WHERE wc.work_uuid = w.uuid
+			  AND wc.origin = CASE WHEN w.creators_locked = 1 OR ws.work_uuid IS NULL THEN 'user' ELSE 'source' END
+			  AND cr.name = ? COLLATE NOCASE
+		)`)
+		args = append(args, c)
+	}
+
+	// Lọc theo nhiều Thể loại/Tag (AND: tác phẩm phải có đủ tất cả tag đã chọn).
+	seenTags := map[string]bool{}
+	for _, rawTag := range f.Tags {
+		tName := strings.TrimSpace(rawTag)
+		if tName == "" {
+			continue
+		}
+		key := strings.ToLower(tName)
+		if seenTags[key] {
+			continue
+		}
+		seenTags[key] = true
+		where = append(where, `EXISTS (
+			SELECT 1
+			FROM work_tags wt
+			JOIN tags tg ON tg.id = wt.tag_id
+			WHERE wt.work_uuid = w.uuid
+			  AND wt.origin = CASE WHEN w.tags_locked = 1 OR ws.work_uuid IS NULL THEN 'user' ELSE 'source' END
+			  AND tg.name = ? COLLATE NOCASE
+		)`)
+		args = append(args, tName)
+	}
+
+	orderBy := "w.updated_at DESC, eff_title COLLATE NOCASE ASC"
+	switch f.SortBy {
+	case "created_desc":
+		orderBy = "w.created_at DESC, eff_title COLLATE NOCASE ASC"
+	case "title_asc":
+		orderBy = "COALESCE(w.title_search, ws.title_search, '') ASC, eff_title COLLATE NOCASE ASC"
+	case "", "updated_desc":
+		orderBy = "w.updated_at DESC, eff_title COLLATE NOCASE ASC"
+	default:
+		return nil, fmt.Errorf("kiểu sắp xếp không hợp lệ: %q", f.SortBy)
+	}
+
+	query := `
+		SELECT
+			w.uuid,
+			w.category,
+			w.status,
+			COALESCE(w.title, ws.title, '') AS eff_title,
+			COALESCE(w.year, ws.year) AS eff_year,
+			COALESCE(w.cover_file, ws.cover_file, '') AS eff_cover,
+			COALESCE(ws.source, '') AS source_name,
+			COALESCE((
+				SELECT cr.name
+				FROM work_creators wc
+				JOIN creators cr ON cr.id = wc.creator_id
+				WHERE wc.work_uuid = w.uuid
+				  AND wc.origin = CASE WHEN w.creators_locked = 1 OR ws.work_uuid IS NULL THEN 'user' ELSE 'source' END
+				ORDER BY cr.name COLLATE NOCASE ASC
+				LIMIT 1
+			), '') AS primary_creator,
+			COALESCE(w.total, ws.total) AS eff_total,
+			COALESCE(w.unit, ws.unit, '') AS eff_unit,
+			w.progress,
+			(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0) AS parts_total,
+			(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0 AND p.done = 1) AS parts_done,
+			w.created_at,
+			w.updated_at
+		FROM works w
+		LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
+	`
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	query += " ORDER BY " + orderBy
+
+	rows, err := s.sqlDB.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("không thể tìm kiếm và lọc danh sách tác phẩm: %w", err)
+	}
+	defer rows.Close()
+
+	return scanWorkSummaries(rows)
+}
+
+// GetFilterOptions tổng hợp các giá trị lọc (Năm, Hệ máy đã chơi, Series, Studio/Tác giả, Thể loại/Tag)
+// hiện đang có trong thư viện để hiển thị ở bảng Bộ lọc.
+func (s *Store) GetFilterOptions() (FilterOptions, error) {
+	out := FilterOptions{
+		Years:     []int{},
+		Platforms: []string{},
+		Series:    []SeriesOption{},
+		Creators:  []string{},
+		Tags:      []string{},
+	}
+
+	// 1. Năm phát hành (giảm dần).
+	yRows, err := s.sqlDB.Query(`
+		SELECT DISTINCT COALESCE(w.year, ws.year) AS y
+		FROM works w
+		LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
+		WHERE COALESCE(w.year, ws.year) IS NOT NULL
+		ORDER BY y DESC
+	`)
+	if err != nil {
+		return out, fmt.Errorf("không đọc được danh sách năm: %w", err)
+	}
+	for yRows.Next() {
+		var y int
+		if err := yRows.Scan(&y); err == nil {
+			out.Years = append(out.Years, y)
+		}
+	}
+	yRows.Close()
+
+	// 2. Hệ máy đã chơi (played = 1).
+	pRows, err := s.sqlDB.Query(`
+		SELECT DISTINCT name FROM work_platforms
+		WHERE played = 1
+		ORDER BY name COLLATE NOCASE ASC
+	`)
+	if err != nil {
+		return out, fmt.Errorf("không đọc được danh sách hệ máy: %w", err)
+	}
+	for pRows.Next() {
+		var name string
+		if err := pRows.Scan(&name); err == nil {
+			out.Platforms = append(out.Platforms, name)
+		}
+	}
+	pRows.Close()
+
+	// 3. Nhóm Series.
+	sRows, err := s.sqlDB.Query(`SELECT uuid, name FROM series ORDER BY name COLLATE NOCASE ASC`)
+	if err != nil {
+		return out, fmt.Errorf("không đọc được danh sách Series: %w", err)
+	}
+	for sRows.Next() {
+		var item SeriesOption
+		if err := sRows.Scan(&item.UUID, &item.Name); err == nil {
+			out.Series = append(out.Series, item)
+		}
+	}
+	sRows.Close()
+
+	// 4. Studio / Tác giả đang gắn trên tác phẩm.
+	cRows, err := s.sqlDB.Query(`
+		SELECT DISTINCT cr.name
+		FROM works w
+		LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
+		JOIN work_creators wc ON wc.work_uuid = w.uuid
+			AND wc.origin = CASE WHEN w.creators_locked = 1 OR ws.work_uuid IS NULL THEN 'user' ELSE 'source' END
+		JOIN creators cr ON cr.id = wc.creator_id
+		ORDER BY cr.name COLLATE NOCASE ASC
+	`)
+	if err != nil {
+		return out, fmt.Errorf("không đọc được danh sách Studio/Tác giả: %w", err)
+	}
+	for cRows.Next() {
+		var name string
+		if err := cRows.Scan(&name); err == nil {
+			out.Creators = append(out.Creators, name)
+		}
+	}
+	cRows.Close()
+
+	// 5. Thể loại / Tag đang có hiệu lực trên ít nhất 1 tác phẩm.
+	tRows, err := s.sqlDB.Query(`
+		SELECT DISTINCT tg.name
+		FROM works w
+		LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
+		JOIN work_tags wt ON wt.work_uuid = w.uuid
+			AND wt.origin = CASE WHEN w.tags_locked = 1 OR ws.work_uuid IS NULL THEN 'user' ELSE 'source' END
+		JOIN tags tg ON tg.id = wt.tag_id
+		ORDER BY tg.name COLLATE NOCASE ASC
+	`)
+	if err != nil {
+		return out, fmt.Errorf("không đọc được danh sách tag: %w", err)
+	}
+	for tRows.Next() {
+		var name string
+		if err := tRows.Scan(&name); err == nil {
+			out.Tags = append(out.Tags, name)
+		}
+	}
+	tRows.Close()
+
+	return out, nil
+}
+
+func escapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
+}

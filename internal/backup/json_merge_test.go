@@ -1,0 +1,410 @@
+package backup
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"mediavault/internal/db"
+)
+
+func TestExportAndRestoreJSONOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "library.db")
+	coversDir := filepath.Join(dir, "covers")
+	if err := os.MkdirAll(coversDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := db.Open(dbPath, filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer store.Close()
+
+	y2024 := 2024
+	ep12 := 12
+	w1, err := store.CreateWorkFromSource(db.CreateFromSourceInput{
+		Category:    "anime",
+		Status:      "active",
+		Source:      "anilist",
+		SourceType:  "anime",
+		SourceID:    "1001",
+		Title:       "Frieren",
+		Year:        &y2024,
+		Description: "Fantasy journey",
+		CoverFile:   "frieren_source.jpg",
+		CoverURL:    "https://example.com/frieren.jpg",
+		SiteURL:     "https://anilist.co/anime/1001",
+		Total:       &ep12,
+		Unit:        "episode",
+		Aliases:     []string{"Sousou no Frieren"},
+		Tags:        []string{"Fantasy", "Drama"},
+		Creators:    []string{"Madhouse"},
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkFromSource failed: %v", err)
+	}
+	if _, err := store.UpdateWorkNotes(w1.UUID, "Rất hay!"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddWorkLink(w1.UUID, "Xem", "https://example.com/watch"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.IncrementWorkProgress(w1.UUID); err != nil {
+		t.Fatal(err)
+	}
+
+	ser, err := store.CreateSeries("Frieren Franchise")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddWorkToSeries(ser.UUID, w1.UUID, "Chuyển thể"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Thêm 1 bộ rồi xóa để sinh bản ghi trong deleted_works.
+	delWork, err := store.CreateManualWork(db.CreateManualWorkInput{
+		Category: "game",
+		Status:   "planned",
+		Title:    "Deleted Game",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DeleteWork(delWork.UUID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Xuất JSON.
+	jsonPath := filepath.Join(dir, "backup.json")
+	exp, err := ExportJSON(store, jsonPath, "0.1.0")
+	if err != nil {
+		t.Fatalf("ExportJSON failed: %v", err)
+	}
+	if exp.WorkCount != 1 {
+		t.Fatalf("expected 1 exported work, got %d", exp.WorkCount)
+	}
+	rawBytes, err := os.ReadFile(jsonPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawBytes), "rawg_api_key") {
+		t.Fatalf("JSON backup must never contain config/API key fields")
+	}
+
+	// Khôi phục ghi đè vào 1 DB trống hoàn toàn.
+	dir2 := t.TempDir()
+	coversDir2 := filepath.Join(dir2, "covers")
+	_ = os.MkdirAll(coversDir2, 0o755)
+	_ = os.WriteFile(filepath.Join(coversDir2, "stale.jpg"), []byte("old"), 0o644)
+
+	store2, err := db.Open(filepath.Join(dir2, "library.db"), filepath.Join(dir2, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store2.Close()
+
+	snap, _, err := LoadJSONSnapshot(jsonPath)
+	if err != nil {
+		t.Fatalf("LoadJSONSnapshot failed: %v", err)
+	}
+	if len(snap.DeletedWorks) != 1 || snap.DeletedWorks[0].UUID != delWork.UUID {
+		t.Fatalf("expected deleted_works preserved in JSON, got %+v", snap.DeletedWorks)
+	}
+
+	restoredCount, err := RestoreJSONOverwrite(store2, coversDir2, snap)
+	if err != nil {
+		t.Fatalf("RestoreJSONOverwrite failed: %v", err)
+	}
+	if restoredCount != 1 {
+		t.Fatalf("expected 1 restored work, got %d", restoredCount)
+	}
+
+	got, err := store2.GetWorkDetail(w1.UUID)
+	if err != nil {
+		t.Fatalf("GetWorkDetail after restore failed: %v", err)
+	}
+	if got.Title != "Frieren" || got.Notes != "Rất hay!" || got.Progress != 1 {
+		t.Fatalf("unexpected restored detail: %+v", got)
+	}
+	if len(got.Links) != 1 || got.Series == nil || got.Series.Name != "Frieren Franchise" {
+		t.Fatalf("expected links & series restored, got links=%+v series=%+v", got.Links, got.Series)
+	}
+	// Ảnh bìa cũ phải được dọn sạch vì JSON không mang ảnh cục bộ.
+	if fileExists(filepath.Join(coversDir2, "stale.jpg")) {
+		t.Fatalf("expected stale cover removed on JSON overwrite")
+	}
+}
+
+func TestRejectNewerJSONVersion(t *testing.T) {
+	dir := t.TempDir()
+	newerFormat := filepath.Join(dir, "newer-format.json")
+	_ = os.WriteFile(newerFormat, []byte(`{"format_version": 99, "schema_version": 2, "works": []}`), 0o644)
+	if _, _, err := LoadJSONSnapshot(newerFormat); err == nil {
+		t.Fatalf("expected error for newer format_version")
+	}
+
+	newerSchema := filepath.Join(dir, "newer-schema.json")
+	_ = os.WriteFile(newerSchema, []byte(`{"format_version": 1, "schema_version": 999, "works": []}`), 0o644)
+	if _, _, err := LoadJSONSnapshot(newerSchema); err == nil {
+		t.Fatalf("expected error for newer schema_version")
+	}
+}
+
+func TestMergeConflictsStrategiesSourceMatchAndDeletedWorks(t *testing.T) {
+	dirA := t.TempDir()
+	storeA, err := db.Open(filepath.Join(dirA, "a.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storeA.Close()
+
+	dirB := t.TempDir()
+	storeB, err := db.Open(filepath.Join(dirB, "b.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storeB.Close()
+
+	// 1. Tác phẩm trùng theo UUID: máy A cũ hơn, máy B mới hơn.
+	wSharedA, err := storeA.CreateManualWork(db.CreateManualWorkInput{
+		UUID:     "uuid-shared-1",
+		Category: "anime",
+		Status:   "active",
+		Title:    "Shared Anime",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = storeA.UpdateWorkNotes(wSharedA.UUID, "Old note A")
+
+	time.Sleep(1100 * time.Millisecond)
+
+	wSharedB, err := storeB.CreateManualWork(db.CreateManualWorkInput{
+		UUID:     "uuid-shared-1",
+		Category: "anime",
+		Status:   "completed",
+		Title:    "Shared Anime",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = storeB.UpdateWorkNotes(wSharedB.UUID, "Newer note B")
+
+	// 2. Tác phẩm trùng theo (source + source_type + source_id) dù khác UUID!
+	wSrcA, err := storeA.CreateWorkFromSource(db.CreateFromSourceInput{
+		UUID:       "uuid-src-local",
+		Category:   "manga",
+		Status:     "active",
+		Source:     "anilist",
+		SourceType: "manga",
+		SourceID:   "7777",
+		Title:      "Berserk",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = storeA.UpdateWorkNotes(wSrcA.UUID, "Local Berserk note")
+
+	wSrcB, err := storeB.CreateWorkFromSource(db.CreateFromSourceInput{
+		UUID:       "uuid-src-incoming",
+		Category:   "manga",
+		Status:     "dropped",
+		Source:     "anilist",
+		SourceType: "manga",
+		SourceID:   "7777",
+		Title:      "Berserk",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = storeB.UpdateWorkNotes(wSrcB.UUID, "Incoming Berserk note")
+
+	// 3. Tác phẩm mới chỉ có trên máy B.
+	if _, err := storeB.CreateManualWork(db.CreateManualWorkInput{
+		UUID:     "uuid-new-only-b",
+		Category: "novel",
+		Status:   "planned",
+		Title:    "New Light Novel",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Tác phẩm có trên máy B nhưng đã bị xóa trên máy A (nằm trong deleted_works của A).
+	wDelA, err := storeA.CreateManualWork(db.CreateManualWorkInput{
+		UUID:     "uuid-deleted-on-a",
+		Category: "game",
+		Status:   "active",
+		Title:    "Removed Game",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storeA.DeleteWork(wDelA.UUID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storeB.CreateManualWork(db.CreateManualWorkInput{
+		UUID:     "uuid-deleted-on-a",
+		Category: "game",
+		Status:   "active",
+		Title:    "Removed Game",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	snapB, err := ReadLibrarySnapshot(storeB, "0.1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Kiểm tra PlanMerge nhận diện chính xác 1 mới, 2 xung đột (1 theo UUID, 1 theo Source), 1 đã xóa.
+	plan, err := PlanMerge(storeA, snapB)
+	if err != nil {
+		t.Fatalf("PlanMerge failed: %v", err)
+	}
+	if plan.NewCount != 1 {
+		t.Fatalf("expected 1 new work, got %d", plan.NewCount)
+	}
+	if len(plan.Conflicts) != 2 {
+		t.Fatalf("expected 2 conflicts, got %+v", plan.Conflicts)
+	}
+	if len(plan.DeletedItems) != 1 || plan.DeletedItems[0].UUID != "uuid-deleted-on-a" {
+		t.Fatalf("expected 1 deleted item, got %+v", plan.DeletedItems)
+	}
+
+	foundUUIDMatch := false
+	foundSourceMatch := false
+	for _, c := range plan.Conflicts {
+		if c.IncomingUUID == "uuid-shared-1" && c.MatchReason == "uuid" && c.NewerSide == "incoming" {
+			foundUUIDMatch = true
+		}
+		if c.IncomingUUID == "uuid-src-incoming" && c.LocalUUID == "uuid-src-local" && c.MatchReason == "source" {
+			foundSourceMatch = true
+		}
+	}
+	if !foundUUIDMatch || !foundSourceMatch {
+		t.Fatalf("conflicts did not match expected reasons: %+v", plan.Conflicts)
+	}
+
+	// Áp dụng Gộp: mặc định "use_newer" (uuid-shared-1 lấy bản B), ghi đè riêng uuid-src-incoming thành "keep_local",
+	// và RestoreDeleted = false (bỏ qua tác phẩm đã xóa).
+	res, err := ApplyMerge(storeA, "", snapB, "", MergeOptions{
+		DefaultStrategy: MergeUseNewer,
+		PerConflict: map[string]string{
+			"uuid-src-incoming": MergeKeepLocal,
+		},
+		RestoreDeleted: false,
+	})
+	if err != nil {
+		t.Fatalf("ApplyMerge failed: %v", err)
+	}
+	if res.Added != 1 || res.Updated != 1 || res.KeptLocal != 1 || res.SkippedDeleted != 1 {
+		t.Fatalf("unexpected MergeResult: %+v", res)
+	}
+
+	gotShared, err := storeA.GetWorkDetail("uuid-shared-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotShared.Status != "completed" || gotShared.Notes != "Newer note B" {
+		t.Fatalf("expected newer incoming applied to uuid-shared-1, got %+v", gotShared)
+	}
+
+	gotSrc, err := storeA.GetWorkDetail("uuid-src-local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSrc.Status != "active" || gotSrc.Notes != "Local Berserk note" {
+		t.Fatalf("expected keep_local preserved on uuid-src-local, got %+v", gotSrc)
+	}
+
+	if _, err := storeA.GetWorkDetail("uuid-new-only-b"); err != nil {
+		t.Fatalf("expected new work imported, err=%v", err)
+	}
+	if _, err := storeA.GetWorkDetail("uuid-deleted-on-a"); err == nil {
+		t.Fatalf("deleted work must NOT be restored when RestoreDeleted=false")
+	}
+
+	// Lần gộp tiếp theo với RestoreDeleted=true + UseIncoming cho uuid-src-incoming -> khôi phục mục đã xóa & ghi đè Berserk.
+	res2, err := ApplyMerge(storeA, "", snapB, "", MergeOptions{
+		DefaultStrategy: MergeUseIncoming,
+		RestoreDeleted:  true,
+	})
+	if err != nil {
+		t.Fatalf("second ApplyMerge failed: %v", err)
+	}
+	if res2.RestoredDeleted != 1 || res2.Updated != 1 {
+		t.Fatalf("unexpected second MergeResult: %+v", res2)
+	}
+	if _, err := storeA.GetWorkDetail("uuid-deleted-on-a"); err != nil {
+		t.Fatalf("expected deleted work restored when RestoreDeleted=true: %v", err)
+	}
+	gotSrc2, err := storeA.GetWorkDetail("uuid-src-local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSrc2.Status != "dropped" || gotSrc2.Notes != "Incoming Berserk note" {
+		t.Fatalf("expected use_incoming applied to uuid-src-local, got %+v", gotSrc2)
+	}
+}
+
+func TestMergeFromZIPCopiesCovers(t *testing.T) {
+	dirSrc := t.TempDir()
+	coversSrc := filepath.Join(dirSrc, "covers")
+	_ = os.MkdirAll(coversSrc, 0o755)
+	_ = os.WriteFile(filepath.Join(coversSrc, "wzip_user.png"), []byte("fake-png-bytes"), 0o644)
+
+	storeSrc, err := db.Open(filepath.Join(dirSrc, "src.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = storeSrc.CreateManualWork(db.CreateManualWorkInput{
+		UUID:      "wzip-1",
+		Category:  "game",
+		Status:    "completed",
+		Title:     "ZIP Game",
+		CoverFile: "wzip_user.png",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	zipPath := filepath.Join(dirSrc, "src-backup.zip")
+	if _, err := ExportZIP(storeSrc, coversSrc, zipPath, "0.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	_ = storeSrc.Close()
+
+	dirDst := t.TempDir()
+	coversDst := filepath.Join(dirDst, "covers")
+	_ = os.MkdirAll(coversDst, 0o755)
+	storeDst, err := db.Open(filepath.Join(dirDst, "dst.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storeDst.Close()
+
+	snap, format, staged, err := LoadSnapshotFromBackupFile(zipPath)
+	if err != nil {
+		t.Fatalf("LoadSnapshotFromBackupFile failed: %v", err)
+	}
+	defer os.RemoveAll(staged.RootDir)
+	if format != "zip" {
+		t.Fatalf("expected zip format, got %q", format)
+	}
+
+	res, err := ApplyMerge(storeDst, coversDst, snap, staged.CoversDir, MergeOptions{
+		DefaultStrategy: MergeUseNewer,
+	})
+	if err != nil {
+		t.Fatalf("ApplyMerge from ZIP failed: %v", err)
+	}
+	if res.Added != 1 || res.CoversRestored != 1 {
+		t.Fatalf("expected 1 added + 1 cover restored, got %+v", res)
+	}
+	if !fileExists(filepath.Join(coversDst, "wzip_user.png")) {
+		t.Fatalf("expected cover file copied into destination covers dir")
+	}
+}

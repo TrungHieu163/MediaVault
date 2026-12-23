@@ -264,6 +264,79 @@ export interface BackupRestoreResult {
   safetyBackupPath: string;
 }
 
+export type MergeStrategy = "keep_local" | "use_newer" | "use_incoming";
+
+export interface BackupFileSummary {
+  filePath: string;
+  fileName: string;
+  format: "zip" | "json";
+  formatVersion: number;
+  schemaVersion: number;
+  appVersion: string;
+  createdAt: string;
+  workCount: number;
+  seriesCount: number;
+  deletedCount: number;
+  coverCount: number;
+  sizeBytes: number;
+}
+
+export interface MergeConflict {
+  incomingUuid: string;
+  localUuid: string;
+  matchReason: "uuid" | "source";
+  category: Category;
+  localTitle: string;
+  incomingTitle: string;
+  localStatus: WorkStatus;
+  incomingStatus: WorkStatus;
+  localProgress: string;
+  incomingProgress: string;
+  localUpdatedAt: string;
+  incomingUpdatedAt: string;
+  newerSide: "local" | "incoming" | "equal";
+  differences: string[];
+}
+
+export interface MergeDeletedItem {
+  uuid: string;
+  title: string;
+  category: Category;
+  deletedAt: string;
+}
+
+export interface MergePlan {
+  newCount: number;
+  unchangedCount: number;
+  conflicts: MergeConflict[];
+  deletedItems: MergeDeletedItem[];
+}
+
+export interface BackupInspectPayload {
+  summary: BackupFileSummary;
+  mergePlan: MergePlan;
+}
+
+export interface MergeBackupRequest {
+  filePath: string;
+  defaultStrategy: MergeStrategy;
+  perConflict: Record<string, MergeStrategy>;
+  restoreDeleted: boolean;
+  redownloadCovers: boolean;
+}
+
+export interface MergeResult {
+  added: number;
+  updated: number;
+  keptLocal: number;
+  unchanged: number;
+  skippedDeleted: number;
+  restoredDeleted: number;
+  coversRestored: number;
+  coversFailed: number;
+  safetyBackupPath: string;
+}
+
 export type SortBy = "updated_desc" | "created_desc" | "title_asc";
 
 export interface ListWorksFilter {
@@ -588,8 +661,15 @@ interface WailsAppAPI {
   RefreshGroupFromSource: (scope: string, activeCategory: string) => Promise<BatchRefreshResult>;
   CancelBatchRefresh: () => Promise<void>;
   ExportBackupZIP: () => Promise<BackupExportResult | null>;
+  ExportBackupJSON: () => Promise<BackupExportResult | null>;
   PickAndInspectBackupZIP: () => Promise<BackupZIPSummary | null>;
+  PickAndInspectBackupFile: () => Promise<BackupInspectPayload | null>;
   RestoreBackupZIPOverwrite: (zipPath: string) => Promise<BackupRestoreResult>;
+  RestoreBackupJSONOverwrite: (
+    jsonPath: string,
+    redownloadCovers: boolean
+  ) => Promise<BackupRestoreResult>;
+  MergeBackupFile: (req: MergeBackupRequest) => Promise<MergeResult>;
 }
 
 interface WailsRuntimeAPI {
@@ -699,7 +779,12 @@ export const api = {
     return () => {};
   },
   exportBackupZIP: () => getBackend().ExportBackupZIP(),
+  exportBackupJSON: () => getBackend().ExportBackupJSON(),
   pickAndInspectBackupZIP: () => getBackend().PickAndInspectBackupZIP(),
+  pickAndInspectBackupFile: () => getBackend().PickAndInspectBackupFile(),
   restoreBackupZIPOverwrite: (zipPath: string) =>
     getBackend().RestoreBackupZIPOverwrite(zipPath),
+  restoreBackupJSONOverwrite: (jsonPath: string, redownloadCovers: boolean) =>
+    getBackend().RestoreBackupJSONOverwrite(jsonPath, redownloadCovers),
+  mergeBackupFile: (req: MergeBackupRequest) => getBackend().MergeBackupFile(req),
 };

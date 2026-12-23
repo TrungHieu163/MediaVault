@@ -1224,6 +1224,186 @@ func (a *App) RestoreBackupZIPOverwrite(zipPath string) (backup.RestoreResult, e
 	}, nil
 }
 
+// BackupInspectPayload gom tóm tắt file sao lưu (.zip hoặc .json) kèm bản phân tích Gộp (Merge).
+type BackupInspectPayload struct {
+	Summary   backup.BackupFileSummary `json:"summary"`
+	MergePlan backup.MergePlan         `json:"mergePlan"`
+}
+
+// MergeBackupRequest chứa lựa chọn xử lý xung đột và tùy chọn khi Gộp từ file ZIP hoặc JSON.
+type MergeBackupRequest struct {
+	FilePath         string            `json:"filePath"`
+	DefaultStrategy  string            `json:"defaultStrategy"` // "keep_local" | "use_newer" | "use_incoming"
+	PerConflict      map[string]string `json:"perConflict"`
+	RestoreDeleted   bool              `json:"restoreDeleted"`
+	RedownloadCovers bool              `json:"redownloadCovers"`
+}
+
+// ExportBackupJSON mở hộp thoại lưu file của Windows và xuất sao lưu JSON gọn nhẹ (không ảnh, không config.json).
+func (a *App) ExportBackupJSON() (*backup.ExportResult, error) {
+	if a.ctx == nil {
+		return nil, fmt.Errorf("ứng dụng chưa sẵn sàng để mở hộp thoại lưu file")
+	}
+
+	defaultName := fmt.Sprintf("MediaVault-backup-%s.json", time.Now().Format("20060102-150405"))
+	destPath, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "Xuất sao lưu MediaVault (JSON)",
+		DefaultFilename: defaultName,
+		Filters: []runtime.FileFilter{
+			{DisplayName: "File sao lưu JSON (*.json)", Pattern: "*.json"},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("không mở được hộp thoại lưu file: %w", err)
+	}
+	if strings.TrimSpace(destPath) == "" {
+		return nil, nil
+	}
+	if !strings.HasSuffix(strings.ToLower(destPath), ".json") {
+		destPath += ".json"
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	res, err := backup.ExportJSON(a.store, destPath, appVersion)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// PickAndInspectBackupFile mở hộp thoại chọn file .zip hoặc .json, kiểm tra an toàn/phiên bản
+// và tính sẵn danh sách xung đột + mục đã xóa cho chế độ Gộp (Merge).
+func (a *App) PickAndInspectBackupFile() (*BackupInspectPayload, error) {
+	if a.ctx == nil {
+		return nil, fmt.Errorf("ứng dụng chưa sẵn sàng để mở hộp thoại chọn file")
+	}
+
+	filePath, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Chọn file sao lưu MediaVault (ZIP hoặc JSON)",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "Sao lưu MediaVault (*.zip, *.json)", Pattern: "*.zip;*.json"},
+			{DisplayName: "File ZIP (*.zip)", Pattern: "*.zip"},
+			{DisplayName: "File JSON (*.json)", Pattern: "*.json"},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("không mở được hộp thoại chọn file: %w", err)
+	}
+	if strings.TrimSpace(filePath) == "" {
+		return nil, nil
+	}
+
+	summary, err := backup.InspectBackupFile(filePath)
+	if err != nil {
+		return nil, err
+	}
+
+	snap, _, staged, err := backup.LoadSnapshotFromBackupFile(filePath)
+	if err != nil {
+		return nil, err
+	}
+	if staged != nil {
+		defer os.RemoveAll(staged.RootDir)
+	}
+
+	a.mu.Lock()
+	plan, err := backup.PlanMerge(a.store, snap)
+	a.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+
+	return &BackupInspectPayload{
+		Summary:   summary,
+		MergePlan: plan,
+	}, nil
+}
+
+// RestoreBackupJSONOverwrite khôi phục ghi đè toàn bộ thư viện từ file JSON (tự tạo backup an toàn trước).
+// Nếu redownloadCovers=true và máy có mạng, tự tải lại ảnh bìa từ cover_url của nguồn.
+func (a *App) RestoreBackupJSONOverwrite(jsonPath string, redownloadCovers bool) (backup.RestoreResult, error) {
+	if strings.TrimSpace(jsonPath) == "" {
+		return backup.RestoreResult{}, fmt.Errorf("chưa chọn file JSON để khôi phục")
+	}
+
+	snap, _, err := backup.LoadJSONSnapshot(jsonPath)
+	if err != nil {
+		return backup.RestoreResult{}, err
+	}
+
+	a.mu.Lock()
+	safetyPath, err := backup.CreateSafetyBackup(a.store, a.paths.CoversDir, a.paths.BackupsDir, appVersion)
+	if err != nil {
+		a.mu.Unlock()
+		return backup.RestoreResult{}, err
+	}
+	workCount, err := backup.RestoreJSONOverwrite(a.store, a.paths.CoversDir, snap)
+	a.mu.Unlock()
+	if err != nil {
+		return backup.RestoreResult{}, fmt.Errorf("khôi phục JSON thất bại (bản sao lưu an toàn đã lưu tại %s): %w", safetyPath, err)
+	}
+
+	coversDownloaded := 0
+	if redownloadCovers {
+		ctx, cancel := context.WithTimeout(a.requestContext(), 2*time.Minute)
+		coversDownloaded, _ = backup.RedownloadMissingCovers(ctx, a.store, a.paths.CoversDir)
+		cancel()
+	}
+
+	return backup.RestoreResult{
+		WorkCount:        workCount,
+		CoverCount:       coversDownloaded,
+		SafetyBackupPath: safetyPath,
+	}, nil
+}
+
+// MergeBackupFile gộp dữ liệu từ file ZIP hoặc JSON vào thư viện hiện tại theo lựa chọn xung đột của người dùng.
+// Luôn tự tạo 1 bản sao lưu an toàn vào data/backups/ trước khi gộp.
+func (a *App) MergeBackupFile(req MergeBackupRequest) (backup.MergeResult, error) {
+	if strings.TrimSpace(req.FilePath) == "" {
+		return backup.MergeResult{}, fmt.Errorf("chưa chọn file sao lưu để gộp")
+	}
+
+	snap, format, staged, err := backup.LoadSnapshotFromBackupFile(req.FilePath)
+	if err != nil {
+		return backup.MergeResult{}, err
+	}
+	incomingCoversDir := ""
+	if staged != nil {
+		defer os.RemoveAll(staged.RootDir)
+		incomingCoversDir = staged.CoversDir
+	}
+
+	a.mu.Lock()
+	safetyPath, err := backup.CreateSafetyBackup(a.store, a.paths.CoversDir, a.paths.BackupsDir, appVersion)
+	if err != nil {
+		a.mu.Unlock()
+		return backup.MergeResult{}, err
+	}
+	res, err := backup.ApplyMerge(a.store, a.paths.CoversDir, snap, incomingCoversDir, backup.MergeOptions{
+		DefaultStrategy: req.DefaultStrategy,
+		PerConflict:     req.PerConflict,
+		RestoreDeleted:  req.RestoreDeleted,
+	})
+	a.mu.Unlock()
+	if err != nil {
+		return backup.MergeResult{}, fmt.Errorf("gộp dữ liệu thất bại (bản sao lưu an toàn đã lưu tại %s): %w", safetyPath, err)
+	}
+	res.SafetyBackupPath = safetyPath
+
+	if format == "json" && req.RedownloadCovers {
+		ctx, cancel := context.WithTimeout(a.requestContext(), 2*time.Minute)
+		dl, failed := backup.RedownloadMissingCovers(ctx, a.store, a.paths.CoversDir)
+		cancel()
+		res.CoversRestored += dl
+		res.CoversFailed += failed
+	}
+
+	return res, nil
+}
+
 func (a *App) adapterForCategory(category string) (sources.Adapter, error) {
 	if a.anilist != nil && a.anilist.SupportsCategory(category) {
 		return a.anilist, nil

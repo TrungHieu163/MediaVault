@@ -1,0 +1,987 @@
+package backup
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"mediavault/internal/db"
+	"mediavault/internal/sources"
+)
+
+const (
+	MergeKeepLocal   = "keep_local"
+	MergeUseNewer    = "use_newer"
+	MergeUseIncoming = "use_incoming"
+)
+
+// MergeConflict mô tả một tác phẩm trùng (theo UUID hoặc nguồn+loại+ID) có dữ liệu khác nhau giữa máy và file nhập.
+type MergeConflict struct {
+	IncomingUUID     string   `json:"incomingUuid"`
+	LocalUUID        string   `json:"localUuid"`
+	MatchReason      string   `json:"matchReason"` // "uuid" | "source"
+	Category         string   `json:"category"`
+	LocalTitle       string   `json:"localTitle"`
+	IncomingTitle    string   `json:"incomingTitle"`
+	LocalStatus      string   `json:"localStatus"`
+	IncomingStatus   string   `json:"incomingStatus"`
+	LocalProgress    string   `json:"localProgress"`
+	IncomingProgress string   `json:"incomingProgress"`
+	LocalUpdatedAt   string   `json:"localUpdatedAt"`
+	IncomingUpdatedAt string  `json:"incomingUpdatedAt"`
+	NewerSide        string   `json:"newerSide"` // "local" | "incoming" | "equal"
+	Differences      []string `json:"differences"`
+}
+
+// MergeDeletedItem là tác phẩm có trong file nhập nhưng từng bị người dùng xóa trên máy hiện tại.
+type MergeDeletedItem struct {
+	UUID      string `json:"uuid"`
+	Title     string `json:"title"`
+	Category  string `json:"category"`
+	DeletedAt string `json:"deletedAt"`
+}
+
+// MergePlan tóm tắt kết quả phân tích trước khi người dùng xác nhận Gộp (Merge).
+type MergePlan struct {
+	NewCount       int                `json:"newCount"`
+	UnchangedCount int                `json:"unchangedCount"`
+	Conflicts      []MergeConflict    `json:"conflicts"`
+	DeletedItems   []MergeDeletedItem `json:"deletedItems"`
+}
+
+// MergeOptions chứa lựa chọn xử lý xung đột và tùy chọn khôi phục mục đã xóa của người dùng.
+type MergeOptions struct {
+	DefaultStrategy string            `json:"defaultStrategy"` // "keep_local" | "use_newer" | "use_incoming"
+	PerConflict     map[string]string `json:"perConflict"`     // incomingUuid -> strategy
+	RestoreDeleted  bool              `json:"restoreDeleted"`
+}
+
+// MergeResult tóm tắt kết quả sau khi thực hiện Gộp dữ liệu.
+type MergeResult struct {
+	Added            int    `json:"added"`
+	Updated          int    `json:"updated"`
+	KeptLocal        int    `json:"keptLocal"`
+	Unchanged        int    `json:"unchanged"`
+	SkippedDeleted   int    `json:"skippedDeleted"`
+	RestoredDeleted  int    `json:"restoredDeleted"`
+	CoversRestored   int    `json:"coversRestored"`
+	CoversFailed     int    `json:"coversFailed"`
+	SafetyBackupPath string `json:"safetyBackupPath"`
+}
+
+// LoadSnapshotFromBackupFile đọc LibrarySnapshot từ file .json hoặc .zip.
+// Với file .zip, hàm trả về staged != nil (chứa thư mục covers tạm) và người gọi PHẢI defer os.RemoveAll(staged.RootDir).
+func LoadSnapshotFromBackupFile(filePath string) (LibrarySnapshot, string, *StagedRestore, error) {
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(filePath)))
+	switch ext {
+	case ".json":
+		snap, _, err := LoadJSONSnapshot(filePath)
+		if err != nil {
+			return LibrarySnapshot{}, "", nil, err
+		}
+		return snap, "json", nil, nil
+	case ".zip":
+		staged, err := ExtractAndVerifyZIP(filePath)
+		if err != nil {
+			return LibrarySnapshot{}, "", nil, err
+		}
+		tmpStore, err := db.Open(staged.DBPath, "")
+		if err != nil {
+			_ = os.RemoveAll(staged.RootDir)
+			return LibrarySnapshot{}, "", nil, fmt.Errorf("không mở được database trong file ZIP: %w", err)
+		}
+		snap, readErr := ReadLibrarySnapshot(tmpStore, "")
+		_ = tmpStore.Close()
+		if readErr != nil {
+			_ = os.RemoveAll(staged.RootDir)
+			return LibrarySnapshot{}, "", nil, fmt.Errorf("không đọc được dữ liệu trong file ZIP: %w", readErr)
+		}
+		return snap, "zip", staged, nil
+	default:
+		return LibrarySnapshot{}, "", nil, fmt.Errorf("chỉ hỗ trợ file sao lưu định dạng .zip hoặc .json")
+	}
+}
+
+// PlanMerge đối chiếu thư viện hiện tại với bản sao lưu để liệt kê mục thêm mới, trùng xung đột và mục đã xóa trước đó.
+func PlanMerge(store *db.Store, incoming LibrarySnapshot) (MergePlan, error) {
+	local, err := ReadLibrarySnapshot(store, "")
+	if err != nil {
+		return MergePlan{}, err
+	}
+
+	localByUUID := make(map[string]SnapshotWork, len(local.Works))
+	localBySource := make(map[string]SnapshotWork, len(local.Works))
+	for _, w := range local.Works {
+		localByUUID[w.UUID] = w
+		if k := snapshotSourceKey(w.Source); k != "" {
+			localBySource[k] = w
+		}
+	}
+
+	localDeleted := make(map[string]string, len(local.DeletedWorks))
+	for _, d := range local.DeletedWorks {
+		localDeleted[d.UUID] = d.DeletedAt
+	}
+
+	plan := MergePlan{
+		Conflicts:    []MergeConflict{},
+		DeletedItems: []MergeDeletedItem{},
+	}
+
+	for _, inc := range incoming.Works {
+		localWork, reason, matched := matchIncomingWork(inc, localByUUID, localBySource)
+		if matched {
+			diffs := diffSnapshotWorks(localWork, inc)
+			if len(diffs) == 0 {
+				plan.UnchangedCount++
+				continue
+			}
+			plan.Conflicts = append(plan.Conflicts, MergeConflict{
+				IncomingUUID:      inc.UUID,
+				LocalUUID:         localWork.UUID,
+				MatchReason:       reason,
+				Category:          localWork.Category,
+				LocalTitle:        localWork.EffectiveTitle(),
+				IncomingTitle:     inc.EffectiveTitle(),
+				LocalStatus:       localWork.Status,
+				IncomingStatus:    inc.Status,
+				LocalProgress:     localWork.ProgressSummary(),
+				IncomingProgress:  inc.ProgressSummary(),
+				LocalUpdatedAt:    localWork.UpdatedAt,
+				IncomingUpdatedAt: inc.UpdatedAt,
+				NewerSide:         compareTimestamps(localWork.UpdatedAt, inc.UpdatedAt),
+				Differences:       diffs,
+			})
+			continue
+		}
+
+		if delAt, wasDeleted := localDeleted[inc.UUID]; wasDeleted {
+			plan.DeletedItems = append(plan.DeletedItems, MergeDeletedItem{
+				UUID:      inc.UUID,
+				Title:     inc.EffectiveTitle(),
+				Category:  inc.Category,
+				DeletedAt: delAt,
+			})
+			continue
+		}
+
+		plan.NewCount++
+	}
+
+	return plan, nil
+}
+
+// ApplyMerge gộp LibrarySnapshot vào thư viện SQLite hiện tại theo đúng chiến lược xung đột và tùy chọn deleted_works.
+// Nếu incomingCoversDir != "" (gộp từ ZIP), hàm cũng chép các ảnh bìa tương ứng vào coversDir.
+func ApplyMerge(
+	store *db.Store,
+	coversDir string,
+	incoming LibrarySnapshot,
+	incomingCoversDir string,
+	opts MergeOptions,
+) (MergeResult, error) {
+	if store == nil {
+		return MergeResult{}, fmt.Errorf("database chưa sẵn sàng")
+	}
+	if err := validateSnapshotVersion(incoming); err != nil {
+		return MergeResult{}, err
+	}
+	if err := validateSnapshotData(incoming); err != nil {
+		return MergeResult{}, err
+	}
+
+	defaultStrat := normalizeMergeStrategy(opts.DefaultStrategy)
+	local, err := ReadLibrarySnapshot(store, "")
+	if err != nil {
+		return MergeResult{}, err
+	}
+
+	localByUUID := make(map[string]SnapshotWork, len(local.Works))
+	localBySource := make(map[string]SnapshotWork, len(local.Works))
+	for _, w := range local.Works {
+		localByUUID[w.UUID] = w
+		if k := snapshotSourceKey(w.Source); k != "" {
+			localBySource[k] = w
+		}
+	}
+
+	localDeleted := make(map[string]bool, len(local.DeletedWorks))
+	for _, d := range local.DeletedWorks {
+		localDeleted[d.UUID] = true
+	}
+
+	res := MergeResult{}
+	uuidRemap := map[string]string{}
+	coversToCopy := map[string]bool{}
+	activeUUIDs := map[string]bool{}
+	for _, w := range local.Works {
+		activeUUIDs[w.UUID] = true
+	}
+
+	// Chuẩn bị bản ghi công việc với con trỏ ảnh bìa hợp lệ (chỉ giữ tên file nếu file tồn tại trong incomingCoversDir).
+	prepareCovers := func(w SnapshotWork) SnapshotWork {
+		clean := w
+		if clean.CoverFile != nil {
+			name := strings.TrimSpace(*clean.CoverFile)
+			if incomingCoversDir != "" && name != "" && fileExists(filepath.Join(incomingCoversDir, name)) {
+				coversToCopy[name] = true
+			} else {
+				clean.CoverFile = nil
+			}
+		}
+		if clean.Source != nil {
+			srcCopy := *clean.Source
+			if srcCopy.CoverFile != nil {
+				name := strings.TrimSpace(*srcCopy.CoverFile)
+				if incomingCoversDir != "" && name != "" && fileExists(filepath.Join(incomingCoversDir, name)) {
+					coversToCopy[name] = true
+				} else {
+					srcCopy.CoverFile = nil
+				}
+			}
+			clean.Source = &srcCopy
+		}
+		return clean
+	}
+
+	tx, err := store.DB().Begin()
+	if err != nil {
+		return MergeResult{}, fmt.Errorf("không thể bắt đầu giao dịch gộp dữ liệu: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	for _, inc := range incoming.Works {
+		localWork, _, matched := matchIncomingWork(inc, localByUUID, localBySource)
+		if matched {
+			uuidRemap[inc.UUID] = localWork.UUID
+			diffs := diffSnapshotWorks(localWork, inc)
+			if len(diffs) == 0 {
+				res.Unchanged++
+				continue
+			}
+
+			strat := defaultStrat
+			if override, ok := opts.PerConflict[inc.UUID]; ok && strings.TrimSpace(override) != "" {
+				strat = normalizeMergeStrategy(override)
+			}
+
+			takeIncoming := false
+			switch strat {
+			case MergeUseIncoming:
+				takeIncoming = true
+			case MergeUseNewer:
+				takeIncoming = compareTimestamps(localWork.UpdatedAt, inc.UpdatedAt) == "incoming"
+			default: // MergeKeepLocal
+				takeIncoming = false
+			}
+
+			if !takeIncoming {
+				res.KeptLocal++
+				continue
+			}
+
+			prepared := prepareCovers(inc)
+			// Khi gộp từ JSON (không có ảnh) mà bản local đã có ảnh, giữ lại tên ảnh cũ của local để không mất ảnh offline!
+			if incomingCoversDir == "" {
+				if prepared.CoverFile == nil && localWork.CoverFile != nil {
+					v := *localWork.CoverFile
+					prepared.CoverFile = &v
+				}
+				if prepared.Source != nil && prepared.Source.CoverFile == nil &&
+					localWork.Source != nil && localWork.Source.CoverFile != nil {
+					v := *localWork.Source.CoverFile
+					prepared.Source.CoverFile = &v
+				}
+			}
+			if err := replaceSnapshotWorkTx(tx, prepared, localWork.UUID); err != nil {
+				return MergeResult{}, fmt.Errorf("không cập nhật được tác phẩm %q khi gộp: %w", inc.EffectiveTitle(), err)
+			}
+			res.Updated++
+			continue
+		}
+
+		// Tác phẩm chưa có trên máy hiện tại: kiểm tra bảng deleted_works.
+		if localDeleted[inc.UUID] {
+			if !opts.RestoreDeleted {
+				res.SkippedDeleted++
+				continue
+			}
+			if _, err := tx.Exec(`DELETE FROM deleted_works WHERE uuid = ?`, inc.UUID); err != nil {
+				return MergeResult{}, err
+			}
+			prepared := prepareCovers(inc)
+			if err := insertSnapshotWorkTx(tx, prepared, inc.UUID); err != nil {
+				return MergeResult{}, fmt.Errorf("không khôi phục được tác phẩm đã xóa %q: %w", inc.EffectiveTitle(), err)
+			}
+			uuidRemap[inc.UUID] = inc.UUID
+			activeUUIDs[inc.UUID] = true
+			res.RestoredDeleted++
+			res.Added++
+			continue
+		}
+
+		// Tác phẩm mới hoàn toàn -> thêm vào thư viện.
+		prepared := prepareCovers(inc)
+		if err := insertSnapshotWorkTx(tx, prepared, inc.UUID); err != nil {
+			return MergeResult{}, fmt.Errorf("không thêm được tác phẩm %q khi gộp: %w", inc.EffectiveTitle(), err)
+		}
+		uuidRemap[inc.UUID] = inc.UUID
+		activeUUIDs[inc.UUID] = true
+		res.Added++
+	}
+
+	// Gộp các nhóm Series (chỉ gắn cho các tác phẩm hiện đang tồn tại và chưa thuộc Series khác).
+	for _, ser := range incoming.Series {
+		if strings.TrimSpace(ser.UUID) == "" || strings.TrimSpace(ser.Name) == "" {
+			continue
+		}
+		validMembers := []SnapshotSeriesMember{}
+		for _, m := range ser.Members {
+			mappedUUID := m.WorkUUID
+			if remapped, ok := uuidRemap[m.WorkUUID]; ok {
+				mappedUUID = remapped
+			}
+			if activeUUIDs[mappedUUID] {
+				validMembers = append(validMembers, SnapshotSeriesMember{
+					WorkUUID: mappedUUID,
+					Role:     m.Role,
+				})
+			}
+		}
+		if len(validMembers) == 0 {
+			continue
+		}
+
+		upd := ser.UpdatedAt
+		if upd == "" {
+			upd = time.Now().UTC().Format(time.RFC3339)
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO series (uuid, name, updated_at) VALUES (?, ?, ?)`, ser.UUID, ser.Name, upd); err != nil {
+			return MergeResult{}, err
+		}
+		for _, m := range validMembers {
+			// Tôn trọng ràng buộc mỗi tác phẩm thuộc tối đa 1 Series (INSERT OR IGNORE).
+			if _, err := tx.Exec(`
+				INSERT OR IGNORE INTO series_members (series_uuid, work_uuid, role)
+				VALUES (?, ?, ?)
+			`, ser.UUID, m.WorkUUID, m.Role); err != nil {
+				return MergeResult{}, err
+			}
+		}
+	}
+
+	// Gộp thêm danh sách deleted_works từ file nhập cho các UUID hiện không có trong thư viện.
+	for _, d := range incoming.DeletedWorks {
+		if strings.TrimSpace(d.UUID) == "" || activeUUIDs[d.UUID] {
+			continue
+		}
+		dt := d.DeletedAt
+		if dt == "" {
+			dt = time.Now().UTC().Format(time.RFC3339)
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO deleted_works (uuid, deleted_at) VALUES (?, ?)`, d.UUID, dt); err != nil {
+			return MergeResult{}, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return MergeResult{}, fmt.Errorf("không thể hoàn tất gộp dữ liệu: %w", err)
+	}
+
+	// Chép các file ảnh bìa từ file ZIP sang data/covers/ sau khi giao dịch SQLite đã thành công.
+	if incomingCoversDir != "" && coversDir != "" && len(coversToCopy) > 0 {
+		if err := os.MkdirAll(coversDir, 0o755); err == nil {
+			for name := range coversToCopy {
+				src := filepath.Join(incomingCoversDir, name)
+				dst := filepath.Join(coversDir, name)
+				if err := copyFile(src, dst); err == nil {
+					res.CoversRestored++
+				} else {
+					res.CoversFailed++
+				}
+			}
+		}
+	}
+
+	return res, nil
+}
+
+// RedownloadMissingCovers tải lại ảnh bìa từ work_sources.cover_url cho các tác phẩm chưa có file ảnh cục bộ
+// (hữu ích ngay sau khi khôi phục/gộp từ file JSON khi máy có kết nối mạng). Không đổi works.updated_at.
+func RedownloadMissingCovers(ctx context.Context, store *db.Store, coversDir string) (int, int) {
+	if store == nil || coversDir == "" {
+		return 0, 0
+	}
+	type item struct {
+		workUUID  string
+		coverFile string
+		coverURL  string
+	}
+	rows, err := store.DB().Query(`
+		SELECT work_uuid, COALESCE(cover_file, ''), COALESCE(cover_url, '')
+		FROM work_sources
+		WHERE COALESCE(cover_url, '') != ''
+	`)
+	if err != nil {
+		return 0, 0
+	}
+	list := []item{}
+	for rows.Next() {
+		var it item
+		if rows.Scan(&it.workUUID, &it.coverFile, &it.coverURL) == nil {
+			if it.coverFile == "" || !fileExists(filepath.Join(coversDir, it.coverFile)) {
+				list = append(list, it)
+			}
+		}
+	}
+	rows.Close()
+
+	downloaded := 0
+	failed := 0
+	for _, it := range list {
+		if ctx.Err() != nil {
+			break
+		}
+		itemCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		saved, err := sources.DownloadCover(itemCtx, nil, it.coverURL, coversDir, it.workUUID, "source")
+		cancel()
+		if err != nil || saved == "" {
+			failed++
+			continue
+		}
+		if _, err := store.DB().Exec(`UPDATE work_sources SET cover_file = ? WHERE work_uuid = ?`, saved, it.workUUID); err != nil {
+			_ = os.Remove(filepath.Join(coversDir, saved))
+			failed++
+			continue
+		}
+		downloaded++
+	}
+	return downloaded, failed
+}
+
+func normalizeMergeStrategy(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case MergeUseIncoming:
+		return MergeUseIncoming
+	case MergeUseNewer:
+		return MergeUseNewer
+	default:
+		return MergeKeepLocal
+	}
+}
+
+func snapshotSourceKey(src *SnapshotSource) string {
+	if src == nil || strings.TrimSpace(src.Source) == "" || strings.TrimSpace(src.SourceID) == "" {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(src.Source)) + "|" +
+		strings.ToLower(strings.TrimSpace(src.SourceType)) + "|" +
+		strings.TrimSpace(src.SourceID)
+}
+
+func matchIncomingWork(
+	inc SnapshotWork,
+	localByUUID map[string]SnapshotWork,
+	localBySource map[string]SnapshotWork,
+) (SnapshotWork, string, bool) {
+	if lw, ok := localByUUID[inc.UUID]; ok {
+		return lw, "uuid", true
+	}
+	if k := snapshotSourceKey(inc.Source); k != "" {
+		if lw, ok := localBySource[k]; ok {
+			return lw, "source", true
+		}
+	}
+	return SnapshotWork{}, "", false
+}
+
+func compareTimestamps(localISO, incomingISO string) string {
+	lt, errL := time.Parse(time.RFC3339, localISO)
+	it, errI := time.Parse(time.RFC3339, incomingISO)
+	if errL == nil && errI == nil {
+		if it.After(lt) {
+			return "incoming"
+		}
+		if lt.After(it) {
+			return "local"
+		}
+		return "equal"
+	}
+	if incomingISO > localISO {
+		return "incoming"
+	}
+	if localISO > incomingISO {
+		return "local"
+	}
+	return "equal"
+}
+
+func diffSnapshotWorks(a, b SnapshotWork) []string {
+	diffs := []string{}
+	if a.Status != b.Status {
+		diffs = append(diffs, "Trạng thái")
+	}
+	if a.EffectiveTitle() != b.EffectiveTitle() {
+		diffs = append(diffs, "Tên")
+	}
+	if !equalIntPtrs(a.EffectiveYear(), b.EffectiveYear()) {
+		diffs = append(diffs, "Năm")
+	}
+	if a.Progress != b.Progress || a.ProgressSummary() != b.ProgressSummary() || !equalIntPtrs(a.EffectiveTotal(), b.EffectiveTotal()) {
+		diffs = append(diffs, "Tiến độ")
+	}
+	if strings.TrimSpace(a.Notes) != strings.TrimSpace(b.Notes) {
+		diffs = append(diffs, "Ghi chú")
+	}
+	if len(a.Links) != len(b.Links) || !sameLinks(a.Links, b.Links) {
+		diffs = append(diffs, "Link cá nhân")
+	}
+	if !samePlayedPlatforms(a.Platforms, b.Platforms) {
+		diffs = append(diffs, "Hệ máy")
+	}
+	if !sameStrPtrs(a.Description, b.Description) || a.TagsLocked != b.TagsLocked || a.CreatorsLocked != b.CreatorsLocked {
+		diffs = append(diffs, "Thông tin chi tiết")
+	}
+	// Nếu các trường chính giống hệt nhau nhưng updated_at khác biệt thì vẫn báo là khác thời điểm cập nhật.
+	if len(diffs) == 0 && a.UpdatedAt != b.UpdatedAt {
+		if !sameAliases(a.Aliases, b.Aliases) {
+			diffs = append(diffs, "Tên phụ")
+		} else if !sameParts(a.Parts, b.Parts) {
+			diffs = append(diffs, "Danh sách phần/DLC")
+		}
+	}
+	return diffs
+}
+
+func equalIntPtrs(a, b *int) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func sameStrPtrs(a, b *string) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return strings.TrimSpace(*a) == strings.TrimSpace(*b)
+}
+
+func sameLinks(a, b []SnapshotLink) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].URL != b[i].URL || a[i].Label != b[i].Label {
+			return false
+		}
+	}
+	return true
+}
+
+func samePlayedPlatforms(a, b []SnapshotPlatform) bool {
+	pa := []string{}
+	for _, p := range a {
+		if p.Played {
+			pa = append(pa, strings.ToLower(p.Name))
+		}
+	}
+	pb := []string{}
+	for _, p := range b {
+		if p.Played {
+			pb = append(pb, strings.ToLower(p.Name))
+		}
+	}
+	if len(pa) != len(pb) {
+		return false
+	}
+	sort.Strings(pa)
+	sort.Strings(pb)
+	for i := range pa {
+		if pa[i] != pb[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func sameAliases(a, b []SnapshotAlias) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	set := map[string]bool{}
+	for _, x := range a {
+		set[x.Origin+"|"+strings.ToLower(x.Name)] = true
+	}
+	for _, x := range b {
+		if !set[x.Origin+"|"+strings.ToLower(x.Name)] {
+			return false
+		}
+	}
+	return true
+}
+
+func sameParts(a, b []SnapshotPart) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Label != b[i].Label || a[i].Done != b[i].Done || a[i].Hidden != b[i].Hidden {
+			return false
+		}
+	}
+	return true
+}
+
+func insertSnapshotWorkTx(tx *sql.Tx, w SnapshotWork, targetUUID string) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	createdAt := w.CreatedAt
+	if createdAt == "" {
+		createdAt = now
+	}
+	updatedAt := w.UpdatedAt
+	if updatedAt == "" {
+		updatedAt = now
+	}
+
+	var titleVal, titleSearchVal, yearVal, descVal, coverVal, totalVal, unitVal any
+	if w.Title != nil {
+		titleVal = *w.Title
+		titleSearchVal = db.NormalizeSearch(*w.Title)
+	}
+	if w.Year != nil {
+		yearVal = *w.Year
+	}
+	if w.Description != nil {
+		descVal = *w.Description
+	}
+	if w.CoverFile != nil && strings.TrimSpace(*w.CoverFile) != "" {
+		coverVal = strings.TrimSpace(*w.CoverFile)
+	}
+	if w.Total != nil {
+		totalVal = *w.Total
+	}
+	if w.Unit != nil && *w.Unit != "" {
+		unitVal = *w.Unit
+	}
+
+	tagsLocked := 0
+	if w.TagsLocked {
+		tagsLocked = 1
+	}
+	creatorsLocked := 0
+	if w.CreatorsLocked {
+		creatorsLocked = 1
+	}
+
+	if _, err := tx.Exec(`
+		INSERT INTO works (
+			uuid, category, status, title, title_search, year, description,
+			cover_file, total, unit, progress, notes, tags_locked, creators_locked,
+			created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`,
+		targetUUID, w.Category, w.Status, titleVal, titleSearchVal, yearVal, descVal,
+		coverVal, totalVal, unitVal, w.Progress, w.Notes, tagsLocked, creatorsLocked,
+		createdAt, updatedAt,
+	); err != nil {
+		return err
+	}
+
+	return insertSnapshotChildrenTx(tx, w, targetUUID)
+}
+
+// replaceSnapshotWorkTx cập nhật bảng works tại chỗ (giữ nguyên series_members) rồi thay toàn bộ bảng con.
+func replaceSnapshotWorkTx(tx *sql.Tx, w SnapshotWork, targetUUID string) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	updatedAt := w.UpdatedAt
+	if updatedAt == "" {
+		updatedAt = now
+	}
+
+	var titleVal, titleSearchVal, yearVal, descVal, coverVal, totalVal, unitVal any
+	if w.Title != nil {
+		titleVal = *w.Title
+		titleSearchVal = db.NormalizeSearch(*w.Title)
+	}
+	if w.Year != nil {
+		yearVal = *w.Year
+	}
+	if w.Description != nil {
+		descVal = *w.Description
+	}
+	if w.CoverFile != nil && strings.TrimSpace(*w.CoverFile) != "" {
+		coverVal = strings.TrimSpace(*w.CoverFile)
+	}
+	if w.Total != nil {
+		totalVal = *w.Total
+	}
+	if w.Unit != nil && *w.Unit != "" {
+		unitVal = *w.Unit
+	}
+
+	tagsLocked := 0
+	if w.TagsLocked {
+		tagsLocked = 1
+	}
+	creatorsLocked := 0
+	if w.CreatorsLocked {
+		creatorsLocked = 1
+	}
+
+	if _, err := tx.Exec(`
+		UPDATE works
+		SET category = ?,
+		    status = ?,
+		    title = ?,
+		    title_search = ?,
+		    year = ?,
+		    description = ?,
+		    cover_file = ?,
+		    total = ?,
+		    unit = ?,
+		    progress = ?,
+		    notes = ?,
+		    tags_locked = ?,
+		    creators_locked = ?,
+		    updated_at = ?
+		WHERE uuid = ?
+	`,
+		w.Category, w.Status, titleVal, titleSearchVal, yearVal, descVal,
+		coverVal, totalVal, unitVal, w.Progress, w.Notes, tagsLocked, creatorsLocked,
+		updatedAt, targetUUID,
+	); err != nil {
+		return err
+	}
+
+	childTables := []string{
+		"work_sources",
+		"aliases",
+		"work_tags",
+		"work_creators",
+		"parts",
+		"work_platforms",
+		"links",
+		"source_relations",
+	}
+	for _, tbl := range childTables {
+		if _, err := tx.Exec("DELETE FROM "+tbl+" WHERE work_uuid = ?", targetUUID); err != nil {
+			return err
+		}
+	}
+
+	return insertSnapshotChildrenTx(tx, w, targetUUID)
+}
+
+func insertSnapshotChildrenTx(tx *sql.Tx, w SnapshotWork, targetUUID string) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	// 1. work_sources
+	if w.Source != nil && strings.TrimSpace(w.Source.Source) != "" && strings.TrimSpace(w.Source.SourceID) != "" {
+		s := w.Source
+		var sTitle, sTitleSearch, sYear, sDesc, sCoverFile, sCoverURL, sTotal, sUnit, sSiteURL, sRaw any
+		if s.Title != nil {
+			sTitle = *s.Title
+			sTitleSearch = db.NormalizeSearch(*s.Title)
+		}
+		if s.Year != nil {
+			sYear = *s.Year
+		}
+		if s.Description != nil {
+			sDesc = *s.Description
+		}
+		if s.CoverFile != nil && strings.TrimSpace(*s.CoverFile) != "" {
+			sCoverFile = strings.TrimSpace(*s.CoverFile)
+		}
+		if s.CoverURL != nil {
+			sCoverURL = *s.CoverURL
+		}
+		if s.Total != nil {
+			sTotal = *s.Total
+		}
+		if s.Unit != nil && *s.Unit != "" {
+			sUnit = *s.Unit
+		}
+		if s.SiteURL != nil {
+			sSiteURL = *s.SiteURL
+		}
+		if s.RawJSON != nil {
+			sRaw = *s.RawJSON
+		}
+		syncedAt := s.SyncedAt
+		if syncedAt == "" {
+			syncedAt = now
+		}
+		srcType := s.SourceType
+		if srcType == "" {
+			srcType = w.Category
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO work_sources (
+				work_uuid, source, source_type, source_id, title, title_search,
+				year, description, cover_file, cover_url, total, unit,
+				site_url, raw_json, synced_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`,
+			targetUUID, s.Source, srcType, s.SourceID, sTitle, sTitleSearch,
+			sYear, sDesc, sCoverFile, sCoverURL, sTotal, sUnit,
+			sSiteURL, sRaw, syncedAt,
+		); err != nil {
+			return err
+		}
+	}
+
+	// 2. aliases
+	for _, a := range w.Aliases {
+		name := strings.TrimSpace(a.Name)
+		if name == "" {
+			continue
+		}
+		origin := a.Origin
+		if origin != "source" {
+			origin = "user"
+		}
+		if _, err := tx.Exec(`
+			INSERT OR IGNORE INTO aliases (work_uuid, name, search, origin)
+			VALUES (?, ?, ?, ?)
+		`, targetUUID, name, db.NormalizeSearch(name), origin); err != nil {
+			return err
+		}
+	}
+
+	// 3. tags
+	for _, t := range w.Tags {
+		name := strings.TrimSpace(t.Name)
+		if name == "" {
+			continue
+		}
+		origin := t.Origin
+		if origin != "source" {
+			origin = "user"
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO tags (name) VALUES (?)`, name); err != nil {
+			return err
+		}
+		var tagID int64
+		if err := tx.QueryRow(`SELECT id FROM tags WHERE name = ? COLLATE NOCASE`, name).Scan(&tagID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO work_tags (work_uuid, tag_id, origin) VALUES (?, ?, ?)`, targetUUID, tagID, origin); err != nil {
+			return err
+		}
+	}
+
+	// 4. creators
+	for _, c := range w.Creators {
+		name := strings.TrimSpace(c.Name)
+		if name == "" {
+			continue
+		}
+		origin := c.Origin
+		if origin != "source" {
+			origin = "user"
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO creators (name, search) VALUES (?, ?)`, name, db.NormalizeSearch(name)); err != nil {
+			return err
+		}
+		var cid int64
+		if err := tx.QueryRow(`SELECT id FROM creators WHERE name = ? COLLATE NOCASE`, name).Scan(&cid); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO work_creators (work_uuid, creator_id, origin) VALUES (?, ?, ?)`, targetUUID, cid, origin); err != nil {
+			return err
+		}
+	}
+
+	// 5. parts
+	for _, p := range w.Parts {
+		if strings.TrimSpace(p.UUID) == "" || strings.TrimSpace(p.Label) == "" {
+			continue
+		}
+		var spid any
+		if p.SourcePartID != nil && strings.TrimSpace(*p.SourcePartID) != "" {
+			spid = strings.TrimSpace(*p.SourcePartID)
+		}
+		done, hidden := 0, 0
+		if p.Done {
+			done = 1
+		}
+		if p.Hidden {
+			hidden = 1
+		}
+		if _, err := tx.Exec(`
+			INSERT OR IGNORE INTO parts (uuid, work_uuid, position, label, source_part_id, done, hidden)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+		`, p.UUID, targetUUID, p.Position, p.Label, spid, done, hidden); err != nil {
+			return err
+		}
+	}
+
+	// 6. platforms
+	for _, pl := range w.Platforms {
+		name := strings.TrimSpace(pl.Name)
+		if name == "" {
+			continue
+		}
+		fs, played := 0, 0
+		if pl.FromSource {
+			fs = 1
+		}
+		if pl.Played {
+			played = 1
+		}
+		if _, err := tx.Exec(`
+			INSERT OR IGNORE INTO work_platforms (work_uuid, name, from_source, played)
+			VALUES (?, ?, ?, ?)
+		`, targetUUID, name, fs, played); err != nil {
+			return err
+		}
+	}
+
+	// 7. links (chỉ nhận http/https để đảm bảo an toàn khi nhập từ file JSON sửa ngoài)
+	for _, l := range w.Links {
+		validURL, err := db.ValidateHTTPURL(l.URL)
+		if err != nil || strings.TrimSpace(l.UUID) == "" {
+			continue
+		}
+		if _, err := tx.Exec(`
+			INSERT OR IGNORE INTO links (uuid, work_uuid, label, url, position)
+			VALUES (?, ?, ?, ?, ?)
+		`, l.UUID, targetUUID, l.Label, validURL, l.Position); err != nil {
+			return err
+		}
+	}
+
+	// 8. source_relations
+	for _, rel := range w.Relations {
+		if strings.TrimSpace(rel.Source) == "" || strings.TrimSpace(rel.TargetSourceID) == "" {
+			continue
+		}
+		if _, err := tx.Exec(`
+			INSERT OR IGNORE INTO source_relations (work_uuid, source, target_source_type, target_source_id, relation)
+			VALUES (?, ?, ?, ?, ?)
+		`, targetUUID, rel.Source, rel.TargetSourceType, rel.TargetSourceID, rel.Relation); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func fileExists(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && !info.IsDir()
+}

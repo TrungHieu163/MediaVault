@@ -344,9 +344,10 @@ func RollbackSwap(currentExe, oldExe string) error {
 	return os.Rename(oldExe, currentExe)
 }
 
-// LaunchUpdatedExecutable khởi động bản MediaVault.exe mới vừa thay thế.
+// LaunchUpdatedExecutable khởi động bản MediaVault.exe mới vừa thay thế,
+// truyền kèm PID tiến trình hiện tại để bản mới chờ bản cũ thoát hẳn trước khi lấy khóa SingleInstanceLock.
 func LaunchUpdatedExecutable(exePath string) error {
-	cmd := exec.Command(exePath, "--post-update")
+	cmd := exec.Command(exePath, "--post-update", "--wait-pid", strconv.Itoa(os.Getpid()))
 	cmd.Dir = filepath.Dir(exePath)
 	return cmd.Start()
 }

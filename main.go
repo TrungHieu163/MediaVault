@@ -4,20 +4,32 @@ import (
 	"embed"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 
-	"mediavault/internal/db"
 	"mediavault/internal/paths"
+	"mediavault/internal/update"
 )
+
+const singleInstanceID = "com.mediavault.desktop.single-instance.v1"
 
 //go:embed all:frontend/dist
 var assets embed.FS
 
 func main() {
+	// 0. Nếu vừa khởi động lại sau khi tự cập nhật, chờ tiến trình cũ thoát hẳn
+	// trước khi lấy khóa SingleInstanceLock và mở SQLite.
+	if waitPID, ok := update.ParseWaitPID(os.Args); ok {
+		_ = update.WaitForProcessExit(waitPID, 15*time.Second)
+	} else if update.HasPostUpdateFlag(os.Args) {
+		// Tương thích khi nâng cấp từ bản cũ (v1.0.0 / v1.0.1) chưa truyền --wait-pid.
+		time.Sleep(400 * time.Millisecond)
+	}
+
 	// 1. Kiểm tra WebView2 trước khi khởi chạy cửa sổ.
 	webViewVer, err := paths.CheckWebView2Installed()
 	if err != nil {
@@ -36,22 +48,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	// 3. Mở SQLite database và chạy migration nếu cần (tự sao lưu trước khi nâng cấp).
-	store, err := db.Open(appPaths.DBPath, appPaths.BackupsDir)
-	if err != nil {
-		paths.ShowFatalErrorDialog("MediaVault — Lỗi Database", err.Error())
-		os.Exit(1)
-	}
-	schemaVer, err := store.SchemaVersion()
-	if err != nil {
-		_ = store.Close()
-		paths.ShowFatalErrorDialog("MediaVault — Lỗi Database", err.Error())
-		os.Exit(1)
-	}
+	// Database được mở trong app.startup (sau khi SingleInstanceLock xác nhận đây là cửa sổ duy nhất)
+	// để lần mở thứ 2 không đụng vào library.db rồi thoát ngay.
+	app := NewApp(appPaths, nil, webViewVer, 0)
 
-	app := NewApp(appPaths, store, webViewVer, schemaVer)
-
-	// 4. Mở cửa sổ Wails v2 (tối thiểu 1100x650, WebView2 lưu dữ liệu trong data/webview).
+	// 3. Mở cửa sổ Wails v2 (tối thiểu 1100x650, chỉ cho phép 1 cửa sổ duy nhất).
 	err = wails.Run(&options.App{
 		Title:            "MediaVault",
 		Width:            1280,
@@ -59,6 +60,10 @@ func main() {
 		MinWidth:         1100,
 		MinHeight:        650,
 		BackgroundColour: options.NewRGBA(20, 20, 22, 255), // #141416 (Dark Mode --bg-main)
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId:               singleInstanceID,
+			OnSecondInstanceLaunch: app.onSecondInstanceLaunch,
+		},
 		AssetServer: &assetserver.Options{
 			Assets:  assets,
 			Handler: newCoversHandler(appPaths.CoversDir),
@@ -73,7 +78,7 @@ func main() {
 		},
 	})
 	if err != nil {
-		_ = store.Close()
+		app.shutdown(nil)
 		paths.ShowFatalErrorDialog("MediaVault — Lỗi khởi chạy", fmt.Sprintf("Không thể mở ứng dụng:\n%v", err))
 		os.Exit(1)
 	}

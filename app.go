@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"mediavault/internal/backup"
@@ -97,6 +98,24 @@ func NewApp(appPaths paths.AppPaths, store *db.Store, webViewVersion string, dbS
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+
+	// Mở SQLite sau khi SingleInstanceLock xác nhận đây là tiến trình chính duy nhất.
+	if a.store == nil {
+		store, err := db.Open(a.paths.DBPath, a.paths.BackupsDir)
+		if err != nil {
+			paths.ShowFatalErrorDialog("MediaVault — Lỗi Database", err.Error())
+			os.Exit(1)
+		}
+		schemaVer, err := store.SchemaVersion()
+		if err != nil {
+			_ = store.Close()
+			paths.ShowFatalErrorDialog("MediaVault — Lỗi Database", err.Error())
+			os.Exit(1)
+		}
+		a.store = store
+		a.dbSchemaVersion = schemaVer
+	}
+
 	// Sau khi bản mới đã khởi động ổn định (DB + cửa sổ sẵn sàng), dọn file MediaVault.old.exe ở nền.
 	if a.paths.BaseDir != "" {
 		go func(dir string) {
@@ -105,9 +124,20 @@ func (a *App) startup(ctx context.Context) {
 	}
 }
 
+// onSecondInstanceLaunch được Wails gọi khi người dùng mở thêm lần 2 — đưa cửa sổ hiện có lên trước.
+func (a *App) onSecondInstanceLaunch(_ options.SecondInstanceData) {
+	if a.ctx == nil {
+		return
+	}
+	runtime.WindowUnminimise(a.ctx)
+	runtime.WindowShow(a.ctx)
+	runtime.Show(a.ctx)
+}
+
 func (a *App) shutdown(_ context.Context) {
 	if a.store != nil {
 		_ = a.store.Close()
+		a.store = nil
 	}
 }
 
@@ -1507,10 +1537,10 @@ func (a *App) DownloadAndApplyUpdate(downloadURL, expectedSHA256 string, expecte
 		Message: "Đang khởi động lại MediaVault phiên bản mới...",
 	})
 
-	// 5. Thoát tiến trình cũ sau 200ms để giải phóng MediaVault.old.exe cho bản mới tự dọn.
+	// 5. Thoát tiến trình cũ sớm để giải phóng khóa SingleInstanceLock và MediaVault.old.exe cho bản mới.
 	if a.ctx != nil {
 		go func(appCtx context.Context) {
-			time.Sleep(200 * time.Millisecond)
+			time.Sleep(100 * time.Millisecond)
 			runtime.Quit(appCtx)
 		}(a.ctx)
 	}

@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestCompareVersions(t *testing.T) {
@@ -168,5 +170,44 @@ func TestSwapRollbackAndCleanup(t *testing.T) {
 	}
 	if _, err := os.Stat(newExe); !os.IsNotExist(err) {
 		t.Fatalf("expected newExe removed")
+	}
+}
+
+func TestParseWaitPIDAndPostUpdateFlag(t *testing.T) {
+	if pid, ok := ParseWaitPID([]string{"MediaVault.exe", "--post-update", "--wait-pid", "12345"}); !ok || pid != 12345 {
+		t.Fatalf("expected pid=12345 ok=true, got pid=%d ok=%v", pid, ok)
+	}
+	if pid, ok := ParseWaitPID([]string{"MediaVault.exe", "--wait-pid=9876"}); !ok || pid != 9876 {
+		t.Fatalf("expected pid=9876 ok=true, got pid=%d ok=%v", pid, ok)
+	}
+	if _, ok := ParseWaitPID([]string{"MediaVault.exe", "--wait-pid", "abc"}); ok {
+		t.Fatalf("expected invalid pid to return ok=false")
+	}
+	if !HasPostUpdateFlag([]string{"MediaVault.exe", "--post-update"}) {
+		t.Fatalf("expected HasPostUpdateFlag=true")
+	}
+	if HasPostUpdateFlag([]string{"MediaVault.exe"}) {
+		t.Fatalf("expected HasPostUpdateFlag=false")
+	}
+}
+
+func TestWaitForProcessExit(t *testing.T) {
+	// Chạy 1 tiến trình con ngắn (~250ms) rồi kiểm tra WaitForProcessExit chờ đúng tới khi tiến trình con thoát.
+	cmd := exec.Command("cmd", "/c", "ping", "-n", "1", "127.0.0.1")
+	if err := cmd.Start(); err != nil {
+		t.Skipf("cannot start child process in test env: %v", err)
+	}
+	pid := cmd.Process.Pid
+	go func() {
+		_ = cmd.Wait()
+	}()
+
+	if err := WaitForProcessExit(pid, 5*time.Second); err != nil {
+		t.Fatalf("WaitForProcessExit failed: %v", err)
+	}
+
+	// PID không tồn tại nữa phải trả nil ngay lập tức (không treo).
+	if err := WaitForProcessExit(pid, 1*time.Second); err != nil {
+		t.Fatalf("WaitForProcessExit on already exited pid failed: %v", err)
 	}
 }

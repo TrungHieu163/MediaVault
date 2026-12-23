@@ -31,6 +31,12 @@ jobs:
       - name: Install Wails CLI v2
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.4
 
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
       - name: Run Go tests
         run: go test -count=1 ./...
 

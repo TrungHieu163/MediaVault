@@ -186,6 +186,13 @@ func (s *Store) QueryWorks(f ListWorksFilter) ([]WorkSummary, error) {
 				ORDER BY cr.name COLLATE NOCASE ASC
 				LIMIT 1
 			), '') AS primary_creator,
+			COALESCE((
+				SELECT s.name
+				FROM series_members sm
+				JOIN series s ON s.uuid = sm.series_uuid
+				WHERE sm.work_uuid = w.uuid
+				LIMIT 1
+			), '') AS series_name,
 			COALESCE(w.total, ws.total) AS eff_total,
 			COALESCE(w.unit, ws.unit, '') AS eff_unit,
 			w.progress,

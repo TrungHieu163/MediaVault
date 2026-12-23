@@ -24,6 +24,7 @@ import {
   STATUS_IDS,
   StatusFilter,
   statusLabel,
+  ViewMode,
   WorkDetail,
   WorkStatus,
   WorkSummary,
@@ -33,7 +34,12 @@ import { openAddWorkModal } from "./ui/addModal";
 import { openAttachSourceModal } from "./ui/attachSourceModal";
 import { openBackupModal } from "./ui/backupModal";
 import { openConfirmDeleteModal } from "./ui/confirmModal";
-import { createIcon, el } from "./ui/dom";
+import {
+  closeContextMenu,
+  isContextMenuOpen,
+  openWorkContextMenu,
+} from "./ui/contextMenu";
+import { createIcon, el, IconName } from "./ui/dom";
 import { openEditModal } from "./ui/editModal";
 import {
   countActiveFilters,
@@ -41,16 +47,25 @@ import {
   FilterState,
   renderFilterPanel,
 } from "./ui/filterPanel";
+import { renderGridView } from "./ui/gridView";
+import {
+  ListSortColumn,
+  ListSortState,
+  renderListView,
+  sortWorksForListView,
+} from "./ui/listView";
 import { openRefreshGroupModal } from "./ui/refreshModal";
 import { openSeriesModal } from "./ui/seriesModal";
 import { openSettingsModal } from "./ui/settingsModal";
 
 interface AppState {
   version: string;
+  viewMode: ViewMode;
   activeCategory: CategoryFilter;
   activeStatus: StatusFilter;
   searchQuery: string;
   sortBy: SortBy;
+  listSort: ListSortState | null;
   filters: FilterState;
   filterOptions: FilterOptions;
   filterPanelOpen: boolean;
@@ -66,10 +81,12 @@ interface AppState {
 
 const state: AppState = {
   version: "0.1.0",
+  viewMode: "details",
   activeCategory: "all",
   activeStatus: "all",
   searchQuery: "",
   sortBy: "updated_desc",
+  listSort: null,
   filters: createEmptyFilterState(),
   filterOptions: {
     years: [],
@@ -98,15 +115,161 @@ let versionBadgeEl: HTMLElement;
 let searchInputEl: HTMLInputElement;
 let searchClearBtnEl: HTMLButtonElement;
 let searchKbdEl: HTMLElement;
+let viewSwitchBtns: Record<ViewMode, HTMLButtonElement>;
 let filterToggleBtnEl: HTMLButtonElement;
 let workspaceEl: HTMLElement;
 let sidebarNavEl: HTMLElement;
 let statusTabsEl: HTMLElement;
+let detailsLayoutEl: HTMLElement;
 let masterListEl: HTMLElement;
 let detailPaneEl: HTMLElement;
+let listViewEl: HTMLElement;
+let gridViewEl: HTMLElement;
 let filterPanelEl: HTMLElement;
 
 let searchDebounceTimer: number | undefined;
+let keyNavSelectTimer: number | undefined;
+
+interface NavSnapshot {
+  viewMode: ViewMode;
+  activeCategory: CategoryFilter;
+  activeStatus: StatusFilter;
+  selectedUUID: string | null;
+  searchQuery: string;
+  filters: FilterState;
+}
+
+const navSnapshots = new Map<number, NavSnapshot>();
+let nextNavId = 1;
+let currentNavId = 0;
+let isRestoringNav = false;
+let popstateSeq = 0;
+
+function captureNavSnapshot(): NavSnapshot {
+  return {
+    viewMode: state.viewMode,
+    activeCategory: state.activeCategory,
+    activeStatus: state.activeStatus,
+    selectedUUID: state.selectedUUID,
+    searchQuery: state.searchQuery,
+    filters: {
+      ...state.filters,
+      tags: [...state.filters.tags],
+    },
+  };
+}
+
+function navSnapshotKey(s: NavSnapshot): string {
+  return JSON.stringify({
+    v: s.viewMode,
+    c: s.activeCategory,
+    st: s.activeStatus,
+    u: s.viewMode === "details" ? s.selectedUUID : null,
+    q: s.searchQuery,
+    f: s.filters,
+  });
+}
+
+function trimNavHistory(): void {
+  if (navSnapshots.size <= 80) return;
+  const oldestKey = navSnapshots.keys().next().value;
+  if (oldestKey !== undefined) navSnapshots.delete(oldestKey);
+}
+
+function initNavHistory(): void {
+  const snap = captureNavSnapshot();
+  currentNavId = nextNavId++;
+  navSnapshots.set(currentNavId, snap);
+  try {
+    window.history.replaceState({ mvNavId: currentNavId }, "");
+  } catch {
+    // Bỏ qua nếu môi trường không hỗ trợ replaceState.
+  }
+}
+
+function updateCurrentNavSelection(): void {
+  const cur = navSnapshots.get(currentNavId);
+  if (cur) {
+    cur.selectedUUID = state.selectedUUID;
+  }
+}
+
+function pushNavSnapshot(): void {
+  if (isRestoringNav) return;
+  const snap = captureNavSnapshot();
+  const prev = navSnapshots.get(currentNavId);
+  if (prev && navSnapshotKey(prev) === navSnapshotKey(snap)) {
+    prev.selectedUUID = snap.selectedUUID;
+    return;
+  }
+  currentNavId = nextNavId++;
+  navSnapshots.set(currentNavId, snap);
+  trimNavHistory();
+  try {
+    window.history.pushState({ mvNavId: currentNavId }, "");
+  } catch {
+    // Bỏ qua nếu môi trường không hỗ trợ pushState.
+  }
+}
+
+async function restoreNavSnapshot(navId: number): Promise<void> {
+  const snap = navSnapshots.get(navId);
+  if (!snap) return;
+  closeContextMenu();
+  await flushPendingNotes();
+
+  isRestoringNav = true;
+  currentNavId = navId;
+  try {
+    const needReload =
+      state.activeCategory !== snap.activeCategory ||
+      state.activeStatus !== snap.activeStatus ||
+      state.searchQuery !== snap.searchQuery ||
+      JSON.stringify(state.filters) !== JSON.stringify(snap.filters);
+
+    state.viewMode = snap.viewMode;
+    state.activeCategory = snap.activeCategory;
+    state.activeStatus = snap.activeStatus;
+    state.searchQuery = snap.searchQuery;
+    state.filters = {
+      ...snap.filters,
+      tags: [...snap.filters.tags],
+    };
+    state.selectedUUID = snap.selectedUUID;
+
+    searchInputEl.value = snap.searchQuery;
+    const hasText = snap.searchQuery.length > 0;
+    searchClearBtnEl.hidden = !hasText;
+    searchKbdEl.hidden = hasText;
+
+    syncViewVisibility();
+    syncFilterPanelUI();
+
+    if (needReload) {
+      await refreshLibrary(snap.selectedUUID ?? undefined);
+    } else if (state.viewMode === "details") {
+      renderMasterList();
+      if (state.selectedUUID) {
+        await selectWork(state.selectedUUID, true);
+      } else {
+        state.selectedDetail = null;
+        renderDetailPane();
+      }
+    } else {
+      renderActiveView();
+    }
+    scrollSelectedIntoView();
+  } finally {
+    isRestoringNav = false;
+  }
+}
+
+function blurActiveButton(): void {
+  const active = document.activeElement as HTMLElement | null;
+  if (active && active.tagName === "BUTTON") {
+    active.blur();
+  }
+}
 
 // Trạng thái tự lưu ghi chú để đảm bảo lưu trước khi chuyển tác phẩm khác.
 let pendingNotesFlush: (() => Promise<void>) | null = null;
@@ -167,6 +330,30 @@ function buildShell(root: HTMLElement): void {
 
   const actions = el("div", "toolbar-actions");
 
+  // Cụm 3 nút chuyển chế độ xem: Chi tiết · Danh sách · Lưới
+  const viewSwitch = el("div", "view-switcher");
+  viewSwitch.setAttribute("role", "group");
+  viewSwitch.setAttribute("aria-label", "Chế độ xem");
+
+  const viewDefs: { id: ViewMode; label: string; icon: IconName }[] = [
+    { id: "details", label: "Chi tiết", icon: "viewDetails" },
+    { id: "list", label: "Danh sách", icon: "viewList" },
+    { id: "grid", label: "Lưới", icon: "viewGrid" },
+  ];
+  viewSwitchBtns = {} as Record<ViewMode, HTMLButtonElement>;
+  for (const v of viewDefs) {
+    const btn = el("button", state.viewMode === v.id ? "view-switch-btn active" : "view-switch-btn");
+    btn.type = "button";
+    btn.title = `Chế độ ${v.label}`;
+    btn.append(createIcon(v.icon, 13), el("span", undefined, v.label));
+    btn.addEventListener("click", () => {
+      btn.blur();
+      void setViewMode(v.id);
+    });
+    viewSwitchBtns[v.id] = btn;
+    viewSwitch.append(btn);
+  }
+
   const sortSelect = el("select", "select toolbar-sort");
   sortSelect.title = "Sắp xếp danh sách";
   const sortOptions: [SortBy, string][] = [
@@ -182,6 +369,7 @@ function buildShell(root: HTMLElement): void {
   }
   sortSelect.addEventListener("change", () => {
     state.sortBy = sortSelect.value as SortBy;
+    state.listSort = null;
     void refreshLibrary();
   });
 
@@ -197,7 +385,7 @@ function buildShell(root: HTMLElement): void {
   addBtn.append(createIcon("plus", 14), el("span", undefined, "Thêm"));
   addBtn.addEventListener("click", openAddDialog);
 
-  actions.append(sortSelect, filterToggleBtnEl, addBtn);
+  actions.append(viewSwitch, sortSelect, filterToggleBtnEl, addBtn);
   toolbar.append(brand, searchWrap, actions);
 
   // 2. Thân ứng dụng: Sidebar trái (168px) + Vùng giữa + Bảng Bộ lọc bên phải (236px, mặc định ĐÓNG)
@@ -255,12 +443,18 @@ function buildShell(root: HTMLElement): void {
   const center = el("div", "center-region");
   statusTabsEl = el("div", "status-tabs");
 
-  const detailsLayout = el("div", "details-layout");
+  detailsLayoutEl = el("div", "details-layout");
   masterListEl = el("section", "master-list");
   detailPaneEl = el("main", "detail-pane");
-  detailsLayout.append(masterListEl, detailPaneEl);
+  detailsLayoutEl.append(masterListEl, detailPaneEl);
 
-  center.append(statusTabsEl, detailsLayout);
+  listViewEl = el("section", "list-view-container");
+  listViewEl.hidden = true;
+
+  gridViewEl = el("section", "grid-view-container");
+  gridViewEl.hidden = true;
+
+  center.append(statusTabsEl, detailsLayoutEl, listViewEl, gridViewEl);
 
   filterPanelEl = el("aside", "filter-panel");
   filterPanelEl.hidden = true;
@@ -269,11 +463,139 @@ function buildShell(root: HTMLElement): void {
   shell.append(toolbar, workspaceEl);
   root.replaceChildren(shell);
 
+  syncViewVisibility();
   syncFilterPanelUI();
   bindGlobalShortcuts();
 }
 
+function getDisplayedWorks(): WorkSummary[] {
+  if (state.viewMode === "list") {
+    return sortWorksForListView(state.works, state.listSort);
+  }
+  return state.works;
+}
+
+function syncViewVisibility(): void {
+  for (const mode of ["details", "list", "grid"] as ViewMode[]) {
+    viewSwitchBtns[mode].classList.toggle("active", state.viewMode === mode);
+  }
+  detailsLayoutEl.hidden = state.viewMode !== "details";
+  listViewEl.hidden = state.viewMode !== "list";
+  gridViewEl.hidden = state.viewMode !== "grid";
+}
+
+async function setViewMode(mode: ViewMode, focusUUID?: string): Promise<void> {
+  closeContextMenu();
+  if (state.viewMode === "details" && mode !== "details") {
+    await flushPendingNotes();
+  }
+  const changed = state.viewMode !== mode;
+  state.viewMode = mode;
+  if (focusUUID) {
+    state.selectedUUID = focusUUID;
+  }
+  syncViewVisibility();
+
+  if (mode === "details") {
+    renderMasterList();
+    if (state.selectedUUID) {
+      if (!state.selectedDetail || state.selectedDetail.uuid !== state.selectedUUID) {
+        await selectWork(state.selectedUUID, true);
+      } else {
+        renderDetailPane();
+      }
+      scrollSelectedIntoView();
+    } else {
+      renderDetailPane();
+    }
+  } else if (changed || focusUUID) {
+    renderActiveView();
+    scrollSelectedIntoView();
+  }
+  pushNavSnapshot();
+}
+
+function scrollSelectedIntoView(): void {
+  if (!state.selectedUUID) return;
+  const container =
+    state.viewMode === "details"
+      ? masterListEl
+      : state.viewMode === "list"
+        ? listViewEl
+        : gridViewEl;
+  const selector = `[data-uuid="${CSS.escape(state.selectedUUID)}"]`;
+  const node = container.querySelector<HTMLElement>(selector);
+  node?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+function updateSelectionVisualOnly(uuid: string): void {
+  const container =
+    state.viewMode === "details"
+      ? masterListEl
+      : state.viewMode === "list"
+        ? listViewEl
+        : gridViewEl;
+  container.querySelector(".selected")?.classList.remove("selected");
+  const next = container.querySelector<HTMLElement>(`[data-uuid="${CSS.escape(uuid)}"]`);
+  if (next) {
+    next.classList.add("selected");
+    next.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+}
+
+function computeGridColumnCount(): number {
+  const tiles = Array.from(gridViewEl.querySelectorAll<HTMLElement>(".poster-tile"));
+  if (tiles.length <= 1) return 1;
+  const firstTop = tiles[0].offsetTop;
+  let cols = 0;
+  for (const tile of tiles) {
+    if (tile.offsetTop === firstTop) cols++;
+    else break;
+  }
+  return Math.max(1, cols);
+}
+
 function bindGlobalShortcuts(): void {
+  // Lịch sử tiến/lùi trang (hỗ trợ nút Back / Forward bên hông chuột và Alt+← / Alt+→).
+  window.addEventListener("popstate", (e) => {
+    popstateSeq++;
+    if (document.querySelector(".modal-backdrop")) return;
+    const navId = (e.state as { mvNavId?: number } | null)?.mvNavId;
+    if (typeof navId === "number") {
+      void restoreNavSnapshot(navId);
+    }
+  });
+
+  const triggerHistoryStep = (goBack: boolean) => {
+    const seqBefore = popstateSeq;
+    window.setTimeout(() => {
+      if (popstateSeq === seqBefore) {
+        if (goBack) window.history.back();
+        else window.history.forward();
+      }
+    }, 30);
+  };
+
+  window.addEventListener("mouseup", (e) => {
+    if (e.button !== 3 && e.button !== 4) return;
+    e.preventDefault();
+    if (document.querySelector(".modal-backdrop")) return;
+    triggerHistoryStep(e.button === 3);
+  });
+
+  // Capture phase cho Esc để đảm bảo Context Menu luôn được đóng trước cả Modal hay Bộ lọc.
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.key === "Escape" && isContextMenuOpen()) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeContextMenu();
+      }
+    },
+    true
+  );
+
   window.addEventListener("keydown", (e) => {
     // Nếu đang mở hộp thoại nổi (modal) thì nhường phím tắt cho modal xử lý trước.
     if (document.querySelector(".modal-backdrop")) return;
@@ -286,9 +608,17 @@ function bindGlobalShortcuts(): void {
         target.tagName === "SELECT" ||
         target.isContentEditable);
 
+    // Alt + ← / Alt + → để lùi / tiến lịch sử giống trình duyệt & Explorer.
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !isTyping && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      e.preventDefault();
+      triggerHistoryStep(e.key === "ArrowLeft");
+      return;
+    }
+
     // Ctrl+K luôn nhảy vào ô tìm kiếm.
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
+      closeContextMenu();
       searchInputEl.focus();
       searchInputEl.select();
       return;
@@ -297,12 +627,13 @@ function bindGlobalShortcuts(): void {
     // Phím '/' nhảy vào ô tìm kiếm (chỉ khi không đang gõ trong ô nhập).
     if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey && !isTyping) {
       e.preventDefault();
+      closeContextMenu();
       searchInputEl.focus();
       searchInputEl.select();
       return;
     }
 
-    // Esc đóng Bảng Bộ lọc nếu đang mở (hoặc xóa nhanh ô tìm kiếm khi đang focus).
+    // Esc: đóng Bảng Bộ lọc nếu đang mở (hoặc xóa nhanh ô tìm kiếm khi đang focus).
     if (e.key === "Escape") {
       if (state.filterPanelOpen) {
         e.preventDefault();
@@ -315,6 +646,76 @@ function bindGlobalShortcuts(): void {
         searchClearBtnEl.hidden = true;
         searchKbdEl.hidden = false;
         void refreshLibrary();
+      }
+      return;
+    }
+
+    // Khi đang gõ trong ô nhập thì tắt điều hướng mũi tên và Enter của danh sách.
+    if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return;
+
+    // Điều hướng ↑ / ↓ (và ← / → trong chế độ Lưới).
+    const isArrow =
+      e.key === "ArrowDown" ||
+      e.key === "ArrowUp" ||
+      (state.viewMode === "grid" && (e.key === "ArrowLeft" || e.key === "ArrowRight"));
+
+    if (isArrow) {
+      const list = getDisplayedWorks();
+      if (list.length === 0) return;
+      e.preventDefault();
+      closeContextMenu();
+      blurActiveButton();
+
+      const curIdx = state.selectedUUID
+        ? list.findIndex((w) => w.uuid === state.selectedUUID)
+        : -1;
+
+      let step = 0;
+      if (state.viewMode === "grid") {
+        if (e.key === "ArrowRight") step = 1;
+        else if (e.key === "ArrowLeft") step = -1;
+        else if (e.key === "ArrowDown") step = computeGridColumnCount();
+        else if (e.key === "ArrowUp") step = -computeGridColumnCount();
+      } else {
+        step = e.key === "ArrowDown" ? 1 : -1;
+      }
+
+      let nextIdx: number;
+      if (curIdx === -1) {
+        nextIdx = step >= 0 ? 0 : list.length - 1;
+      } else {
+        nextIdx = Math.min(list.length - 1, Math.max(0, curIdx + step));
+      }
+      if (nextIdx === curIdx) return;
+
+      const nextUUID = list[nextIdx].uuid;
+      state.selectedUUID = nextUUID;
+      updateSelectionVisualOnly(nextUUID);
+      updateCurrentNavSelection();
+
+      if (state.viewMode === "details") {
+        window.clearTimeout(keyNavSelectTimer);
+        keyNavSelectTimer = window.setTimeout(async () => {
+          await flushPendingNotes();
+          if (state.selectedUUID === nextUUID) {
+            await selectWork(nextUUID);
+          }
+        }, 60);
+      }
+      return;
+    }
+
+    // Enter mở tác phẩm đang chọn ở chế độ Chi tiết (khi đang ở Danh sách hoặc Lưới).
+    if (e.key === "Enter" && state.viewMode !== "details" && state.selectedUUID) {
+      const isOtherControl =
+        target !== null &&
+        target !== document.body &&
+        target.closest(".list-view-container, .grid-view-container, .view-switcher") === null &&
+        (target.tagName === "BUTTON" || target.tagName === "A");
+      if (!isOtherControl) {
+        e.preventDefault();
+        closeContextMenu();
+        void setViewMode("details", state.selectedUUID);
       }
     }
   });
@@ -411,10 +812,12 @@ function renderSidebar(): void {
       el("span", "nav-count", String(item.count))
     );
     btn.addEventListener("click", async () => {
+      btn.blur();
       if (state.activeCategory === item.id) return;
       await flushPendingNotes();
       state.activeCategory = item.id;
       await refreshLibrary();
+      pushNavSnapshot();
     });
     frag.append(btn);
   }
@@ -449,10 +852,12 @@ function renderStatusTabs(): void {
       el("span", "status-tab-count", String(tab.count))
     );
     btn.addEventListener("click", async () => {
+      btn.blur();
       if (state.activeStatus === tab.id) return;
       await flushPendingNotes();
       state.activeStatus = tab.id;
       await refreshLibrary();
+      pushNavSnapshot();
     });
     frag.append(btn);
   }
@@ -460,14 +865,7 @@ function renderStatusTabs(): void {
   statusTabsEl.replaceChildren(frag);
 }
 
-function renderMasterList(): void {
-  if (state.errorMessage) {
-    masterListEl.replaceChildren(el("div", "inline-error", state.errorMessage));
-    return;
-  }
-
-  const frag = document.createDocumentFragment();
-
+function buildActiveFilterBar(): HTMLElement | null {
   const activeFilterSummaryParts: string[] = [];
   if (state.filters.creator) activeFilterSummaryParts.push(state.filters.creator);
   for (const t of state.filters.tags) activeFilterSummaryParts.push(`#${t}`);
@@ -481,45 +879,239 @@ function renderMasterList(): void {
     activeFilterSummaryParts.push(serName ? `Series: ${serName}` : "Series");
   }
 
-  if (activeFilterSummaryParts.length > 0) {
-    const bar = el("div", "active-filter-bar");
-    const labelText = `Lọc: ${activeFilterSummaryParts.join(" · ")}`;
-    const txt = el("span", "active-filter-text", labelText);
-    txt.title = labelText;
-    const clearBtn = el("button", "active-filter-clear", "Bỏ lọc");
-    clearBtn.type = "button";
-    clearBtn.addEventListener("click", async () => {
-      await flushPendingNotes();
-      state.filters = createEmptyFilterState();
-      syncFilterPanelUI();
-      await refreshLibrary();
-    });
-    bar.append(txt, clearBtn);
-    frag.append(bar);
+  if (activeFilterSummaryParts.length === 0) return null;
+
+  const bar = el("div", "active-filter-bar");
+  const labelText = `Lọc: ${activeFilterSummaryParts.join(" · ")}`;
+  const txt = el("span", "active-filter-text", labelText);
+  txt.title = labelText;
+  const clearBtn = el("button", "active-filter-clear", "Bỏ lọc");
+  clearBtn.type = "button";
+  clearBtn.addEventListener("click", async () => {
+    await flushPendingNotes();
+    state.filters = createEmptyFilterState();
+    syncFilterPanelUI();
+    await refreshLibrary();
+  });
+  bar.append(txt, clearBtn);
+  return bar;
+}
+
+function buildWorksEmptyState(): HTMLElement | null {
+  if (state.works.length > 0) return null;
+  const empty = el("div", "empty-state");
+  if (state.counts.total === 0) {
+    empty.append(
+      el("p", "empty-state-title", "Thư viện đang trống"),
+      el(
+        "p",
+        "empty-state-desc",
+        "Bắt đầu bằng cách thêm Game, Anime, Manga hoặc Novel đầu tiên của bạn."
+      )
+    );
+    const cta = el("button", "btn btn-primary");
+    cta.type = "button";
+    cta.append(createIcon("plus", 14), el("span", undefined, "Thêm tác phẩm"));
+    cta.addEventListener("click", openAddDialog);
+    empty.append(cta);
+  } else {
+    empty.append(
+      el("p", "empty-state-title", "Không có tác phẩm nào"),
+      el("p", "empty-state-desc", "Chưa có tác phẩm nào khớp bộ lọc đang chọn.")
+    );
+  }
+  return empty;
+}
+
+function handleWorkContextMenu(e: MouseEvent, item: WorkSummary): void {
+  if (state.selectedUUID !== item.uuid) {
+    state.selectedUUID = item.uuid;
+    updateSelectionVisualOnly(item.uuid);
+    if (state.viewMode === "details") {
+      void flushPendingNotes().then(() => selectWork(item.uuid));
+    }
   }
 
-  if (state.works.length === 0) {
-    const empty = el("div", "empty-state");
-    if (state.counts.total === 0) {
-      empty.append(
-        el("p", "empty-state-title", "Thư viện đang trống"),
-        el(
-          "p",
-          "empty-state-desc",
-          "Bắt đầu bằng cách thêm Game, Anime, Manga hoặc Novel đầu tiên của bạn."
-        )
-      );
-      const cta = el("button", "btn btn-primary");
-      cta.type = "button";
-      cta.append(createIcon("plus", 14), el("span", undefined, "Thêm tác phẩm"));
-      cta.addEventListener("click", openAddDialog);
-      empty.append(cta);
-    } else {
-      empty.append(
-        el("p", "empty-state-title", "Không có tác phẩm nào"),
-        el("p", "empty-state-desc", "Chưa có tác phẩm nào khớp bộ lọc đang chọn.")
-      );
+  openWorkContextMenu(e.clientX, e.clientY, item, {
+    onOpenDetail: (w) => {
+      void setViewMode("details", w.uuid);
+    },
+    onChangeStatus: async (w, st) => {
+      try {
+        await flushPendingNotes();
+        const updated = await api.updateWorkStatus(w.uuid, st);
+        if (state.selectedUUID === updated.uuid) state.selectedDetail = updated;
+        await refreshLibrary(w.uuid);
+      } catch (err) {
+        alert(err instanceof Error ? err.message : "Không thể đổi trạng thái.");
+      }
+    },
+    onIncrementProgress: async (w) => {
+      try {
+        await flushPendingNotes();
+        const res = await api.incrementWorkProgress(w.uuid);
+        state.suggestCompleteUUID = res.suggestComplete ? w.uuid : null;
+        if (state.selectedUUID === w.uuid) state.selectedDetail = res.detail;
+        await refreshLibrary(w.uuid);
+      } catch (err) {
+        alert(err instanceof Error ? err.message : "Không thể tăng tiến độ.");
+      }
+    },
+    onRefreshSource: async (w) => {
+      try {
+        await flushPendingNotes();
+        const updated = await api.refreshWorkFromSource(w.uuid);
+        state.refreshSuccessUUID = updated.uuid;
+        if (state.selectedUUID === updated.uuid) state.selectedDetail = updated;
+        await refreshLibrary(updated.uuid);
+      } catch (err) {
+        alert(err instanceof Error ? err.message : "Không thể làm mới thông tin từ nguồn.");
+      }
+    },
+    onAttachSource: async (w) => {
+      try {
+        await flushPendingNotes();
+        const detail = await api.getWorkDetail(w.uuid);
+        openAttachSourceModal({
+          work: detail,
+          onAttached: async (updated) => {
+            if (state.selectedUUID === updated.uuid) state.selectedDetail = updated;
+            await refreshLibrary(updated.uuid);
+          },
+        });
+      } catch (err) {
+        alert(err instanceof Error ? err.message : "Không tải được chi tiết tác phẩm.");
+      }
+    },
+    onManageSeries: async (w) => {
+      try {
+        await flushPendingNotes();
+        const detail = await api.getWorkDetail(w.uuid);
+        openSeriesModal({
+          contextWork: detail,
+          onChanged: async () => {
+            await refreshLibrary(w.uuid);
+          },
+        });
+      } catch (err) {
+        alert(err instanceof Error ? err.message : "Không tải được chi tiết tác phẩm.");
+      }
+    },
+    onEdit: async (w) => {
+      try {
+        await flushPendingNotes();
+        const detail = await api.getWorkDetail(w.uuid);
+        openEditModal({
+          work: detail,
+          onUpdated: async (updated) => {
+            if (state.selectedUUID === updated.uuid) state.selectedDetail = updated;
+            await refreshLibrary(updated.uuid);
+          },
+        });
+      } catch (err) {
+        alert(err instanceof Error ? err.message : "Không tải được chi tiết tác phẩm.");
+      }
+    },
+    onDelete: (w) => {
+      openConfirmDeleteModal({
+        workTitle: w.title,
+        onConfirm: async () => {
+          pendingNotesFlush = null;
+          const displayed = getDisplayedWorks();
+          const currentIdx = displayed.findIndex((x) => x.uuid === w.uuid);
+          const nextCandidate =
+            displayed[currentIdx + 1]?.uuid ?? displayed[currentIdx - 1]?.uuid;
+          await api.deleteWork(w.uuid);
+          if (state.selectedUUID === w.uuid) {
+            state.selectedUUID = null;
+            state.selectedDetail = null;
+          }
+          await refreshLibrary(nextCandidate);
+        },
+      });
+    },
+  });
+}
+
+function renderActiveView(): void {
+  if (state.viewMode === "details") {
+    renderMasterList();
+    return;
+  }
+  if (state.viewMode === "list") {
+    if (state.errorMessage) {
+      listViewEl.replaceChildren(el("div", "inline-error", state.errorMessage));
+      return;
     }
+    renderListView({
+      container: listViewEl,
+      works: getDisplayedWorks(),
+      selectedUUID: state.selectedUUID,
+      sortState: state.listSort,
+      filterBar: buildActiveFilterBar(),
+      emptyState: buildWorksEmptyState(),
+      onSortColumn: (col: ListSortColumn) => {
+        if (state.listSort && state.listSort.column === col) {
+          state.listSort = {
+            column: col,
+            dir: state.listSort.dir === "asc" ? "desc" : "asc",
+          };
+        } else {
+          const defaultDesc = col === "year" || col === "updated" || col === "progress";
+          state.listSort = { column: col, dir: defaultDesc ? "desc" : "asc" };
+        }
+        renderActiveView();
+      },
+      onSelect: (w) => {
+        blurActiveButton();
+        state.selectedUUID = w.uuid;
+        updateSelectionVisualOnly(w.uuid);
+        updateCurrentNavSelection();
+      },
+      onOpenDetail: (w) => {
+        void setViewMode("details", w.uuid);
+      },
+      onContextMenu: handleWorkContextMenu,
+    });
+    return;
+  }
+
+  // Chế độ Lưới (Grid View)
+  if (state.errorMessage) {
+    gridViewEl.replaceChildren(el("div", "inline-error", state.errorMessage));
+    return;
+  }
+  renderGridView({
+    container: gridViewEl,
+    works: state.works,
+    selectedUUID: state.selectedUUID,
+    filterBar: buildActiveFilterBar(),
+    emptyState: buildWorksEmptyState(),
+    onSelect: (w) => {
+      blurActiveButton();
+      state.selectedUUID = w.uuid;
+      updateSelectionVisualOnly(w.uuid);
+      updateCurrentNavSelection();
+    },
+    onOpenDetail: (w) => {
+      void setViewMode("details", w.uuid);
+    },
+    onContextMenu: handleWorkContextMenu,
+  });
+}
+
+function renderMasterList(): void {
+  if (state.errorMessage) {
+    masterListEl.replaceChildren(el("div", "inline-error", state.errorMessage));
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  const filterBar = buildActiveFilterBar();
+  if (filterBar) frag.append(filterBar);
+
+  const empty = buildWorksEmptyState();
+  if (empty) {
     frag.append(empty);
     masterListEl.replaceChildren(frag);
     return;
@@ -531,6 +1123,7 @@ function renderMasterList(): void {
       state.selectedUUID === item.uuid ? "master-row selected" : "master-row"
     );
     row.type = "button";
+    row.dataset.uuid = item.uuid;
 
     if (item.coverFile) {
       const img = el("img", "thumb-26");
@@ -563,6 +1156,10 @@ function renderMasterList(): void {
       if (state.selectedUUID === item.uuid) return;
       await flushPendingNotes();
       await selectWork(item.uuid);
+    });
+    row.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      handleWorkContextMenu(e, item);
     });
     frag.append(row);
   }
@@ -1746,6 +2343,7 @@ function buildSeriesSection(work: WorkDetail): HTMLElement {
             state.activeStatus = "all";
           }
           await refreshLibrary(m.work.uuid);
+          pushNavSnapshot();
         });
       }
       list.append(row);
@@ -1772,10 +2370,13 @@ function buildSeriesSection(work: WorkDetail): HTMLElement {
   return sec;
 }
 
-async function selectWork(uuid: string): Promise<void> {
+async function selectWork(uuid: string, skipHistory = false): Promise<void> {
   state.selectedUUID = uuid;
   state.suggestCompleteUUID = null;
   renderMasterList();
+  if (!skipHistory) {
+    pushNavSnapshot();
+  }
   try {
     const detail = await api.getWorkDetail(uuid);
     if (state.selectedUUID === uuid) {
@@ -1832,21 +2433,27 @@ async function refreshLibrary(preferUUID?: string): Promise<void> {
 
     renderSidebar();
     renderStatusTabs();
-    renderMasterList();
+    renderActiveView();
     syncFilterPanelUI();
 
-    if (state.selectedUUID) {
-      state.selectedDetail = await api.getWorkDetail(state.selectedUUID);
+    if (state.viewMode === "details") {
+      if (state.selectedUUID) {
+        state.selectedDetail = await api.getWorkDetail(state.selectedUUID);
+      }
+      renderDetailPane();
+    } else {
+      state.selectedDetail = null;
     }
-    renderDetailPane();
   } catch (err) {
     state.errorMessage =
       err instanceof Error ? err.message : "Không thể tải dữ liệu thư viện.";
     renderSidebar();
     renderStatusTabs();
-    renderMasterList();
+    renderActiveView();
     syncFilterPanelUI();
-    renderDetailPane();
+    if (state.viewMode === "details") {
+      renderDetailPane();
+    }
   }
 }
 
@@ -1864,6 +2471,7 @@ async function init(): Promise<void> {
   }
 
   await refreshLibrary();
+  initNavHistory();
 }
 
 void init();

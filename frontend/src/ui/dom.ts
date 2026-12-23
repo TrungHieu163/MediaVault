@@ -32,7 +32,11 @@ export type IconName =
   | "layers"
   | "refresh"
   | "lock"
-  | "undo";
+  | "undo"
+  | "viewDetails"
+  | "viewList"
+  | "viewGrid"
+  | "check";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -115,6 +119,25 @@ const ICON_PATHS: Record<IconName, string[]> = {
     "M3 7v6h6",
     "M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13",
   ],
+  viewDetails: [
+    "M3 4h18v16H3z",
+    "M9 4v16",
+  ],
+  viewList: [
+    "M8 6h13",
+    "M8 12h13",
+    "M8 18h13",
+    "M3 6h.01",
+    "M3 12h.01",
+    "M3 18h.01",
+  ],
+  viewGrid: [
+    "M3 3h7v7H3z",
+    "M14 3h7v7h-7z",
+    "M3 14h7v7H3z",
+    "M14 14h7v7h-7z",
+  ],
+  check: ["M20 6 9 17l-5-5"],
 };
 
 export function createIcon(name: IconName, size = 14): SVGSVGElement {

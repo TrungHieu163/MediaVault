@@ -3,6 +3,7 @@ export type CategoryFilter = "all" | Category;
 
 export type WorkStatus = "active" | "completed" | "planned" | "dropped";
 export type StatusFilter = "all" | WorkStatus;
+export type ViewMode = "details" | "list" | "grid";
 
 export interface AppPaths {
   baseDir: string;
@@ -30,6 +31,7 @@ export interface WorkSummary {
   coverFile: string;
   source: string;
   creator: string;
+  seriesName: string;
   total: number | null;
   unit: string;
   progress: number;
@@ -445,6 +447,29 @@ export function getIncrementAction(work: WorkDetail): { allowed: boolean; label:
   return {
     allowed: true,
     label: work.unit === "volume" ? "+1 vol" : "+1 chương",
+  };
+}
+
+export function getSummaryIncrementAction(item: WorkSummary): { allowed: boolean; label: string } {
+  if (item.partsTotal > 0) {
+    if (item.partsDone >= item.partsTotal) return { allowed: false, label: "" };
+    return {
+      allowed: true,
+      label: item.category === "game" ? "+1 DLC" : "+1 Vol",
+    };
+  }
+  if (item.category === "game") {
+    return { allowed: false, label: "" };
+  }
+  if (item.total && item.total > 0 && item.progress >= item.total) {
+    return { allowed: false, label: "" };
+  }
+  if (item.category === "anime") {
+    return { allowed: true, label: "+1 tập" };
+  }
+  return {
+    allowed: true,
+    label: item.unit === "volume" ? "+1 vol" : "+1 chương",
   };
 }
 

@@ -9,13 +9,13 @@
 
 .toolbar {
   display: grid;
-  grid-template-columns: auto minmax(220px, 440px) auto;
+  grid-template-columns: auto minmax(180px, 420px) auto;
   align-items: center;
   justify-content: space-between;
   padding: 0 12px;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
-  gap: 14px;
+  gap: 12px;
   user-select: none;
 }
 
@@ -222,4 +222,23 @@
   min-width: 0;
   min-height: 0;
   container-type: inline-size;
+}
+
+/* Chế độ Danh sách & Chế độ Lưới chiếm toàn bộ vùng giữa bên dưới thanh trạng thái */
+.list-view-container {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-main);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.grid-view-container {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-main);
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
 }

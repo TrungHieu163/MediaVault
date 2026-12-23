@@ -17,8 +17,9 @@ type WorkSummary struct {
 	Title     string `json:"title"`
 	Year      *int   `json:"year"`
 	CoverFile string `json:"coverFile"`
-	Source    string `json:"source"`  // "" nếu nhập tay
-	Creator    string `json:"creator"` // tên Studio / Tác giả hiển thị ở Master List
+	Source     string `json:"source"`     // "" nếu nhập tay
+	Creator    string `json:"creator"`    // tên Studio / Tác giả hiển thị ở Master List
+	SeriesName string `json:"seriesName"` // tên Series (nếu có), dùng cho cột Series ở chế độ Danh sách
 	Total      *int   `json:"total"`
 	Unit       string `json:"unit"`
 	Progress   int    `json:"progress"`
@@ -333,6 +334,13 @@ func (s *Store) ListWorks(category, status, creator string) ([]WorkSummary, erro
 				ORDER BY cr.name COLLATE NOCASE ASC
 				LIMIT 1
 			), '') AS primary_creator,
+			COALESCE((
+				SELECT s.name
+				FROM series_members sm
+				JOIN series s ON s.uuid = sm.series_uuid
+				WHERE sm.work_uuid = w.uuid
+				LIMIT 1
+			), '') AS series_name,
 			COALESCE(w.total, ws.total) AS eff_total,
 			COALESCE(w.unit, ws.unit, '') AS eff_unit,
 			w.progress,
@@ -372,6 +380,7 @@ func scanWorkSummaries(rows *sql.Rows) ([]WorkSummary, error) {
 			&item.CoverFile,
 			&item.Source,
 			&item.Creator,
+			&item.SeriesName,
 			&total,
 			&item.Unit,
 			&item.Progress,
@@ -559,6 +568,13 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 					ORDER BY cr.name COLLATE NOCASE ASC
 					LIMIT 1
 				), '') AS primary_creator,
+				COALESCE((
+					SELECT s.name
+					FROM series_members sm
+					JOIN series s ON s.uuid = sm.series_uuid
+					WHERE sm.work_uuid = w.uuid
+					LIMIT 1
+				), '') AS series_name,
 				COALESCE(w.total, ws.total) AS eff_total,
 				COALESCE(w.unit, ws.unit, '') AS eff_unit,
 				w.progress,
@@ -744,6 +760,13 @@ func (s *Store) FindWorksByNormalizedTitle(category, title string) ([]WorkSummar
 				ORDER BY cr.name COLLATE NOCASE ASC
 				LIMIT 1
 			), '') AS primary_creator,
+			COALESCE((
+				SELECT s.name
+				FROM series_members sm
+				JOIN series s ON s.uuid = sm.series_uuid
+				WHERE sm.work_uuid = w.uuid
+				LIMIT 1
+			), '') AS series_name,
 			COALESCE(w.total, ws.total) AS eff_total,
 			COALESCE(w.unit, ws.unit, '') AS eff_unit,
 			w.progress,

@@ -15,6 +15,7 @@ import {
 import { createIcon, el } from "./dom";
 import { openBatchAddModal } from "./batchAddModal";
 import { openSettingsModal } from "./settingsModal";
+import { createTagPicker } from "./tagPicker";
 
 export interface AddModalOptions {
   defaultCategory: Category;
@@ -321,11 +322,8 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   const userTagsGroup = el("div", "field");
   const userTagsLabel = el("label", "field-label", "Tag tự thêm");
   userTagsLabel.htmlFor = "mv-add-user-tags";
-  const userTagsInput = el("input", "input");
-  userTagsInput.id = "mv-add-user-tags";
-  userTagsInput.type = "text";
-  userTagsInput.placeholder = "Cách nhau bằng dấu phẩy (vd: Yêu thích, Đọc lại)";
-  userTagsGroup.append(userTagsLabel, userTagsInput);
+  const userTagPicker = createTagPicker("mv-add-user-tags");
+  userTagsGroup.append(userTagsLabel, userTagPicker.container);
 
   const descGroup = el("div", "field");
   const descLabelEl = el("label", "field-label");
@@ -918,10 +916,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
 
-    const userTags = userTagsInput.value
-      .split(",")
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
+    const userTags = userTagPicker.getTags();
 
     const creators = creatorInput.value
       .split(",")

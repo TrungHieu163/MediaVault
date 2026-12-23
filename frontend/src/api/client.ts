@@ -462,6 +462,7 @@ export interface FilterOptions {
   series: SeriesOption[];
   creators: string[];
   tags: string[];
+  userTags?: string[];
 }
 
 export interface CountsSummary {
@@ -718,6 +719,7 @@ interface WailsAppAPI {
     unit: string
   ) => Promise<ProgressActionResult>;
   SetWorkTotalVolumes: (workUUID: string, totalVol: number) => Promise<ProgressActionResult>;
+  SetWorkTotalChapters: (workUUID: string, totalChapters: number) => Promise<ProgressActionResult>;
   ToggleWorkPart: (
     workUUID: string,
     partUUID: string,
@@ -838,6 +840,8 @@ export const api = {
     getBackend().SetWorkProgress(uuid, progress, unit),
   setWorkTotalVolumes: (uuid: string, totalVol: number) =>
     getBackend().SetWorkTotalVolumes(uuid, totalVol),
+  setWorkTotalChapters: (uuid: string, totalChapters: number) =>
+    getBackend().SetWorkTotalChapters(uuid, totalChapters),
   toggleWorkPart: (uuid: string, partUUID: string, done: boolean) =>
     getBackend().ToggleWorkPart(uuid, partUUID, done),
   addWorkPart: (uuid: string, label: string) => getBackend().AddWorkPart(uuid, label),

@@ -114,14 +114,22 @@ func (s *Store) SetWorkProgress(workUUID string, progress int, unit string) (Pro
 		return ProgressActionResult{}, fmt.Errorf("mục Game dùng checklist DLC, không dùng bộ đếm")
 	}
 
-	if detail.Total != nil && *detail.Total > 0 && progress > *detail.Total {
-		progress = *detail.Total
-	}
-
 	now := time.Now().UTC().Format(time.RFC3339)
 	unit = strings.TrimSpace(unit)
 	if unit != "" && unit != "episode" && unit != "volume" && unit != "chapter" {
 		return ProgressActionResult{}, fmt.Errorf("đơn vị tiến độ không hợp lệ: %q", unit)
+	}
+
+	if detail.Category == "manga" || detail.Category == "novel" {
+		if unit == "chapter" || (unit == "" && detail.Unit == "chapter") {
+			if detail.Chapters != nil && *detail.Chapters > 0 && progress > *detail.Chapters {
+				progress = *detail.Chapters
+			}
+		} else if detail.Total != nil && *detail.Total > 0 && progress > *detail.Total {
+			progress = *detail.Total
+		}
+	} else if detail.Total != nil && *detail.Total > 0 && progress > *detail.Total {
+		progress = *detail.Total
 	}
 
 	if unit != "" {
@@ -135,6 +143,41 @@ func (s *Store) SetWorkProgress(workUUID string, progress int, unit string) (Pro
 	}
 	if err != nil {
 		return ProgressActionResult{}, fmt.Errorf("không cập nhật được tiến độ: %w", err)
+	}
+
+	updated, err := s.GetWorkDetail(workUUID)
+	if err != nil {
+		return ProgressActionResult{}, err
+	}
+	return ProgressActionResult{
+		Detail:          updated,
+		SuggestComplete: shouldSuggestComplete(updated),
+	}, nil
+}
+
+// SetWorkTotalChapters cập nhật trực tiếp tổng số chap cho Manga/Novel ngay từ vùng Tiến độ.
+// Truyền <= 0 để xóa giới hạn tổng số chap.
+func (s *Store) SetWorkTotalChapters(workUUID string, totalChapters int) (ProgressActionResult, error) {
+	if totalChapters < 0 || totalChapters > 99999 {
+		return ProgressActionResult{}, fmt.Errorf("tổng số chap phải nằm trong khoảng 0–99999")
+	}
+	detail, err := s.GetWorkDetail(workUUID)
+	if err != nil {
+		return ProgressActionResult{}, err
+	}
+	if detail.Category != "manga" && detail.Category != "novel" {
+		return ProgressActionResult{}, fmt.Errorf("tổng số chap chỉ áp dụng cho Manga và Novel")
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	var chapVal any
+	if totalChapters > 0 {
+		chapVal = totalChapters
+	}
+	if _, err := s.sqlDB.Exec(`
+		UPDATE works SET chapters = ?, updated_at = ? WHERE uuid = ?
+	`, chapVal, now, workUUID); err != nil {
+		return ProgressActionResult{}, fmt.Errorf("không cập nhật được tổng số chap: %w", err)
 	}
 
 	updated, err := s.GetWorkDetail(workUUID)
@@ -366,7 +409,15 @@ func shouldSuggestComplete(d WorkDetail) bool {
 				return false
 			}
 		}
+		if (d.Category == "manga" || d.Category == "novel") && d.Chapters != nil && *d.Chapters > 0 && d.Progress < *d.Chapters {
+			return false
+		}
 		return true
+	}
+	if d.Category == "manga" || d.Category == "novel" {
+		if d.Chapters != nil && *d.Chapters > 0 {
+			return d.Progress >= *d.Chapters
+		}
 	}
 	return d.Total != nil && *d.Total > 0 && d.Progress >= *d.Total
 }

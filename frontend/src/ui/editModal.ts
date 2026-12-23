@@ -10,6 +10,7 @@ import {
   WorkStatus,
 } from "../api/client";
 import { createIcon, el } from "./dom";
+import { createTagPicker } from "./tagPicker";
 
 export interface EditModalOptions {
   work: WorkDetail;
@@ -253,16 +254,12 @@ export function openEditModal(opts: EditModalOptions): void {
   aliasInput.value = userAliases.join(", ");
   aliasGroup.append(aliasLbl, aliasInput);
 
-  // 5b. Tag tự thêm (màu nhấn riêng, không đè tag từ nguồn)
+  // 5b. Tag tự thêm (màu nhấn riêng, có chọn nhanh từ tag có sẵn)
   const userTagsGroup = el("div", "field");
   const userTagsLbl = el("label", "field-label", "Tag tự thêm");
   userTagsLbl.htmlFor = "mv-edit-user-tags";
-  const userTagsInput = el("input", "input");
-  userTagsInput.id = "mv-edit-user-tags";
-  userTagsInput.type = "text";
-  userTagsInput.placeholder = "Cách nhau bằng dấu phẩy (vd: Yêu thích, Đọc lại)";
-  userTagsInput.value = (work.userTags ?? []).join(", ");
-  userTagsGroup.append(userTagsLbl, userTagsInput);
+  const userTagPicker = createTagPicker("mv-edit-user-tags", work.userTags ?? []);
+  userTagsGroup.append(userTagsLbl, userTagPicker.container);
 
   // 6. Mô tả / Tóm tắt
   const descGroup = el("div", "field");
@@ -439,10 +436,7 @@ export function openEditModal(opts: EditModalOptions): void {
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
 
-    const userTags = userTagsInput.value
-      .split(",")
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
+    const userTags = userTagPicker.getTags();
 
     const creators = creatorInput.value
       .split(",")

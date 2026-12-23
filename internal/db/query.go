@@ -35,6 +35,7 @@ type FilterOptions struct {
 	Series    []SeriesOption `json:"series"`
 	Creators  []string       `json:"creators"`
 	Tags      []string       `json:"tags"`
+	UserTags  []string       `json:"userTags"`
 }
 
 // QueryWorks tìm kiếm, lọc và sắp xếp danh sách tác phẩm theo toàn bộ tiêu chí trong ListWorksFilter.
@@ -242,6 +243,7 @@ func (s *Store) GetFilterOptions() (FilterOptions, error) {
 		Series:    []SeriesOption{},
 		Creators:  []string{},
 		Tags:      []string{},
+		UserTags:  []string{},
 	}
 
 	// 1. Năm phát hành (giảm dần).
@@ -337,6 +339,25 @@ func (s *Store) GetFilterOptions() (FilterOptions, error) {
 		}
 	}
 	tRows.Close()
+
+	// 6. Tag tự thêm của người dùng (origin='user') để ưu tiên gợi ý tick nhanh.
+	utRows, err := s.sqlDB.Query(`
+		SELECT DISTINCT tg.name
+		FROM work_tags wt
+		JOIN tags tg ON tg.id = wt.tag_id
+		WHERE wt.origin = 'user'
+		ORDER BY tg.name COLLATE NOCASE ASC
+	`)
+	if err != nil {
+		return out, fmt.Errorf("không đọc được danh sách tag tự thêm: %w", err)
+	}
+	for utRows.Next() {
+		var name string
+		if err := utRows.Scan(&name); err == nil {
+			out.UserTags = append(out.UserTags, name)
+		}
+	}
+	utRows.Close()
 
 	return out, nil
 }

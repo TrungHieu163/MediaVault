@@ -318,6 +318,11 @@ func (a *App) SetWorkTotalVolumes(workUUID string, totalVol int) (db.ProgressAct
 	return a.store.SetWorkTotalVolumes(workUUID, totalVol)
 }
 
+// SetWorkTotalChapters cập nhật trực tiếp tổng số chap cho Manga/Novel.
+func (a *App) SetWorkTotalChapters(workUUID string, totalChapters int) (db.ProgressActionResult, error) {
+	return a.store.SetWorkTotalChapters(workUUID, totalChapters)
+}
+
 // ToggleWorkPart tick / bỏ tick một Vol hoặc DLC trong checklist.
 func (a *App) ToggleWorkPart(workUUID, partUUID string, done bool) (db.ProgressActionResult, error) {
 	return a.store.ToggleWorkPart(workUUID, partUUID, done)

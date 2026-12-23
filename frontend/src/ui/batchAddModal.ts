@@ -273,6 +273,7 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
   footer.append(footerHintEl, footerActionsEl);
 
   let startSearchBtn: HTMLButtonElement | null = null;
+  let startManualBtn: HTMLButtonElement | null = null;
   let cancelRunBtn: HTMLButtonElement | null = null;
   let confirmAddBtn: HTMLButtonElement | null = null;
 
@@ -330,7 +331,12 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
     if (startSearchBtn) {
       startSearchBtn.disabled = lines.length === 0 || over || needKey;
       startSearchBtn.textContent =
-        lines.length > 0 ? `Tìm kiếm (${lines.length} dòng)` : "Tìm kiếm";
+        lines.length > 0 ? `Tìm từ nguồn (${lines.length} dòng)` : "Tìm từ nguồn";
+    }
+    if (startManualBtn) {
+      startManualBtn.disabled = lines.length === 0 || over;
+      startManualBtn.textContent =
+        lines.length > 0 ? `Nhập thuần tay (${lines.length} dòng)` : "Nhập thuần tay";
     }
   };
 
@@ -745,18 +751,26 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
 
     footerActionsEl.replaceChildren();
     startSearchBtn = null;
+    startManualBtn = null;
     cancelRunBtn = null;
     confirmAddBtn = null;
 
     if (next === "input") {
-      footerHintEl.textContent = "Mỗi dòng 1 tên, tối đa 50 dòng · Tìm xong mới duyệt rồi xác nhận thêm";
+      footerHintEl.textContent =
+        "Mỗi dòng 1 tên, tối đa 50 dòng · Có thể tìm từ nguồn hoặc nhập thuần tay (offline)";
       const cancelBtn = el("button", "btn btn-ghost", "Đóng");
       cancelBtn.type = "button";
       cancelBtn.addEventListener("click", handleClose);
-      startSearchBtn = el("button", "btn btn-primary", "Tìm kiếm");
+
+      startManualBtn = el("button", "btn btn-ghost", "Nhập thuần tay");
+      startManualBtn.type = "button";
+      startManualBtn.title = "Không gọi API — đi thẳng sang bảng duyệt để thêm hàng loạt thủ công";
+      startManualBtn.addEventListener("click", () => startPureManualReview());
+
+      startSearchBtn = el("button", "btn btn-primary", "Tìm từ nguồn");
       startSearchBtn.type = "button";
       startSearchBtn.addEventListener("click", () => void runBatchSearch());
-      footerActionsEl.append(cancelBtn, startSearchBtn);
+      footerActionsEl.append(cancelBtn, startManualBtn, startSearchBtn);
       syncInputStageControls();
       textarea.focus();
       return;
@@ -853,6 +867,40 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
         playedPlatforms: new Set<string>(bulkGamePlatforms),
       };
     });
+  };
+
+  const startPureManualReview = () => {
+    inputErrorEl.hidden = true;
+    const lines = parseInputLines(textarea.value);
+    if (lines.length === 0) {
+      inputErrorEl.textContent = "Vui lòng dán ít nhất 1 tên tác phẩm.";
+      inputErrorEl.hidden = false;
+      return;
+    }
+    if (lines.length > MAX_BATCH_LINES) {
+      inputErrorEl.textContent = `Chỉ hỗ trợ tối đa ${MAX_BATCH_LINES} dòng mỗi lần (bạn đang nhập ${lines.length} dòng).`;
+      inputErrorEl.hidden = false;
+      return;
+    }
+
+    searchWasCanceled = false;
+    bulkGamePlatforms = new Set<string>();
+    removedCount = 0;
+    reviewRows = lines.map((line, i) => ({
+      index: i,
+      query: line,
+      results: [],
+      searchError: "",
+      canceled: false,
+      selectedIdx: 0,
+      action: "manual",
+      status: defaultStatus,
+      manualTitle: line,
+      playedPlatforms: new Set<string>(),
+    }));
+    reviewErrorEl.hidden = true;
+    reviewCanceledNote.hidden = true;
+    setStage("review");
   };
 
   const runBatchSearch = async () => {

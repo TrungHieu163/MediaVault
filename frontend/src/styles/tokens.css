@@ -1,5 +1,8 @@
-/* Design Tokens theo docs/UI.md — Dark Mode mặc định */
-:root {
+/* Design Tokens theo docs/UI.md — Dark Mode mặc định + Light Mode + Màu nhấn Xanh thép / Cam gạch */
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
   --bg-main: #141416;
   --bg-panel: #19191C;
   --bg-elev: #212125;
@@ -10,13 +13,18 @@
   --text-main: #E6E6EA;
   --text-sub: #ABABB5;
   --text-mute: #90909A;
+  --text-danger: #E2A3A3;
+  --text-ok: #5BA87A;
+  --scrollbar-hover: #3A3A42;
 
+  /* Màu nhấn mặc định: Xanh thép */
   --accent: #4C82F7;
   --accent-hover: #3B70E6;
   --accent-fill: #3566D6;
   --accent-fill-hover: #2F5BC4;
   --accent-selected: #252A34;
 
+  /* 4 chấm màu trạng thái cố định (không đổi theo màu nhấn) */
   --status-active: #5BA87A;
   --status-completed: #4C82F7;
   --status-planned: #B8955A;
@@ -24,6 +32,40 @@
 
   --font-ui: "Be Vietnam Pro", "Segoe UI", "Yu Gothic UI", "Meiryo", sans-serif;
   --font-mono: "JetBrains Mono", Consolas, monospace;
+}
+
+/* Light Mode — chính xác bảng màu trong docs/UI.md */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-main: #F4F4F2;
+  --bg-panel: #FAFAFA;
+  --bg-elev: #EAEAE7;
+  --bg-hover: #E3E3DF;
+  --border: #DCDCD8;
+  --border-sub: #E8E8E4;
+
+  --text-main: #1B1B1E;
+  --text-sub: #4E4E57;
+  --text-mute: #62626B;
+  --text-danger: #A63434;
+  --text-ok: #2B7A4B;
+  --scrollbar-hover: #B8B8B2;
+
+  --accent-selected: #E8EEF9;
+}
+
+/* Màu nhấn tùy chọn: Cam gạch */
+:root[data-accent="orange"] {
+  --accent: #D96B43;
+  --accent-hover: #C55D37;
+  --accent-fill: #B0502C;
+  --accent-fill-hover: #98431F;
+  --accent-selected: #2F2522;
+}
+
+:root[data-theme="light"][data-accent="orange"] {
+  --accent-selected: #F5E8E3;
 }
 
 * {
@@ -49,7 +91,7 @@
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3A3A42;
+  background: var(--scrollbar-hover);
 }
 
 html,

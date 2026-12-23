@@ -517,6 +517,29 @@ func (a *App) SaveRAWGAPIKey(apiKey string) (SettingsInfo, error) {
 	return a.GetSettings()
 }
 
+// SaveAppearance lưu chế độ giao diện (dark/light) và màu nhấn (blue/orange) vào data/config.json.
+func (a *App) SaveAppearance(theme, accent string) (SettingsInfo, error) {
+	t := strings.ToLower(strings.TrimSpace(theme))
+	if t != "dark" && t != "light" {
+		return SettingsInfo{}, fmt.Errorf("chế độ giao diện không hợp lệ: %q", theme)
+	}
+	ac := strings.ToLower(strings.TrimSpace(accent))
+	if ac != "blue" && ac != "orange" {
+		return SettingsInfo{}, fmt.Errorf("màu nhấn không hợp lệ: %q", accent)
+	}
+
+	cfg, err := config.Load(a.paths.ConfigPath)
+	if err != nil {
+		cfg = config.Default()
+	}
+	cfg.Theme = t
+	cfg.Accent = ac
+	if err := config.Save(a.paths.ConfigPath, cfg); err != nil {
+		return SettingsInfo{}, err
+	}
+	return a.GetSettings()
+}
+
 // TestRAWGAPIKey kiểm tra kết nối RAWG với API key người dùng đang nhập (không cần lưu trước).
 func (a *App) TestRAWGAPIKey(apiKey string) error {
 	ctx, cancel := context.WithTimeout(a.requestContext(), 15*time.Second)

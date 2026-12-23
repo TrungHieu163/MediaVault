@@ -4,6 +4,8 @@ export type CategoryFilter = "all" | Category;
 export type WorkStatus = "active" | "completed" | "planned" | "dropped";
 export type StatusFilter = "all" | WorkStatus;
 export type ViewMode = "details" | "list" | "grid";
+export type ThemeMode = "dark" | "light";
+export type AccentColor = "blue" | "orange";
 
 export interface AppPaths {
   baseDir: string;
@@ -648,6 +650,7 @@ interface WailsAppAPI {
   AddWorkFromSource: (req: AddFromSourceRequest) => Promise<WorkDetail>;
   GetSettings: () => Promise<SettingsInfo>;
   SaveRAWGAPIKey: (apiKey: string) => Promise<SettingsInfo>;
+  SaveAppearance: (theme: string, accent: string) => Promise<SettingsInfo>;
   TestRAWGAPIKey: (apiKey: string) => Promise<void>;
   PreviewAttachSource: (
     workUUID: string,
@@ -751,6 +754,8 @@ export const api = {
   addWorkFromSource: (req: AddFromSourceRequest) => getBackend().AddWorkFromSource(req),
   getSettings: () => getBackend().GetSettings(),
   saveRAWGAPIKey: (apiKey: string) => getBackend().SaveRAWGAPIKey(apiKey),
+  saveAppearance: (theme: ThemeMode, accent: AccentColor) =>
+    getBackend().SaveAppearance(theme, accent),
   testRAWGAPIKey: (apiKey: string) => getBackend().TestRAWGAPIKey(apiKey),
   previewAttachSource: (workUUID: string, sourceName: string, sourceID: string) =>
     getBackend().PreviewAttachSource(workUUID, sourceName, sourceID),

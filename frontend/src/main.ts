@@ -3,6 +3,7 @@ import "./styles/layout.css";
 import "./styles/components.css";
 
 import {
+  AccentColor,
   api,
   CATEGORIES,
   Category,
@@ -24,6 +25,7 @@ import {
   STATUS_IDS,
   StatusFilter,
   statusLabel,
+  ThemeMode,
   ViewMode,
   WorkDetail,
   WorkStatus,
@@ -126,6 +128,34 @@ let detailPaneEl: HTMLElement;
 let listViewEl: HTMLElement;
 let gridViewEl: HTMLElement;
 let filterPanelEl: HTMLElement;
+let themeToggleBtnEl: HTMLButtonElement;
+
+let currentTheme: ThemeMode = "dark";
+let currentAccent: AccentColor = "blue";
+
+function syncThemeToggleButton(): void {
+  if (!themeToggleBtnEl) return;
+  const isLight = currentTheme === "light";
+  themeToggleBtnEl.replaceChildren(
+    createIcon(isLight ? "moon" : "sun", 14),
+    el("span", undefined, isLight ? "Chế độ tối" : "Chế độ sáng")
+  );
+  themeToggleBtnEl.title = isLight ? "Chuyển sang Dark Mode" : "Chuyển sang Light Mode";
+}
+
+function applyAppearance(theme: ThemeMode, accent: AccentColor): void {
+  currentTheme = theme === "light" ? "light" : "dark";
+  currentAccent = accent === "orange" ? "orange" : "blue";
+  document.documentElement.dataset.theme = currentTheme;
+  document.documentElement.dataset.accent = currentAccent;
+  try {
+    window.localStorage.setItem("mv_theme", currentTheme);
+    window.localStorage.setItem("mv_accent", currentAccent);
+  } catch {
+    // Bỏ qua nếu localStorage bị hạn chế.
+  }
+  syncThemeToggleButton();
+}
 
 let searchDebounceTimer: number | undefined;
 let keyNavSelectTimer: number | undefined;
@@ -433,10 +463,28 @@ function buildShell(root: HTMLElement): void {
   settingsBtn.type = "button";
   settingsBtn.append(createIcon("settings", 14), el("span", undefined, "Cài đặt"));
   settingsBtn.addEventListener("click", () => {
-    openSettingsModal();
+    openSettingsModal({
+      onAppearanceChange: (theme, accent) => {
+        applyAppearance(theme, accent);
+      },
+    });
   });
 
-  sidebarFooter.append(refreshGroupBtn, backupBtn, settingsBtn);
+  themeToggleBtnEl = el("button", "sidebar-action");
+  themeToggleBtnEl.type = "button";
+  syncThemeToggleButton();
+  themeToggleBtnEl.addEventListener("click", async () => {
+    themeToggleBtnEl.blur();
+    const nextTheme: ThemeMode = currentTheme === "dark" ? "light" : "dark";
+    applyAppearance(nextTheme, currentAccent);
+    try {
+      await api.saveAppearance(nextTheme, currentAccent);
+    } catch {
+      // Giữ giao diện đã chọn nếu ghi file lỗi tạm thời.
+    }
+  });
+
+  sidebarFooter.append(refreshGroupBtn, backupBtn, settingsBtn, themeToggleBtnEl);
 
   sidebar.append(sidebarNavEl, sidebarFooter);
 
@@ -2460,12 +2508,26 @@ async function refreshLibrary(preferUUID?: string): Promise<void> {
 async function init(): Promise<void> {
   const root = document.getElementById("app");
   if (!root) return;
+
+  // Áp dụng nhanh theme/accent lưu tạm trước khi tải config.json để tránh chớp màu.
+  try {
+    const cachedTheme = window.localStorage.getItem("mv_theme") === "light" ? "light" : "dark";
+    const cachedAccent = window.localStorage.getItem("mv_accent") === "orange" ? "orange" : "blue";
+    applyAppearance(cachedTheme, cachedAccent);
+  } catch {
+    applyAppearance("dark", "blue");
+  }
+
   buildShell(root);
 
   try {
-    const info = await api.getAppInfo();
+    const [info, settings] = await Promise.all([api.getAppInfo(), api.getSettings()]);
     state.version = info.version;
     versionBadgeEl.textContent = `v${info.version}`;
+    applyAppearance(
+      settings.theme === "light" ? "light" : "dark",
+      settings.accent === "orange" ? "orange" : "blue"
+    );
   } catch {
     // Tiếp tục thử tải thư viện để báo lỗi rõ ràng nếu thiếu cầu nối Wails.
   }

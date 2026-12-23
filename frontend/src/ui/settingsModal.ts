@@ -1,8 +1,9 @@
-import { api, SettingsInfo } from "../api/client";
+import { AccentColor, api, SettingsInfo, ThemeMode } from "../api/client";
 import { createIcon, el } from "./dom";
 
 export interface SettingsModalOptions {
   onSaved?: (info: SettingsInfo) => void;
+  onAppearanceChange?: (theme: ThemeMode, accent: AccentColor) => void;
 }
 
 export function openSettingsModal(opts: SettingsModalOptions = {}): void {
@@ -79,6 +80,69 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
 
   rawgSec.append(keyField, guideLine, testStatus);
 
+  // === Mục Giao diện (Dark / Light & Màu nhấn) ===
+  const appearanceSec = el("section", "settings-section");
+  appearanceSec.append(el("h3", "panel-block-title", "Giao diện & Màu nhấn"));
+
+  const appGrid = el("div", "appearance-grid");
+
+  let selectedTheme: ThemeMode =
+    document.documentElement.dataset.theme === "light" ? "light" : "dark";
+  let selectedAccent: AccentColor =
+    document.documentElement.dataset.accent === "orange" ? "orange" : "blue";
+
+  const themeGroup = el("div", "appearance-group");
+  themeGroup.append(el("span", "field-label", "Chế độ hiển thị"));
+  const themeOpts = el("div", "appearance-options");
+  const darkBtn = el("button", "appearance-btn");
+  darkBtn.type = "button";
+  darkBtn.append(createIcon("moon", 13), el("span", undefined, "Tối"));
+  const lightBtn = el("button", "appearance-btn");
+  lightBtn.type = "button";
+  lightBtn.append(createIcon("sun", 13), el("span", undefined, "Sáng"));
+  themeOpts.append(darkBtn, lightBtn);
+  themeGroup.append(themeOpts);
+
+  const accentGroup = el("div", "appearance-group");
+  accentGroup.append(el("span", "field-label", "Màu nhấn"));
+  const accentOpts = el("div", "appearance-options");
+  const blueBtn = el("button", "appearance-btn");
+  blueBtn.type = "button";
+  blueBtn.append(el("span", "color-swatch color-swatch-blue"), el("span", undefined, "Xanh thép"));
+  const orangeBtn = el("button", "appearance-btn");
+  orangeBtn.type = "button";
+  orangeBtn.append(el("span", "color-swatch color-swatch-orange"), el("span", undefined, "Cam gạch"));
+  accentOpts.append(blueBtn, orangeBtn);
+  accentGroup.append(accentOpts);
+
+  appGrid.append(themeGroup, accentGroup);
+  appearanceSec.append(appGrid);
+
+  const syncAppearanceBtns = () => {
+    darkBtn.classList.toggle("active", selectedTheme === "dark");
+    lightBtn.classList.toggle("active", selectedTheme === "light");
+    blueBtn.classList.toggle("active", selectedAccent === "blue");
+    orangeBtn.classList.toggle("active", selectedAccent === "orange");
+  };
+  syncAppearanceBtns();
+
+  const applyAndSaveAppearance = async (theme: ThemeMode, accent: AccentColor) => {
+    selectedTheme = theme;
+    selectedAccent = accent;
+    syncAppearanceBtns();
+    opts.onAppearanceChange?.(theme, accent);
+    try {
+      await api.saveAppearance(theme, accent);
+    } catch (err) {
+      setStatus("error", err instanceof Error ? err.message : "Không lưu được giao diện.");
+    }
+  };
+
+  darkBtn.addEventListener("click", () => void applyAndSaveAppearance("dark", selectedAccent));
+  lightBtn.addEventListener("click", () => void applyAndSaveAppearance("light", selectedAccent));
+  blueBtn.addEventListener("click", () => void applyAndSaveAppearance(selectedTheme, "blue"));
+  orangeBtn.addEventListener("click", () => void applyAndSaveAppearance(selectedTheme, "orange"));
+
   // === Mục Thông tin ứng dụng ===
   const aboutSec = el("section", "settings-section");
   aboutSec.append(el("h3", "panel-block-title", "Thông tin ứng dụng"));
@@ -96,7 +160,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
   );
   aboutSec.append(infoKv);
 
-  body.append(rawgSec, aboutSec);
+  body.append(rawgSec, appearanceSec, aboutSec);
 
   const footer = el("div", "modal-footer");
   const hint = el("span", "modal-footer-hint", "AniList (Anime, Manga, Novel) không cần API key");
@@ -123,6 +187,9 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
     try {
       const info = await api.getSettings();
       keyInput.value = info.rawgApiKey;
+      selectedTheme = info.theme === "light" ? "light" : "dark";
+      selectedAccent = info.accent === "orange" ? "orange" : "blue";
+      syncAppearanceBtns();
       verDd.textContent = `v${info.version}`;
       dataDd.textContent = info.dataDir;
       cfgDd.textContent = info.configPath;

@@ -36,7 +36,9 @@ export type IconName =
   | "viewDetails"
   | "viewList"
   | "viewGrid"
-  | "check";
+  | "check"
+  | "sun"
+  | "moon";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -138,6 +140,18 @@ const ICON_PATHS: Record<IconName, string[]> = {
     "M14 14h7v7h-7z",
   ],
   check: ["M20 6 9 17l-5-5"],
+  sun: [
+    "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
+    "M12 2v2",
+    "M12 20v2",
+    "m4.93 4.93 1.41 1.41",
+    "m17.66 17.66 1.41 1.41",
+    "M2 12h2",
+    "M20 12h2",
+    "m6.34 17.66-1.41 1.41",
+    "m19.07 4.93-1.41 1.41",
+  ],
+  moon: ["M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"],
 };
 
 export function createIcon(name: IconName, size = 14): SVGSVGElement {

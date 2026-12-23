@@ -65,7 +65,7 @@
 .btn-ghost-danger:hover:not(:disabled) {
   background: var(--bg-hover);
   border-color: var(--status-dropped);
-  color: #E2A3A3;
+  color: var(--text-danger);
 }
 
 .icon-btn {
@@ -418,7 +418,7 @@
 
 .link-error {
   font-size: 11.5px;
-  color: #E2A3A3;
+  color: var(--text-danger);
 }
 
 /* Ghi chú cá nhân tự lưu */
@@ -439,7 +439,7 @@
 }
 
 .notes-status.error {
-  color: #E2A3A3;
+  color: var(--text-danger);
 }
 
 .notes-textarea {
@@ -1104,13 +1104,13 @@
 }
 
 .settings-status-ok {
-  border-color: #5BA87A;
-  color: #5BA87A;
+  border-color: var(--status-active);
+  color: var(--text-ok);
 }
 
 .settings-status-error {
   border-color: var(--status-dropped);
-  color: #E2A3A3;
+  color: var(--text-danger);
 }
 
 .settings-status-info {
@@ -2157,7 +2157,7 @@
   border-radius: 3px;
   border: 1px solid var(--status-dropped);
   background: var(--bg-main);
-  color: #E2A3A3;
+  color: var(--text-danger);
   font-size: 12px;
 }
 
@@ -2220,7 +2220,7 @@
 
 .detail-inline-notice.error {
   border-color: var(--status-dropped);
-  color: #E2A3A3;
+  color: var(--text-danger);
 }
 
 .locked-section-head {
@@ -2484,13 +2484,13 @@
 }
 
 .refresh-result-row.fail .refresh-result-badge {
-  color: #E2A3A3;
+  color: var(--text-danger);
 }
 
 .refresh-result-err {
   margin-top: 3px;
   font-size: 11px;
-  color: #E2A3A3;
+  color: var(--text-danger);
 }
 
 /* Bước 14: Cụm chuyển 3 chế độ xem (Chi tiết · Danh sách · Lưới) */
@@ -2855,7 +2855,7 @@
 }
 
 .ctx-item.danger {
-  color: #E2A3A3;
+  color: var(--text-danger);
 }
 
 .ctx-item.danger:hover {
@@ -3042,4 +3042,75 @@
 .merge-conflict-meta {
   font-size: 10.5px;
   color: var(--text-sub);
+}
+
+/* Bước 16: Cài đặt Giao diện (Dark/Light & Màu nhấn) */
+.appearance-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.appearance-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.appearance-options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.appearance-btn {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--bg-main);
+  color: var(--text-sub);
+  font-family: inherit;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.appearance-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-main);
+}
+
+.appearance-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-selected);
+  color: var(--text-main);
+  font-weight: 500;
+}
+
+.color-swatch {
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.color-swatch-blue {
+  background: #4C82F7;
+}
+
+.color-swatch-orange {
+  background: #D96B43;
+}
+
+:root[data-theme="light"] .ctx-menu,
+:root[data-theme="light"] .modal {
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+}
+
+:root[data-theme="light"] .modal-backdrop {
+  background: rgba(20, 20, 22, 0.38);
 }

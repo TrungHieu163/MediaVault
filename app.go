@@ -40,9 +40,12 @@ type CreateManualRequest struct {
 	Title        string   `json:"title"`
 	Year         *int     `json:"year"`
 	Total        *int     `json:"total"`
+	Chapters     *int     `json:"chapters"`
+	Unit         string   `json:"unit"`
 	Description  string   `json:"description"`
 	CoverDataURL string   `json:"coverDataUrl"`
 	Aliases      []string `json:"aliases"`
+	UserTags     []string `json:"userTags"`
 	Creators     []string `json:"creators"`
 	Platforms    []string `json:"platforms"`
 }
@@ -54,10 +57,13 @@ type UpdateWorkRequest struct {
 	Title        string   `json:"title"`
 	Year         *int     `json:"year"`
 	Total        *int     `json:"total"`
+	Chapters     *int     `json:"chapters"`
+	Unit         string   `json:"unit"`
 	Description  string   `json:"description"`
 	CoverAction  string   `json:"coverAction"` // "keep" | "replace" | "clear"
 	CoverDataURL string   `json:"coverDataUrl"`
 	Aliases      []string `json:"aliases"`
+	UserTags     []string `json:"userTags"`
 	Creators     []string `json:"creators"`
 	Platforms    []string `json:"platforms"`
 }
@@ -229,9 +235,12 @@ func (a *App) CreateManualWork(req CreateManualRequest) (db.WorkDetail, error) {
 		Title:       req.Title,
 		Year:        req.Year,
 		Total:       req.Total,
+		Chapters:    req.Chapters,
+		Unit:        req.Unit,
 		Description: req.Description,
 		CoverFile:   coverFile,
 		Aliases:     req.Aliases,
+		UserTags:    req.UserTags,
 		Creators:    req.Creators,
 		Platforms:   req.Platforms,
 	})
@@ -263,10 +272,13 @@ func (a *App) UpdateWork(req UpdateWorkRequest) (db.WorkDetail, error) {
 		Title:       req.Title,
 		Year:        req.Year,
 		Total:       req.Total,
+		Chapters:    req.Chapters,
+		Unit:        req.Unit,
 		Description: req.Description,
 		CoverAction: req.CoverAction,
 		CoverFile:   newCoverFile,
 		Aliases:     req.Aliases,
+		UserTags:    req.UserTags,
 		Creators:    req.Creators,
 		Platforms:   req.Platforms,
 	})
@@ -381,6 +393,16 @@ func (a *App) DeleteWorkLink(workUUID, linkUUID string) ([]db.LinkItem, error) {
 	return a.store.DeleteWorkLink(workUUID, linkUUID)
 }
 
+// AddWorkUserTag thêm một tag tự đặt (origin='user') vào tác phẩm.
+func (a *App) AddWorkUserTag(workUUID, tagName string) ([]string, error) {
+	return a.store.AddWorkUserTag(workUUID, tagName)
+}
+
+// RemoveWorkUserTag xóa một tag tự đặt (origin='user') khỏi tác phẩm.
+func (a *App) RemoveWorkUserTag(workUUID, tagName string) ([]string, error) {
+	return a.store.RemoveWorkUserTag(workUUID, tagName)
+}
+
 // DeleteWork xóa tác phẩm, ghi nhận vào deleted_works và dọn ảnh bìa cục bộ.
 func (a *App) DeleteWork(workUUID string) error {
 	covers, err := a.store.DeleteWork(workUUID)
@@ -412,6 +434,30 @@ func (a *App) SearchSource(category, query string) ([]sources.SearchItem, error)
 	return a.searchSourceCtx(ctx, category, query)
 }
 
+type creatorSearcher interface {
+	SearchByCreator(ctx context.Context, category, creator string) ([]sources.SearchItem, error)
+}
+
+// SearchSourceByCreator tìm tác phẩm từ nguồn theo tên Studio (Game/Anime) hoặc Tác giả (Manga/Novel).
+func (a *App) SearchSourceByCreator(category, creator string) ([]sources.SearchItem, error) {
+	ctx, cancel := context.WithTimeout(a.requestContext(), 25*time.Second)
+	defer cancel()
+
+	adapter, err := a.adapterForCategory(category)
+	if err != nil {
+		return nil, err
+	}
+	cs, ok := adapter.(creatorSearcher)
+	if !ok {
+		return nil, fmt.Errorf("nguồn %s chưa hỗ trợ tìm theo Studio / tác giả", adapter.Name())
+	}
+	items, err := cs.SearchByCreator(ctx, category, creator)
+	if err != nil {
+		return nil, err
+	}
+	return a.annotateSearchItems(adapter.Name(), category, items)
+}
+
 func (a *App) searchSourceCtx(ctx context.Context, category, query string) ([]sources.SearchItem, error) {
 	adapter, err := a.adapterForCategory(category)
 	if err != nil {
@@ -422,6 +468,10 @@ func (a *App) searchSourceCtx(ctx context.Context, category, query string) ([]so
 	if err != nil {
 		return nil, err
 	}
+	return a.annotateSearchItems(adapter.Name(), category, items)
+}
+
+func (a *App) annotateSearchItems(sourceName, category string, items []sources.SearchItem) ([]sources.SearchItem, error) {
 	if len(items) == 0 {
 		return items, nil
 	}
@@ -430,7 +480,7 @@ func (a *App) searchSourceCtx(ctx context.Context, category, query string) ([]so
 	for i, it := range items {
 		ids[i] = it.SourceID
 	}
-	existingMap, err := a.store.GetExistingSourceIDs(adapter.Name(), category, ids)
+	existingMap, err := a.store.GetExistingSourceIDs(sourceName, category, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -506,6 +556,7 @@ func (a *App) addWorkFromSourceCtx(ctx context.Context, req AddFromSourceRequest
 		CoverURL:        data.CoverURL,
 		SiteURL:         data.SiteURL,
 		Total:           data.Total,
+		Chapters:        data.Chapters,
 		Unit:            data.Unit,
 		Aliases:         data.Aliases,
 		Tags:            data.Tags,
@@ -611,14 +662,14 @@ func (a *App) SaveRAWGAPIKey(apiKey string) (SettingsInfo, error) {
 	return a.GetSettings()
 }
 
-// SaveAppearance lưu chế độ giao diện (dark/light) và màu nhấn (blue/orange) vào data/config.json.
+// SaveAppearance lưu chế độ giao diện (dark/light) và màu nhấn (blue/orange/#RRGGBB) vào data/config.json.
 func (a *App) SaveAppearance(theme, accent string) (SettingsInfo, error) {
 	t := strings.ToLower(strings.TrimSpace(theme))
 	if t != "dark" && t != "light" {
 		return SettingsInfo{}, fmt.Errorf("chế độ giao diện không hợp lệ: %q", theme)
 	}
-	ac := strings.ToLower(strings.TrimSpace(accent))
-	if ac != "blue" && ac != "orange" {
+	ac, ok := config.NormalizeAccent(accent)
+	if !ok {
 		return SettingsInfo{}, fmt.Errorf("màu nhấn không hợp lệ: %q", accent)
 	}
 
@@ -884,6 +935,7 @@ func (a *App) AttachSourceToWork(req AttachSourceRequest) (db.WorkDetail, error)
 		CoverURL:    data.CoverURL,
 		SiteURL:     data.SiteURL,
 		Total:       data.Total,
+		Chapters:    data.Chapters,
 		Unit:        data.Unit,
 		Aliases:     data.Aliases,
 		Tags:        data.Tags,
@@ -1233,6 +1285,7 @@ func (a *App) refreshSingleRef(ctx context.Context, ref db.SourceRefInfo) (db.Wo
 		CoverURL:    data.CoverURL,
 		SiteURL:     data.SiteURL,
 		Total:       data.Total,
+		Chapters:    data.Chapters,
 		Unit:        data.Unit,
 		Aliases:     data.Aliases,
 		Tags:        data.Tags,

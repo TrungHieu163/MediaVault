@@ -13,6 +13,7 @@ type ListWorksFilter struct {
 	Source          string   `json:"source"`          // "" | "anilist" | "rawg" | "manual"
 	ManualOnly      bool     `json:"manualOnly"`      // chỉ hiện tác phẩm chưa gắn nguồn
 	HasLockedFields bool     `json:"hasLockedFields"` // chỉ hiện tác phẩm có nguồn và có ít nhất 1 trường bị sửa đè (khóa)
+	MissingCover    bool     `json:"missingCover"`    // chỉ hiện tác phẩm chưa có ảnh bìa
 	Year            *int     `json:"year"`
 	Platform        string   `json:"platform"` // hệ máy đã tick chơi (played = 1)
 	SeriesUUID      string   `json:"seriesUuid"`
@@ -57,7 +58,7 @@ func (s *Store) QueryWorks(f ListWorksFilter) ([]WorkSummary, error) {
 		args = append(args, f.Status)
 	}
 
-	// Tìm kiếm theo tên chính, tên gốc tiếng Nhật và toàn bộ tên phụ (kể cả gõ không dấu).
+	// Tìm kiếm theo tên chính, tên gốc tiếng Nhật, tên phụ và Studio / Tác giả (kể cả gõ không dấu).
 	if rawQ := strings.TrimSpace(f.Query); rawQ != "" {
 		normQ := NormalizeSearch(rawQ)
 		lowerQ := strings.ToLower(rawQ)
@@ -71,8 +72,16 @@ func (s *Store) QueryWorks(f ListWorksFilter) ([]WorkSummary, error) {
 				WHERE a.work_uuid = w.uuid
 				  AND (a.search LIKE ? ESCAPE '\' OR LOWER(a.name) LIKE ? ESCAPE '\')
 			)
+			OR EXISTS (
+				SELECT 1
+				FROM work_creators wc
+				JOIN creators cr ON cr.id = wc.creator_id
+				WHERE wc.work_uuid = w.uuid
+				  AND wc.origin = CASE WHEN w.creators_locked = 1 OR ws.work_uuid IS NULL THEN 'user' ELSE 'source' END
+				  AND (cr.search LIKE ? ESCAPE '\' OR LOWER(cr.name) LIKE ? ESCAPE '\')
+			)
 		)`)
-		args = append(args, likeNorm, likeRaw, likeNorm, likeRaw)
+		args = append(args, likeNorm, likeRaw, likeNorm, likeRaw, likeNorm, likeRaw)
 	}
 
 	// Lọc theo nguồn hoặc chỉ nhập tay.
@@ -96,6 +105,10 @@ func (s *Store) QueryWorks(f ListWorksFilter) ([]WorkSummary, error) {
 				OR w.creators_locked = 1
 			)
 		)`)
+	}
+
+	if f.MissingCover {
+		where = append(where, `COALESCE(w.cover_file, ws.cover_file, '') = ''`)
 	}
 
 	if f.Year != nil && *f.Year > 0 {
@@ -150,7 +163,10 @@ func (s *Store) QueryWorks(f ListWorksFilter) ([]WorkSummary, error) {
 			FROM work_tags wt
 			JOIN tags tg ON tg.id = wt.tag_id
 			WHERE wt.work_uuid = w.uuid
-			  AND wt.origin = CASE WHEN w.tags_locked = 1 OR ws.work_uuid IS NULL THEN 'user' ELSE 'source' END
+			  AND (
+				wt.origin = 'user'
+				OR (wt.origin = 'source' AND w.tags_locked = 0 AND ws.work_uuid IS NOT NULL)
+			  )
 			  AND tg.name = ? COLLATE NOCASE
 		)`)
 		args = append(args, tName)
@@ -298,13 +314,16 @@ func (s *Store) GetFilterOptions() (FilterOptions, error) {
 	}
 	cRows.Close()
 
-	// 5. Thể loại / Tag đang có hiệu lực trên ít nhất 1 tác phẩm.
+	// 5. Thể loại / Tag đang có hiệu lực trên ít nhất 1 tác phẩm (cả tag nguồn và tag tự thêm).
 	tRows, err := s.sqlDB.Query(`
 		SELECT DISTINCT tg.name
 		FROM works w
 		LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
 		JOIN work_tags wt ON wt.work_uuid = w.uuid
-			AND wt.origin = CASE WHEN w.tags_locked = 1 OR ws.work_uuid IS NULL THEN 'user' ELSE 'source' END
+			AND (
+				wt.origin = 'user'
+				OR (wt.origin = 'source' AND w.tags_locked = 0 AND ws.work_uuid IS NOT NULL)
+			)
 		JOIN tags tg ON tg.id = wt.tag_id
 		ORDER BY tg.name COLLATE NOCASE ASC
 	`)

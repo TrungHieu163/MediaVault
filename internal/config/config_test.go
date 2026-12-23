@@ -55,3 +55,23 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 		t.Fatalf("auto-backup fields roundtrip mismatch: %+v", got)
 	}
 }
+
+func TestNormalizeAccent(t *testing.T) {
+	valid := map[string]string{
+		"blue":      "blue",
+		"ORANGE":    "orange",
+		"#4c82f7":   "#4C82F7",
+		" #2EA89C ": "#2EA89C",
+	}
+	for in, want := range valid {
+		got, ok := NormalizeAccent(in)
+		if !ok || got != want {
+			t.Errorf("NormalizeAccent(%q) = (%q, %v), want (%q, true)", in, got, ok, want)
+		}
+	}
+	for _, bad := range []string{"", "red", "#fff", "#GGGGGG", "4C82F7", "#1234567"} {
+		if _, ok := NormalizeAccent(bad); ok {
+			t.Errorf("NormalizeAccent(%q) expected invalid", bad)
+		}
+	}
+}

@@ -98,6 +98,18 @@ func TestQueryWorksSearchFilterAndSort(t *testing.T) {
 	if err != nil || len(res) != 1 || res[0].UUID != frieren.UUID {
 		t.Fatalf("Japanese alias search failed: got %+v err=%v", res, err)
 	}
+	res, err = store.QueryWorks(ListWorksFilter{Query: "madhouse"})
+	if err != nil || len(res) != 1 || res[0].UUID != frieren.UUID {
+		t.Fatalf("Studio search (Madhouse) failed: got %+v err=%v", res, err)
+	}
+	res, err = store.QueryWorks(ListWorksFilter{Query: "atlus"})
+	if err != nil || len(res) != 1 || res[0].UUID != p3r.UUID {
+		t.Fatalf("Studio search (Atlus) failed: got %+v err=%v", res, err)
+	}
+	res, err = store.QueryWorks(ListWorksFilter{Query: "eiichiro"})
+	if err != nil || len(res) != 1 || res[0].UUID != manual.UUID {
+		t.Fatalf("Author search (Eiichiro Oda) failed: got %+v err=%v", res, err)
+	}
 
 	// --- Test lọc Nguồn, Chỉ nhập tay, Có trường đã khóa ---
 	res, err = store.QueryWorks(ListWorksFilter{ManualOnly: true})

@@ -5,7 +5,7 @@ export type WorkStatus = "active" | "completed" | "planned" | "dropped";
 export type StatusFilter = "all" | WorkStatus;
 export type ViewMode = "details" | "list" | "grid";
 export type ThemeMode = "dark" | "light";
-export type AccentColor = "blue" | "orange";
+export type AccentColor = string;
 
 export interface AppPaths {
   baseDir: string;
@@ -158,6 +158,7 @@ export interface WorkDetail {
   description: string;
   coverFile: string;
   total: number | null;
+  chapters: number | null;
   unit: string;
   progress: number;
   notes: string;
@@ -167,6 +168,7 @@ export interface WorkDetail {
   syncedAt: string;
   aliases: AliasItem[];
   tags: string[];
+  userTags: string[];
   creators: string[];
   sameCreatorWorks: WorkSummary[];
   series: SeriesDetail | null;
@@ -440,6 +442,7 @@ export interface ListWorksFilter {
   source: string;
   manualOnly: boolean;
   hasLockedFields: boolean;
+  missingCover: boolean;
   year: number | null;
   platform: string;
   seriesUuid: string;
@@ -474,9 +477,12 @@ export interface CreateManualRequest {
   title: string;
   year: number | null;
   total: number | null;
+  chapters?: number | null;
+  unit?: string;
   description: string;
   coverDataUrl: string;
   aliases: string[];
+  userTags?: string[];
   creators: string[];
   platforms: string[];
 }
@@ -487,10 +493,13 @@ export interface UpdateWorkRequest {
   title: string;
   year: number | null;
   total: number | null;
+  chapters?: number | null;
+  unit?: string;
   description: string;
   coverAction: "keep" | "replace" | "clear";
   coverDataUrl: string;
   aliases: string[];
+  userTags?: string[];
   creators: string[];
   platforms: string[];
 }
@@ -736,9 +745,12 @@ interface WailsAppAPI {
   ToggleWorkPlatform: (workUUID: string, name: string, played: boolean) => Promise<PlatformItem[]>;
   AddWorkLink: (workUUID: string, label: string, rawURL: string) => Promise<LinkItem[]>;
   DeleteWorkLink: (workUUID: string, linkUUID: string) => Promise<LinkItem[]>;
+  AddWorkUserTag: (workUUID: string, tagName: string) => Promise<string[]>;
+  RemoveWorkUserTag: (workUUID: string, tagName: string) => Promise<string[]>;
   DeleteWork: (workUUID: string) => Promise<void>;
   OpenExternalURL: (rawURL: string) => Promise<void>;
   SearchSource: (category: string, query: string) => Promise<SearchSourceItem[]>;
+  SearchSourceByCreator: (category: string, creator: string) => Promise<SearchSourceItem[]>;
   AddWorkFromSource: (req: AddFromSourceRequest) => Promise<WorkDetail>;
   BatchSearchNames: (category: string, lines: string[]) => Promise<BatchSearchResponse>;
   BatchCommitAdd: (req: BatchCommitRequest) => Promise<BatchCommitResult>;
@@ -850,10 +862,16 @@ export const api = {
     getBackend().AddWorkLink(uuid, label, rawURL),
   deleteWorkLink: (uuid: string, linkUUID: string) =>
     getBackend().DeleteWorkLink(uuid, linkUUID),
+  addWorkUserTag: (uuid: string, tagName: string) =>
+    getBackend().AddWorkUserTag(uuid, tagName),
+  removeWorkUserTag: (uuid: string, tagName: string) =>
+    getBackend().RemoveWorkUserTag(uuid, tagName),
   deleteWork: (uuid: string) => getBackend().DeleteWork(uuid),
   openExternalURL: (rawURL: string) => getBackend().OpenExternalURL(rawURL),
   searchSource: (category: Category, query: string) =>
     getBackend().SearchSource(category, query),
+  searchSourceByCreator: (category: Category, creator: string) =>
+    getBackend().SearchSourceByCreator(category, creator),
   addWorkFromSource: (req: AddFromSourceRequest) => getBackend().AddWorkFromSource(req),
   batchSearchNames: (category: Category, lines: string[]) =>
     getBackend().BatchSearchNames(category, lines),

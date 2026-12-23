@@ -34,6 +34,7 @@ import {
   yearLabel,
 } from "./api/client";
 import { openAddWorkModal } from "./ui/addModal";
+import { applyAccentTokens, DEFAULT_ACCENT_HEX, normalizeAccentHex } from "./ui/accent";
 import { openAttachSourceModal } from "./ui/attachSourceModal";
 import { openBackupModal } from "./ui/backupModal";
 import { openConfirmDeleteModal } from "./ui/confirmModal";
@@ -134,7 +135,7 @@ let settingsDotEl: HTMLElement;
 let themeToggleBtnEl: HTMLButtonElement;
 
 let currentTheme: ThemeMode = "dark";
-let currentAccent: AccentColor = "blue";
+let currentAccent: AccentColor = DEFAULT_ACCENT_HEX;
 let availableUpdate: UpdateCheckResult | null = null;
 
 function syncUpdateNoticeUI(): void {
@@ -178,9 +179,8 @@ function syncThemeToggleButton(): void {
 
 function applyAppearance(theme: ThemeMode, accent: AccentColor): void {
   currentTheme = theme === "light" ? "light" : "dark";
-  currentAccent = accent === "orange" ? "orange" : "blue";
+  currentAccent = applyAccentTokens(currentTheme, accent);
   document.documentElement.dataset.theme = currentTheme;
-  document.documentElement.dataset.accent = currentAccent;
   try {
     window.localStorage.setItem("mv_theme", currentTheme);
     window.localStorage.setItem("mv_accent", currentAccent);
@@ -367,7 +367,6 @@ function buildShell(root: HTMLElement): void {
     });
   });
   brand.append(
-    el("span", "brand-mark", "MV"),
     el("span", "brand-name", "MediaVault"),
     versionBadgeEl,
     updateNoticeBtnEl
@@ -377,7 +376,7 @@ function buildShell(root: HTMLElement): void {
   searchWrap.append(createIcon("search", 13));
   searchInputEl = el("input", "toolbar-search-input");
   searchInputEl.type = "text";
-  searchInputEl.placeholder = "Tìm tên chính, tên Nhật, tên phụ (gõ không dấu)...";
+  searchInputEl.placeholder = "Tìm tên, tên phụ, Studio / tác giả (gõ không dấu)...";
   searchKbdEl = el("span", "toolbar-search-kbd", "Ctrl+K");
   searchClearBtnEl = el("button", "toolbar-search-clear");
   searchClearBtnEl.type = "button";
@@ -982,6 +981,7 @@ function buildActiveFilterBar(): HTMLElement | null {
   if (state.filters.source) activeFilterSummaryParts.push(sourceLabel(state.filters.source));
   if (state.filters.manualOnly) activeFilterSummaryParts.push("Chỉ nhập tay");
   if (state.filters.hasLockedFields) activeFilterSummaryParts.push("Đã khóa");
+  if (state.filters.missingCover) activeFilterSummaryParts.push("Chưa có bìa");
   if (state.filters.year !== null) activeFilterSummaryParts.push(String(state.filters.year));
   if (state.filters.platform) activeFilterSummaryParts.push(state.filters.platform);
   if (state.filters.seriesUuid) {
@@ -1335,6 +1335,9 @@ function renderDetailPane(): void {
   if (work.year) {
     metaLine.append(el("span", undefined, "·"), el("span", undefined, String(work.year)));
   }
+  if ((work.category === "manga" || work.category === "novel") && work.chapters) {
+    metaLine.append(el("span", undefined, "·"), el("span", undefined, `${work.chapters} chap`));
+  }
   metaLine.append(el("span", undefined, "·"));
   const srcText =
     work.source && work.sourceId
@@ -1553,6 +1556,7 @@ function renderDetailPane(): void {
     addKV("Số tập", work.total ? `${work.total} tập` : "—", true);
   } else if (work.category === "manga" || work.category === "novel") {
     addKV("Số vol", work.total ? `${work.total} vol` : "Chưa rõ", true);
+    addKV("Số chap", work.chapters ? `${work.chapters} chap` : "Chưa rõ", true);
   }
   addKV("Nguồn", sourceLabel(work.source));
   infoBlock.append(kv);
@@ -1590,55 +1594,129 @@ function renderDetailPane(): void {
   }
   side.append(creatorBlock);
 
-  // 2b. Thể loại / Tag chính thức từ nguồn (bấm trực tiếp để lọc ngay)
-  if (work.tags.length > 0) {
-    const tagBlock = el("section");
-    tagBlock.append(el("h2", "panel-block-title", "Thể loại & Tag"));
-    const tagChips = el("div", "chip-list");
-    const limit = 12;
-    let expanded = false;
-    const renderTags = () => {
-      const tFrag = document.createDocumentFragment();
-      const selectedTagSet = new Set(state.filters.tags.map((x) => x.toLowerCase()));
-      const visible = expanded ? work.tags : work.tags.slice(0, limit);
-      for (const t of visible) {
-        const isActive = selectedTagSet.has(t.toLowerCase());
-        const btn = el("button", isActive ? "chip-btn active" : "chip-btn", t);
-        btn.type = "button";
-        btn.title = isActive ? `Bỏ lọc tag "${t}"` : `Lọc tác phẩm có tag "${t}"`;
-        btn.addEventListener("click", async () => {
-          await flushPendingNotes();
-          if (isActive) {
-            state.filters.tags = state.filters.tags.filter(
-              (x) => x.toLowerCase() !== t.toLowerCase()
-            );
-          } else {
-            state.filters.tags = [...state.filters.tags, t];
-          }
-          syncFilterPanelUI();
-          await refreshLibrary(work.uuid);
-        });
-        tFrag.append(btn);
-      }
-      if (work.tags.length > limit) {
-        const moreBtn = el(
-          "button",
-          "tag-more-btn",
-          expanded ? "Thu gọn" : `+${work.tags.length - limit} nữa`
-        );
-        moreBtn.type = "button";
-        moreBtn.addEventListener("click", () => {
-          expanded = !expanded;
+  // 2b. Thể loại & Tag (Tag tự thêm hiện màu nhấn riêng + bấm lọc ngay + thêm nhanh tại chỗ)
+  const tagBlock = el("section");
+  tagBlock.append(el("h2", "panel-block-title", "Thể loại & Tag"));
+  const tagChips = el("div", "chip-list");
+  const limit = 12;
+  let expanded = false;
+  let currentUserTags = [...(work.userTags ?? [])];
+
+  const toggleTagFilter = async (tagName: string) => {
+    await flushPendingNotes();
+    const exists = state.filters.tags.some((x) => x.toLowerCase() === tagName.toLowerCase());
+    if (exists) {
+      state.filters.tags = state.filters.tags.filter(
+        (x) => x.toLowerCase() !== tagName.toLowerCase()
+      );
+    } else {
+      state.filters.tags = [...state.filters.tags, tagName];
+    }
+    syncFilterPanelUI();
+    await refreshLibrary(work.uuid);
+  };
+
+  const renderTags = () => {
+    const tFrag = document.createDocumentFragment();
+    const selectedTagSet = new Set(state.filters.tags.map((x) => x.toLowerCase()));
+    const userTagLower = new Set(currentUserTags.map((x) => x.toLowerCase()));
+
+    // Tag tự thêm hiện trước với màu nhấn (--accent) + nút × xóa nhanh
+    for (const ut of currentUserTags) {
+      const isActive = selectedTagSet.has(ut.toLowerCase());
+      const pill = el("span", isActive ? "user-tag-pill active" : "user-tag-pill");
+      const filterBtn = el("button", "user-tag-btn", ut);
+      filterBtn.type = "button";
+      filterBtn.title = isActive ? `Bỏ lọc tag "${ut}"` : `Lọc tác phẩm có tag "${ut}"`;
+      filterBtn.addEventListener("click", () => void toggleTagFilter(ut));
+
+      const delBtn = el("button", "user-tag-del");
+      delBtn.type = "button";
+      delBtn.title = `Xóa tag tự thêm "${ut}"`;
+      delBtn.append(createIcon("close", 10));
+      delBtn.addEventListener("click", async () => {
+        try {
+          currentUserTags = await api.removeWorkUserTag(work.uuid, ut);
+          work.userTags = currentUserTags;
           renderTags();
-        });
-        tFrag.append(moreBtn);
+          state.filterOptions = await api.getFilterOptions();
+          syncFilterPanelUI();
+        } catch (err) {
+          alert(err instanceof Error ? err.message : "Không thể xóa tag.");
+        }
+      });
+
+      pill.append(filterBtn, delBtn);
+      tFrag.append(pill);
+    }
+
+    // Tag chính thức từ nguồn (bỏ trùng với tag tự thêm)
+    const sourceTags = work.tags.filter((t) => !userTagLower.has(t.toLowerCase()));
+    const visible = expanded ? sourceTags : sourceTags.slice(0, limit);
+    for (const t of visible) {
+      const isActive = selectedTagSet.has(t.toLowerCase());
+      const btn = el("button", isActive ? "chip-btn active" : "chip-btn", t);
+      btn.type = "button";
+      btn.title = isActive ? `Bỏ lọc tag "${t}"` : `Lọc tác phẩm có tag "${t}"`;
+      btn.addEventListener("click", () => void toggleTagFilter(t));
+      tFrag.append(btn);
+    }
+    if (sourceTags.length > limit) {
+      const moreBtn = el(
+        "button",
+        "tag-more-btn",
+        expanded ? "Thu gọn" : `+${sourceTags.length - limit} nữa`
+      );
+      moreBtn.type = "button";
+      moreBtn.addEventListener("click", () => {
+        expanded = !expanded;
+        renderTags();
+      });
+      tFrag.append(moreBtn);
+    }
+
+    if (currentUserTags.length === 0 && sourceTags.length === 0) {
+      tFrag.append(el("span", "muted-text", "Chưa có tag nào."));
+    }
+
+    tagChips.replaceChildren(tFrag);
+  };
+  renderTags();
+
+  const addTagForm = el("form", "inline-tag-form");
+  const addTagInput = el("input", "input inline-tag-input");
+  addTagInput.type = "text";
+  addTagInput.placeholder = "Thêm tag tự đặt...";
+  const addTagBtn = el("button", "btn btn-ghost btn-sm", "Thêm");
+  addTagBtn.type = "submit";
+  addTagForm.append(addTagInput, addTagBtn);
+  addTagForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const raw = addTagInput.value.trim();
+    if (!raw) return;
+    addTagBtn.disabled = true;
+    try {
+      const parts = raw
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      for (const name of parts) {
+        currentUserTags = await api.addWorkUserTag(work.uuid, name);
       }
-      tagChips.replaceChildren(tFrag);
-    };
-    renderTags();
-    tagBlock.append(tagChips);
-    side.append(tagBlock);
-  }
+      work.userTags = currentUserTags;
+      addTagInput.value = "";
+      renderTags();
+      state.filterOptions = await api.getFilterOptions();
+      syncFilterPanelUI();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Không thể thêm tag.");
+    } finally {
+      addTagBtn.disabled = false;
+    }
+  });
+
+  tagBlock.append(tagChips, addTagForm);
+  side.append(tagBlock);
 
   // 3. Hệ máy đã chơi (chỉ Game — tick trực tiếp + thêm nhanh)
   if (work.category === "game") {
@@ -2517,6 +2595,7 @@ async function refreshLibrary(preferUUID?: string): Promise<void> {
         source: state.filters.source,
         manualOnly: state.filters.manualOnly,
         hasLockedFields: state.filters.hasLockedFields,
+        missingCover: state.filters.missingCover,
         year: state.filters.year,
         platform: state.filters.platform,
         seriesUuid: state.filters.seriesUuid,
@@ -2574,10 +2653,10 @@ async function init(): Promise<void> {
   // Áp dụng nhanh theme/accent lưu tạm trước khi tải config.json để tránh chớp màu.
   try {
     const cachedTheme = window.localStorage.getItem("mv_theme") === "light" ? "light" : "dark";
-    const cachedAccent = window.localStorage.getItem("mv_accent") === "orange" ? "orange" : "blue";
+    const cachedAccent = normalizeAccentHex(window.localStorage.getItem("mv_accent"));
     applyAppearance(cachedTheme, cachedAccent);
   } catch {
-    applyAppearance("dark", "blue");
+    applyAppearance("dark", DEFAULT_ACCENT_HEX);
   }
 
   buildShell(root);
@@ -2588,7 +2667,7 @@ async function init(): Promise<void> {
     versionBadgeEl.textContent = `v${info.version}`;
     applyAppearance(
       settings.theme === "light" ? "light" : "dark",
-      settings.accent === "orange" ? "orange" : "blue"
+      normalizeAccentHex(settings.accent)
     );
   } catch {
     // Tiếp tục thử tải thư viện để báo lỗi rõ ràng nếu thiếu cầu nối Wails.

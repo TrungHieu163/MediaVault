@@ -38,6 +38,7 @@ type CreateFromSourceInput struct {
 	CoverURL        string
 	SiteURL         string
 	Total           *int
+	Chapters        *int
 	Unit            string
 	Aliases         []string
 	Tags            []string
@@ -93,12 +94,15 @@ func (s *Store) CreateWorkFromSource(in CreateFromSourceInput) (WorkDetail, erro
 	}
 	titleSearch := NormalizeSearch(title)
 
-	var yearVal, totalVal, unitVal, coverFileVal any
+	var yearVal, totalVal, chaptersVal, unitVal, coverFileVal any
 	if in.Year != nil {
 		yearVal = *in.Year
 	}
 	if in.Total != nil && *in.Total > 0 {
 		totalVal = *in.Total
+	}
+	if in.Chapters != nil && *in.Chapters > 0 {
+		chaptersVal = *in.Chapters
 	}
 	if strings.TrimSpace(in.Unit) != "" {
 		unitVal = strings.TrimSpace(in.Unit)
@@ -128,13 +132,13 @@ func (s *Store) CreateWorkFromSource(in CreateFromSourceInput) (WorkDetail, erro
 		INSERT INTO work_sources (
 			work_uuid, source, source_type, source_id,
 			title, title_search, year, description,
-			cover_file, cover_url, total, unit,
+			cover_file, cover_url, total, chapters, unit,
 			site_url, raw_json, synced_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		id, sourceName, sourceType, sourceID,
 		title, titleSearch, yearVal, strings.TrimSpace(in.Description),
-		coverFileVal, strings.TrimSpace(in.CoverURL), totalVal, unitVal,
+		coverFileVal, strings.TrimSpace(in.CoverURL), totalVal, chaptersVal, unitVal,
 		strings.TrimSpace(in.SiteURL), in.RawJSON, now,
 	); err != nil {
 		return WorkDetail{}, fmt.Errorf("không thể lưu dữ liệu gốc từ nguồn: %w", err)
@@ -353,6 +357,7 @@ type AttachSourceInput struct {
 	CoverURL   string
 	SiteURL    string
 	Total      *int
+	Chapters   *int
 	Unit       string
 	Aliases    []string
 	Tags       []string
@@ -424,8 +429,12 @@ func (s *Store) AttachSourceToWork(in AttachSourceInput) (WorkDetail, []string, 
 	if in.Year != nil {
 		srcYear = *in.Year
 	}
+	var srcChapters any
 	if in.Total != nil && *in.Total > 0 {
 		srcTotal = *in.Total
+	}
+	if in.Chapters != nil && *in.Chapters > 0 {
+		srcChapters = *in.Chapters
 	}
 	if u := strings.TrimSpace(in.Unit); u != "" {
 		srcUnit = u
@@ -484,9 +493,9 @@ func (s *Store) AttachSourceToWork(in AttachSourceInput) (WorkDetail, []string, 
 		INSERT INTO work_sources (
 			work_uuid, source, source_type, source_id,
 			title, title_search, year, description,
-			cover_file, cover_url, total, unit,
+			cover_file, cover_url, total, chapters, unit,
 			site_url, raw_json, synced_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(work_uuid) DO UPDATE SET
 			source = excluded.source,
 			source_type = excluded.source_type,
@@ -498,6 +507,7 @@ func (s *Store) AttachSourceToWork(in AttachSourceInput) (WorkDetail, []string, 
 			cover_file = excluded.cover_file,
 			cover_url = excluded.cover_url,
 			total = excluded.total,
+			chapters = excluded.chapters,
 			unit = excluded.unit,
 			site_url = excluded.site_url,
 			raw_json = excluded.raw_json,
@@ -505,7 +515,7 @@ func (s *Store) AttachSourceToWork(in AttachSourceInput) (WorkDetail, []string, 
 	`,
 		in.WorkUUID, sourceName, sourceType, sourceID,
 		srcTitle, NormalizeSearch(srcTitle), srcYear, strings.TrimSpace(in.Description),
-		srcCoverFile, strings.TrimSpace(in.CoverURL), srcTotal, srcUnit,
+		srcCoverFile, strings.TrimSpace(in.CoverURL), srcTotal, srcChapters, srcUnit,
 		strings.TrimSpace(in.SiteURL), in.RawJSON, now,
 	); err != nil {
 		return WorkDetail{}, nil, fmt.Errorf("không thể lưu thông tin nguồn: %w", err)

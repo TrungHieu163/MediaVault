@@ -45,6 +45,7 @@ type WorkData struct {
 	CoverURL    string
 	SiteURL     string
 	Total       *int
+	Chapters    *int
 	Unit        string
 	Aliases     []string
 	Tags        []string

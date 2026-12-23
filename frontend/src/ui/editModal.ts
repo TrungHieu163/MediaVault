@@ -137,8 +137,16 @@ export function openEditModal(opts: EditModalOptions): void {
     titleInput
   );
 
-  // 2. Hàng Trạng thái + Năm + Số tập/vol
-  const rowMeta = el("div", showTotal ? "field-row-meta has-total" : "field-row-meta");
+  // 2. Hàng Trạng thái + Năm + Số tập / Số vol + Số chap (tách riêng cho Manga & Novel)
+  const showChap = cat === "manga" || cat === "novel";
+  const rowMeta = el(
+    "div",
+    showChap
+      ? "field-row-meta has-vol-chap"
+      : showTotal
+        ? "field-row-meta has-total"
+        : "field-row-meta"
+  );
 
   const statusGroup = el("div", "field");
   const statusLbl = el("label", "field-label", "Trạng thái *");
@@ -175,7 +183,19 @@ export function openEditModal(opts: EditModalOptions): void {
     totalInput
   );
 
-  rowMeta.append(statusGroup, yearGroup, totalGroup);
+  const chapGroup = el("div", "field");
+  chapGroup.hidden = !showChap;
+  const chapLbl = el("label", "field-label", "Số chap");
+  chapLbl.htmlFor = "mv-edit-chapters";
+  const chapInput = el("input", "input input-mono");
+  chapInput.id = "mv-edit-chapters";
+  chapInput.type = "number";
+  chapInput.min = "1";
+  chapInput.max = "99999";
+  if (work.chapters) chapInput.value = String(work.chapters);
+  chapGroup.append(chapLbl, chapInput);
+
+  rowMeta.append(statusGroup, yearGroup, totalGroup, chapGroup);
 
   // 3. Studio / Tác giả
   const creatorGroup = el("div", "field");
@@ -233,6 +253,17 @@ export function openEditModal(opts: EditModalOptions): void {
   aliasInput.value = userAliases.join(", ");
   aliasGroup.append(aliasLbl, aliasInput);
 
+  // 5b. Tag tự thêm (màu nhấn riêng, không đè tag từ nguồn)
+  const userTagsGroup = el("div", "field");
+  const userTagsLbl = el("label", "field-label", "Tag tự thêm");
+  userTagsLbl.htmlFor = "mv-edit-user-tags";
+  const userTagsInput = el("input", "input");
+  userTagsInput.id = "mv-edit-user-tags";
+  userTagsInput.type = "text";
+  userTagsInput.placeholder = "Cách nhau bằng dấu phẩy (vd: Yêu thích, Đọc lại)";
+  userTagsInput.value = (work.userTags ?? []).join(", ");
+  userTagsGroup.append(userTagsLbl, userTagsInput);
+
   // 6. Mô tả / Tóm tắt
   const descGroup = el("div", "field");
   const descInput = el("textarea", "textarea");
@@ -247,7 +278,16 @@ export function openEditModal(opts: EditModalOptions): void {
   const errorBanner = el("div", "form-error");
   errorBanner.hidden = true;
 
-  fieldsCol.append(titleGroup, rowMeta, creatorGroup, platGroup, aliasGroup, descGroup, errorBanner);
+  fieldsCol.append(
+    titleGroup,
+    rowMeta,
+    creatorGroup,
+    platGroup,
+    aliasGroup,
+    userTagsGroup,
+    descGroup,
+    errorBanner
+  );
   body.append(coverCol, fieldsCol);
 
   // Footer
@@ -379,7 +419,27 @@ export function openEditModal(opts: EditModalOptions): void {
       }
     }
 
+    let chapters: number | null = null;
+    if (showChap) {
+      const rawChap = chapInput.value.trim();
+      if (rawChap !== "") {
+        const parsed = Number.parseInt(rawChap, 10);
+        if (Number.isNaN(parsed) || parsed <= 0) {
+          errorBanner.textContent = "Số chap phải lớn hơn 0.";
+          errorBanner.hidden = false;
+          chapInput.focus();
+          return;
+        }
+        chapters = parsed;
+      }
+    }
+
     const aliases = aliasInput.value
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+
+    const userTags = userTagsInput.value
       .split(",")
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
@@ -409,10 +469,12 @@ export function openEditModal(opts: EditModalOptions): void {
         title,
         year,
         total,
+        chapters,
         description: descInput.value.trim(),
         coverAction,
         coverDataUrl,
         aliases,
+        userTags,
         creators,
         platforms,
       });

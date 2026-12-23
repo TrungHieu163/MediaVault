@@ -38,6 +38,7 @@ type RefreshSourceInput struct {
 	CoverURL    string
 	SiteURL     string
 	Total       *int
+	Chapters    *int
 	Unit        string
 	Aliases     []string
 	Tags        []string
@@ -348,12 +349,15 @@ func (s *Store) RefreshWorkSource(in RefreshSourceInput) (WorkDetail, []string, 
 		srcTitle = "Không rõ tên"
 	}
 
-	var srcYear, srcTotal, srcUnit, srcCoverFile any
+	var srcYear, srcTotal, srcChapters, srcUnit, srcCoverFile any
 	if in.Year != nil {
 		srcYear = *in.Year
 	}
 	if in.Total != nil && *in.Total > 0 {
 		srcTotal = *in.Total
+	}
+	if in.Chapters != nil && *in.Chapters > 0 {
+		srcChapters = *in.Chapters
 	}
 	if u := strings.TrimSpace(in.Unit); u != "" {
 		srcUnit = u
@@ -391,6 +395,7 @@ func (s *Store) RefreshWorkSource(in RefreshSourceInput) (WorkDetail, []string, 
 		    cover_file = ?,
 		    cover_url = ?,
 		    total = ?,
+		    chapters = ?,
 		    unit = ?,
 		    site_url = ?,
 		    raw_json = ?,
@@ -398,7 +403,7 @@ func (s *Store) RefreshWorkSource(in RefreshSourceInput) (WorkDetail, []string, 
 		WHERE work_uuid = ?
 	`,
 		srcTitle, NormalizeSearch(srcTitle), srcYear, strings.TrimSpace(in.Description),
-		srcCoverFile, strings.TrimSpace(in.CoverURL), srcTotal, srcUnit,
+		srcCoverFile, strings.TrimSpace(in.CoverURL), srcTotal, srcChapters, srcUnit,
 		strings.TrimSpace(in.SiteURL), in.RawJSON, now, in.WorkUUID,
 	); err != nil {
 		return WorkDetail{}, nil, fmt.Errorf("không thể cập nhật dữ liệu gốc từ nguồn: %w", err)

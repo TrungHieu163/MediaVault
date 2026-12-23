@@ -12,7 +12,7 @@ import (
 
 const (
 	// LatestSchemaVersion là phiên bản schema mới nhất mà bản app này hỗ trợ.
-	LatestSchemaVersion = 2
+	LatestSchemaVersion = 3
 	// MaxBackupFiles giới hạn số bản sao lưu giữ lại trong data/backups/.
 	MaxBackupFiles = 10
 )
@@ -35,6 +35,11 @@ var defaultMigrations = []migrationStep{
 		version: 2,
 		name:    "add_creators_tables",
 		sql:     schemaV2SQL,
+	},
+	{
+		version: 3,
+		name:    "add_chapters_columns",
+		sql:     schemaV3SQL,
 	},
 }
 
@@ -177,6 +182,11 @@ CREATE TABLE work_creators (
 
 CREATE INDEX idx_work_creators_creator ON work_creators(creator_id);
 CREATE INDEX idx_creators_search       ON creators(search);
+`
+
+const schemaV3SQL = `
+ALTER TABLE works ADD COLUMN chapters INTEGER;
+ALTER TABLE work_sources ADD COLUMN chapters INTEGER;
 `
 
 func readUserVersion(sqlDB *sql.DB) (int, error) {

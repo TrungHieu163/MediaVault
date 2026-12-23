@@ -12,11 +12,31 @@ import (
 type Config struct {
 	RawgAPIKey        string `json:"rawg_api_key"`
 	Theme             string `json:"theme,omitempty"`               // "dark" | "light"
-	Accent            string `json:"accent,omitempty"`              // "blue" | "orange"
+	Accent            string `json:"accent,omitempty"`              // "blue" | "orange" | "#RRGGBB"
 	AutoBackupEnabled bool   `json:"auto_backup_enabled"`            // tự sao lưu ZIP mỗi lần đóng app (ghi đè file ngày hôm nay)
 	AutoBackupDir     string `json:"auto_backup_dir,omitempty"`      // rỗng = mặc định data/backups/
 	LastAutoBackupDay string `json:"last_auto_backup_day,omitempty"` // YYYY-MM-DD (tương thích bản cũ)
 	LastAutoBackupAt  string `json:"last_auto_backup_at,omitempty"`  // RFC3339 UTC của lần tự sao lưu gần nhất
+}
+
+// NormalizeAccent chuẩn hóa giá trị màu nhấn ("blue", "orange", hoặc mã hex "#RRGGBB").
+func NormalizeAccent(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	low := strings.ToLower(s)
+	if low == "blue" || low == "orange" {
+		return low, true
+	}
+	if len(s) == 7 && s[0] == '#' {
+		for i := 1; i < 7; i++ {
+			c := s[i]
+			isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+			if !isHex {
+				return "", false
+			}
+		}
+		return strings.ToUpper(s), true
+	}
+	return "", false
 }
 
 // Default trả về cấu hình mặc định khi máy chưa có file data/config.json.

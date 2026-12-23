@@ -25,10 +25,13 @@ type UpdateWorkInput struct {
 	Title       string   `json:"title"`
 	Year        *int     `json:"year"`
 	Total       *int     `json:"total"`
+	Chapters    *int     `json:"chapters"`
+	Unit        string   `json:"unit"` // "episode" | "volume" | "chapter" (rỗng -> giữ/mặc định)
 	Description string   `json:"description"`
 	CoverAction string   `json:"coverAction"` // "keep" | "replace" | "clear"
 	CoverFile   string   `json:"coverFile"`   // dùng khi CoverAction == "replace"
 	Aliases     []string `json:"aliases"`     // chỉ thay phần origin='user'
+	UserTags    []string `json:"userTags"`    // chỉ thay phần origin='user'
 	Creators    []string `json:"creators"`
 	Platforms   []string `json:"platforms"` // chỉ áp dụng cho Game
 }
@@ -68,14 +71,17 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 	if in.Total != nil && *in.Total <= 0 {
 		return WorkDetail{}, nil, fmt.Errorf("số tập/vol phải lớn hơn 0")
 	}
+	if in.Chapters != nil && *in.Chapters <= 0 {
+		return WorkDetail{}, nil, fmt.Errorf("số chương phải lớn hơn 0")
+	}
 
 	var category string
 	var oldWTitle, oldWDesc, oldUserCover, oldWUnit sql.NullString
-	var oldWYear, oldWTotal sql.NullInt64
+	var oldWYear, oldWTotal, oldWChapters sql.NullInt64
 	var oldCreatorsLocked int
 	var hasSource int
 	var srcTitle, srcDesc, srcUnit sql.NullString
-	var srcYear, srcTotal sql.NullInt64
+	var srcYear, srcTotal, srcChapters sql.NullInt64
 
 	err := s.sqlDB.QueryRow(`
 		SELECT
@@ -85,6 +91,7 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 			w.description,
 			w.cover_file,
 			w.total,
+			w.chapters,
 			w.unit,
 			w.creators_locked,
 			CASE WHEN ws.work_uuid IS NOT NULL THEN 1 ELSE 0 END,
@@ -92,6 +99,7 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 			ws.year,
 			ws.description,
 			ws.total,
+			ws.chapters,
 			ws.unit
 		FROM works w
 		LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
@@ -103,6 +111,7 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 		&oldWDesc,
 		&oldUserCover,
 		&oldWTotal,
+		&oldWChapters,
 		&oldWUnit,
 		&oldCreatorsLocked,
 		&hasSource,
@@ -110,6 +119,7 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 		&srcYear,
 		&srcDesc,
 		&srcTotal,
+		&srcChapters,
 		&srcUnit,
 	)
 	if err != nil {
@@ -144,7 +154,7 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 
 	// Tính các cột lưu ở bảng works:
 	// Với tác phẩm có nguồn, chỉ ghi đè (khóa) những trường đã khóa từ trước hoặc người dùng thực sự thay đổi.
-	var titleVal, titleSearchVal, yearVal, descVal, totalVal, unitVal any
+	var titleVal, titleSearchVal, yearVal, descVal, totalVal, chaptersVal, unitVal any
 	if hasSource == 0 || oldWTitle.Valid || title != strings.TrimSpace(srcTitle.String) {
 		titleVal = title
 		titleSearchVal = NormalizeSearch(title)
@@ -187,6 +197,9 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 			} else if oldWUnit.Valid && oldWUnit.String == "chapter" {
 				unitVal = "chapter"
 			}
+			if in.Chapters != nil {
+				chaptersVal = *in.Chapters
+			}
 		} else {
 			if in.Total != nil {
 				if oldWTotal.Valid || !srcTotal.Valid || *in.Total != int(srcTotal.Int64) || strings.TrimSpace(srcUnit.String) != "volume" {
@@ -195,6 +208,11 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 				}
 			} else if oldWUnit.Valid && oldWUnit.String == "chapter" {
 				unitVal = "chapter"
+			}
+			if in.Chapters != nil {
+				if oldWChapters.Valid || !srcChapters.Valid || *in.Chapters != int(srcChapters.Int64) {
+					chaptersVal = *in.Chapters
+				}
 			}
 		}
 	}
@@ -248,11 +266,12 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 		    description = ?,
 		    cover_file = ?,
 		    total = ?,
+		    chapters = ?,
 		    unit = ?,
 		    creators_locked = ?,
 		    updated_at = ?
 		WHERE uuid = ?
-	`, in.Status, titleVal, titleSearchVal, yearVal, descVal, coverVal, totalVal, unitVal, creatorsLocked, now, in.UUID)
+	`, in.Status, titleVal, titleSearchVal, yearVal, descVal, coverVal, totalVal, chaptersVal, unitVal, creatorsLocked, now, in.UUID)
 	if err != nil {
 		return WorkDetail{}, nil, fmt.Errorf("không thể cập nhật tác phẩm: %w", err)
 	}
@@ -337,6 +356,13 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 			`, in.UUID, plat); err != nil {
 				return WorkDetail{}, nil, fmt.Errorf("không thể lưu hệ máy %q: %w", plat, err)
 			}
+		}
+	}
+
+	// Cập nhật tag tự thêm của người dùng (origin='user', giữ nguyên tag từ nguồn).
+	if in.UserTags != nil {
+		if err := replaceUserTagsTx(tx, in.UUID, in.UserTags); err != nil {
+			return WorkDetail{}, nil, fmt.Errorf("không thể cập nhật tag tự thêm: %w", err)
 		}
 	}
 
@@ -588,4 +614,100 @@ func (s *Store) DeleteWork(workUUID string) ([]string, error) {
 		covers = append(covers, sourceCover.String)
 	}
 	return covers, nil
+}
+
+func replaceUserTagsTx(tx *sql.Tx, workUUID string, rawTags []string) error {
+	if _, err := tx.Exec(`DELETE FROM work_tags WHERE work_uuid = ? AND origin = 'user'`, workUUID); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, raw := range rawTags {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		tagID, err := upsertTagTx(tx, name)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`
+			INSERT OR IGNORE INTO work_tags (work_uuid, tag_id, origin)
+			VALUES (?, ?, 'user')
+		`, workUUID, tagID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) listUserTags(workUUID string) ([]string, error) {
+	rows, err := s.sqlDB.Query(`
+		SELECT t.name
+		FROM work_tags wt
+		JOIN tags t ON t.id = wt.tag_id
+		WHERE wt.work_uuid = ? AND wt.origin = 'user'
+		ORDER BY t.name COLLATE NOCASE ASC
+	`, workUUID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, nil
+}
+
+// AddWorkUserTag thêm một tag tự đặt (origin='user') cho tác phẩm (không đụng tag từ nguồn).
+func (s *Store) AddWorkUserTag(workUUID, tagName string) ([]string, error) {
+	name := strings.TrimSpace(tagName)
+	if name == "" {
+		return nil, fmt.Errorf("tên tag không được để trống")
+	}
+	tx, err := s.sqlDB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	tagID, err := upsertTagTx(tx, name)
+	if err != nil {
+		return nil, fmt.Errorf("không thể lưu tag %q: %w", name, err)
+	}
+	if _, err := tx.Exec(`
+		INSERT OR IGNORE INTO work_tags (work_uuid, tag_id, origin)
+		VALUES (?, ?, 'user')
+	`, workUUID, tagID); err != nil {
+		return nil, fmt.Errorf("không thể gắn tag %q: %w", name, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.listUserTags(workUUID)
+}
+
+// RemoveWorkUserTag xóa một tag tự đặt (origin='user') khỏi tác phẩm.
+func (s *Store) RemoveWorkUserTag(workUUID, tagName string) ([]string, error) {
+	name := strings.TrimSpace(tagName)
+	if name == "" {
+		return s.listUserTags(workUUID)
+	}
+	if _, err := s.sqlDB.Exec(`
+		DELETE FROM work_tags
+		WHERE work_uuid = ? AND origin = 'user'
+		  AND tag_id IN (SELECT id FROM tags WHERE name = ? COLLATE NOCASE)
+	`, workUUID, name); err != nil {
+		return nil, fmt.Errorf("không thể xóa tag %q: %w", name, err)
+	}
+	return s.listUserTags(workUUID)
 }

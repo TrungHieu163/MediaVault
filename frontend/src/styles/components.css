@@ -29,7 +29,7 @@
 .btn-primary {
   background: var(--accent-fill);
   border-color: var(--accent-fill);
-  color: #FFFFFF;
+  color: var(--accent-on-fill, #FFFFFF);
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -831,7 +831,7 @@
 
 .source-search-bar {
   display: grid;
-  grid-template-columns: 1fr 150px auto;
+  grid-template-columns: 118px 1fr 142px auto;
   gap: 8px;
   padding: 12px 14px;
   border-bottom: 1px solid var(--border);
@@ -865,7 +865,8 @@
   outline: none;
 }
 
-.source-status-select {
+.source-search-bar .source-by-select,
+.source-search-bar .source-status-select {
   height: 30px;
   padding: 0 8px;
   font-size: 12px;
@@ -2071,10 +2072,74 @@
   display: grid;
   grid-template-columns: 1.4fr 120px;
   gap: 10px;
+  align-items: end;
 }
 
 .field-row-meta.has-total {
-  grid-template-columns: 1.3fr 110px 130px;
+  grid-template-columns: 1.3fr 100px 120px;
+}
+
+.field-row-meta.has-vol-chap {
+  grid-template-columns: 1.2fr 78px 110px 80px;
+}
+
+/* Tag tự thêm mang màu nhấn (--accent) */
+.user-tag-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 3px;
+  border: 1px solid var(--accent);
+  background: var(--accent-selected);
+  color: var(--accent);
+  overflow: hidden;
+}
+
+.user-tag-pill.active {
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+  color: var(--accent-on-fill, #FFFFFF);
+}
+
+.user-tag-btn {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 5px 2px 7px;
+  cursor: pointer;
+}
+
+.user-tag-del {
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+  padding: 2px 5px 2px 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.user-tag-del:hover {
+  opacity: 1;
+}
+
+.inline-tag-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.inline-tag-form .inline-tag-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11.5px;
 }
 
 .field-label {
@@ -2281,6 +2346,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  white-space: nowrap;
 }
 
 .field-lock-badge {
@@ -3098,12 +3164,59 @@
   flex-shrink: 0;
 }
 
-.color-swatch-blue {
-  background: #4C82F7;
+.accent-presets-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
 }
 
-.color-swatch-orange {
-  background: #D96B43;
+.accent-preset-btn {
+  height: 30px;
+  padding: 0 8px;
+  justify-content: flex-start;
+  font-size: 11.5px;
+}
+
+.accent-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--bg-main);
+}
+
+.accent-custom-label {
+  font-size: 11.5px;
+  color: var(--text-sub);
+  white-space: nowrap;
+}
+
+.accent-color-input {
+  width: 32px;
+  height: 24px;
+  padding: 1px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.accent-custom-row .accent-hex-input {
+  width: 86px;
+  height: 24px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  text-transform: uppercase;
+}
+
+.accent-rgb-readout {
+  font-size: 11px;
+  color: var(--text-mute);
+  margin-left: auto;
+  white-space: nowrap;
 }
 
 :root[data-theme="light"] .ctx-menu,
@@ -3437,9 +3550,54 @@
 
 .batch-row-controls {
   display: grid;
-  grid-template-columns: auto 1fr 142px 136px;
+  grid-template-columns: auto 1fr 142px 136px 28px;
   align-items: center;
   gap: 8px;
+}
+
+.batch-review-empty {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-mute);
+  border: 1px dashed var(--border);
+  border-radius: 3px;
+}
+
+.batch-row .batch-manual-btn {
+  width: 100%;
+  height: 28px;
+  justify-content: center;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.batch-action-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text-sub);
+  font-size: 12px;
+}
+
+.batch-row-remove-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-sub);
+}
+
+.batch-row-remove-btn:hover {
+  border-color: var(--status-dropped);
+  color: var(--text-danger);
+  background: var(--bg-hover);
 }
 
 .batch-row-thumb-wrap {

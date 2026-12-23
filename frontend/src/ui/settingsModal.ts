@@ -6,6 +6,7 @@ import {
   ThemeMode,
   UpdateCheckResult,
 } from "../api/client";
+import { ACCENT_PRESETS, hexToRgb, normalizeAccentHex } from "./accent";
 import { createIcon, el } from "./dom";
 
 export interface SettingsModalOptions {
@@ -89,16 +90,13 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
 
   rawgSec.append(keyField, guideLine, testStatus);
 
-  // === Mục Giao diện (Dark / Light & Màu nhấn) ===
+  // === Mục Giao diện (Dark / Light & Màu nhấn RGB + bộ màu sẵn) ===
   const appearanceSec = el("section", "settings-section");
   appearanceSec.append(el("h3", "panel-block-title", "Giao diện & Màu nhấn"));
 
-  const appGrid = el("div", "appearance-grid");
-
   let selectedTheme: ThemeMode =
     document.documentElement.dataset.theme === "light" ? "light" : "dark";
-  let selectedAccent: AccentColor =
-    document.documentElement.dataset.accent === "orange" ? "orange" : "blue";
+  let selectedAccent: AccentColor = normalizeAccentHex(document.documentElement.dataset.accent);
 
   const themeGroup = el("div", "appearance-group");
   themeGroup.append(el("span", "field-label", "Chế độ hiển thị"));
@@ -114,34 +112,69 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
 
   const accentGroup = el("div", "appearance-group");
   accentGroup.append(el("span", "field-label", "Màu nhấn"));
-  const accentOpts = el("div", "appearance-options");
-  const blueBtn = el("button", "appearance-btn");
-  blueBtn.type = "button";
-  blueBtn.append(el("span", "color-swatch color-swatch-blue"), el("span", undefined, "Xanh thép"));
-  const orangeBtn = el("button", "appearance-btn");
-  orangeBtn.type = "button";
-  orangeBtn.append(el("span", "color-swatch color-swatch-orange"), el("span", undefined, "Cam gạch"));
-  accentOpts.append(blueBtn, orangeBtn);
-  accentGroup.append(accentOpts);
 
-  appGrid.append(themeGroup, accentGroup);
-  appearanceSec.append(appGrid);
+  const presetGrid = el("div", "accent-presets-grid");
+  const presetBtns = new Map<string, HTMLButtonElement>();
+  for (const preset of ACCENT_PRESETS) {
+    const btn = el("button", "appearance-btn accent-preset-btn");
+    btn.type = "button";
+    btn.title = `${preset.label} (${preset.hex})`;
+    const sw = el("span", "color-swatch");
+    sw.style.backgroundColor = preset.hex;
+    btn.append(sw, el("span", undefined, preset.label));
+    btn.addEventListener("click", () => void applyAndSaveAppearance(selectedTheme, preset.hex));
+    presetBtns.set(preset.hex, btn);
+    presetGrid.append(btn);
+  }
+
+  // Hàng chọn màu RGB tùy ý (bảng màu hệ thống + ô mã #RRGGBB + hiển thị RGB)
+  const customRow = el("div", "accent-custom-row");
+  const customLabel = el("label", "accent-custom-label");
+  customLabel.htmlFor = "mv-settings-accent-color";
+  customLabel.textContent = "Tùy chọn RGB:";
+
+  const colorInput = el("input", "accent-color-input");
+  colorInput.id = "mv-settings-accent-color";
+  colorInput.type = "color";
+  colorInput.title = "Mở bảng chọn màu RGB";
+
+  const hexInput = el("input", "input input-mono accent-hex-input");
+  hexInput.type = "text";
+  hexInput.maxLength = 7;
+  hexInput.spellcheck = false;
+  hexInput.placeholder = "#4C82F7";
+  hexInput.title = "Nhập mã màu Hex (#RRGGBB)";
+
+  const rgbReadout = el("span", "accent-rgb-readout mono");
+
+  customRow.append(customLabel, colorInput, hexInput, rgbReadout);
+  accentGroup.append(presetGrid, customRow);
+
+  appearanceSec.append(themeGroup, accentGroup);
 
   const syncAppearanceBtns = () => {
+    const normHex = normalizeAccentHex(selectedAccent);
     darkBtn.classList.toggle("active", selectedTheme === "dark");
     lightBtn.classList.toggle("active", selectedTheme === "light");
-    blueBtn.classList.toggle("active", selectedAccent === "blue");
-    orangeBtn.classList.toggle("active", selectedAccent === "orange");
+    for (const [hex, btn] of presetBtns.entries()) {
+      btn.classList.toggle("active", hex === normHex);
+    }
+    colorInput.value = normHex.toLowerCase();
+    if (document.activeElement !== hexInput) {
+      hexInput.value = normHex;
+    }
+    const [r, g, b] = hexToRgb(normHex);
+    rgbReadout.textContent = `RGB(${r}, ${g}, ${b})`;
   };
   syncAppearanceBtns();
 
   const applyAndSaveAppearance = async (theme: ThemeMode, accent: AccentColor) => {
     selectedTheme = theme;
-    selectedAccent = accent;
+    selectedAccent = normalizeAccentHex(accent);
     syncAppearanceBtns();
-    opts.onAppearanceChange?.(theme, accent);
+    opts.onAppearanceChange?.(selectedTheme, selectedAccent);
     try {
-      await api.saveAppearance(theme, accent);
+      await api.saveAppearance(selectedTheme, selectedAccent);
     } catch (err) {
       setStatus("error", err instanceof Error ? err.message : "Không lưu được giao diện.");
     }
@@ -149,8 +182,29 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
 
   darkBtn.addEventListener("click", () => void applyAndSaveAppearance("dark", selectedAccent));
   lightBtn.addEventListener("click", () => void applyAndSaveAppearance("light", selectedAccent));
-  blueBtn.addEventListener("click", () => void applyAndSaveAppearance(selectedTheme, "blue"));
-  orangeBtn.addEventListener("click", () => void applyAndSaveAppearance(selectedTheme, "orange"));
+
+  // Kéo chọn màu trên bảng RGB: xem trước tức thì, thả chuột (change) mới ghi config.json.
+  colorInput.addEventListener("input", () => {
+    const hex = normalizeAccentHex(colorInput.value);
+    selectedAccent = hex;
+    hexInput.value = hex;
+    syncAppearanceBtns();
+    opts.onAppearanceChange?.(selectedTheme, hex);
+  });
+  colorInput.addEventListener("change", () => {
+    void applyAndSaveAppearance(selectedTheme, colorInput.value);
+  });
+
+  hexInput.addEventListener("input", () => {
+    const raw = hexInput.value.trim();
+    const withHash = raw.startsWith("#") ? raw : `#${raw}`;
+    if (/^#[0-9A-Fa-f]{6}$/.test(withHash)) {
+      void applyAndSaveAppearance(selectedTheme, withHash.toUpperCase());
+    }
+  });
+  hexInput.addEventListener("blur", () => {
+    hexInput.value = normalizeAccentHex(selectedAccent);
+  });
 
   // === Mục Tự sao lưu khi đóng app ===
   const autoBackupSec = el("section", "settings-section");
@@ -480,7 +534,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
       const info = await api.getSettings();
       keyInput.value = info.rawgApiKey;
       selectedTheme = info.theme === "light" ? "light" : "dark";
-      selectedAccent = info.accent === "orange" ? "orange" : "blue";
+      selectedAccent = normalizeAccentHex(info.accent);
       syncAppearanceBtns();
       syncAutoBackupUI(info);
       verDd.textContent = `v${info.version}`;

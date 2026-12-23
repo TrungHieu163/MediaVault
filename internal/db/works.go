@@ -52,6 +52,7 @@ type WorkDetail struct {
 	Description      string         `json:"description"`
 	CoverFile        string         `json:"coverFile"`
 	Total            *int           `json:"total"`
+	Chapters         *int           `json:"chapters"`
 	Unit             string         `json:"unit"`
 	Progress         int            `json:"progress"`
 	Notes            string         `json:"notes"`
@@ -61,6 +62,7 @@ type WorkDetail struct {
 	SyncedAt         string         `json:"syncedAt"`
 	Aliases          []AliasItem    `json:"aliases"`
 	Tags             []string       `json:"tags"`
+	UserTags         []string       `json:"userTags"`
 	Creators         []string       `json:"creators"`
 	SameCreatorWorks  []WorkSummary      `json:"sameCreatorWorks"`
 	Series            *SeriesDetail      `json:"series"`
@@ -89,9 +91,12 @@ type CreateManualWorkInput struct {
 	Title       string   `json:"title"`
 	Year        *int     `json:"year"`
 	Total       *int     `json:"total"`
+	Chapters    *int     `json:"chapters"`
+	Unit        string   `json:"unit"` // "episode" | "volume" | "chapter" (rỗng -> mặc định theo mục)
 	Description string   `json:"description"`
 	CoverFile   string   `json:"coverFile"`
 	Aliases     []string `json:"aliases"`
+	UserTags    []string `json:"userTags"`
 	Creators    []string `json:"creators"`
 	Platforms   []string `json:"platforms"`
 }
@@ -128,6 +133,9 @@ func (s *Store) CreateManualWork(in CreateManualWorkInput) (WorkDetail, error) {
 	if in.Total != nil && *in.Total <= 0 {
 		return WorkDetail{}, fmt.Errorf("tổng số tập/vol phải lớn hơn 0")
 	}
+	if in.Chapters != nil && *in.Chapters <= 0 {
+		return WorkDetail{}, fmt.Errorf("số chương phải lớn hơn 0")
+	}
 
 	id := strings.TrimSpace(in.UUID)
 	if id == "" {
@@ -150,12 +158,15 @@ func (s *Store) CreateManualWork(in CreateManualWorkInput) (WorkDetail, error) {
 		yearVal = *in.Year
 	}
 
-	// Đơn vị tiến độ mặc định theo từng mục (Game không dùng total/unit).
+	// Đơn vị tiến độ mặc định theo từng mục (Game không dùng total/chapters/unit).
 	var totalVal any
+	var chaptersVal any
 	var unitVal any
+	effectiveUnit := ""
 	switch in.Category {
 	case "anime":
 		unitVal = "episode"
+		effectiveUnit = "episode"
 		if in.Total != nil {
 			totalVal = *in.Total
 		}
@@ -163,6 +174,10 @@ func (s *Store) CreateManualWork(in CreateManualWorkInput) (WorkDetail, error) {
 		if in.Total != nil {
 			totalVal = *in.Total
 			unitVal = "volume"
+			effectiveUnit = "volume"
+		}
+		if in.Chapters != nil {
+			chaptersVal = *in.Chapters
 		}
 	}
 
@@ -177,10 +192,10 @@ func (s *Store) CreateManualWork(in CreateManualWorkInput) (WorkDetail, error) {
 	_, err = tx.Exec(`
 		INSERT INTO works (
 			uuid, category, status, title, title_search,
-			year, description, cover_file, total, unit,
+			year, description, cover_file, total, chapters, unit,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, id, in.Category, in.Status, title, titleSearch, yearVal, descVal, coverVal, totalVal, unitVal, now, now)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, id, in.Category, in.Status, title, titleSearch, yearVal, descVal, coverVal, totalVal, chaptersVal, unitVal, now, now)
 	if err != nil {
 		return WorkDetail{}, fmt.Errorf("không thể lưu tác phẩm vào database: %w", err)
 	}
@@ -205,6 +220,11 @@ func (s *Store) CreateManualWork(in CreateManualWorkInput) (WorkDetail, error) {
 		if err != nil {
 			return WorkDetail{}, fmt.Errorf("không thể lưu tên phụ %q: %w", alias, err)
 		}
+	}
+
+	// Lưu tag tự thêm của người dùng (origin='user').
+	if err := replaceUserTagsTx(tx, id, in.UserTags); err != nil {
+		return WorkDetail{}, fmt.Errorf("không thể lưu tag tự thêm: %w", err)
 	}
 
 	// Lưu Hãng phát triển (Game) / Studio (Anime) / Tác giả (Manga, Novel).
@@ -257,8 +277,8 @@ func (s *Store) CreateManualWork(in CreateManualWorkInput) (WorkDetail, error) {
 		}
 	}
 
-	// Tự tạo checklist Vol 1..N nếu người dùng nhập tổng số vol cho Manga/Novel.
-	if (in.Category == "manga" || in.Category == "novel") && in.Total != nil && *in.Total > 0 {
+	// Tự tạo checklist Vol 1..N nếu người dùng nhập tổng số vol (đơn vị volume) cho Manga/Novel.
+	if (in.Category == "manga" || in.Category == "novel") && effectiveUnit == "volume" && in.Total != nil && *in.Total > 0 {
 		if err := syncVolumeChecklistTx(tx, id, *in.Total); err != nil {
 			return WorkDetail{}, fmt.Errorf("không thể tạo checklist Vol: %w", err)
 		}
@@ -412,6 +432,7 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 	var d WorkDetail
 	var year sql.NullInt64
 	var total sql.NullInt64
+	var chapters sql.NullInt64
 	var tagsLocked int
 	var creatorsLocked int
 
@@ -425,6 +446,7 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 			COALESCE(w.description, ws.description, '') AS eff_desc,
 			COALESCE(w.cover_file, ws.cover_file, '') AS eff_cover,
 			COALESCE(w.total, ws.total) AS eff_total,
+			COALESCE(w.chapters, ws.chapters) AS eff_chapters,
 			COALESCE(w.unit, ws.unit, '') AS eff_unit,
 			w.progress,
 			w.notes,
@@ -448,6 +470,7 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 		&d.Description,
 		&d.CoverFile,
 		&total,
+		&chapters,
 		&d.Unit,
 		&d.Progress,
 		&d.Notes,
@@ -474,6 +497,10 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 		t := int(total.Int64)
 		d.Total = &t
 	}
+	if chapters.Valid {
+		ch := int(chapters.Int64)
+		d.Chapters = &ch
+	}
 
 	// Đọc danh sách tên phụ.
 	d.Aliases = []AliasItem{}
@@ -495,31 +522,50 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 	}
 	aliasRows.Close()
 
-	// Đọc danh sách Thể loại / Tag đang có hiệu lực.
-	tagOrigin := "user"
-	if d.Source != "" && tagsLocked == 0 {
-		tagOrigin = "source"
-	}
+	// Đọc danh sách Thể loại / Tag từ nguồn (origin='source') và Tag tự thêm (origin='user') tách riêng.
 	d.Tags = []string{}
-	tagRows, err := s.sqlDB.Query(`
+	if d.Source != "" && tagsLocked == 0 {
+		tagRows, err := s.sqlDB.Query(`
+			SELECT t.name
+			FROM work_tags wt
+			JOIN tags t ON t.id = wt.tag_id
+			WHERE wt.work_uuid = ? AND wt.origin = 'source'
+			ORDER BY t.name COLLATE NOCASE ASC
+		`, workUUID)
+		if err != nil {
+			return WorkDetail{}, fmt.Errorf("không thể đọc thể loại/tag: %w", err)
+		}
+		for tagRows.Next() {
+			var name string
+			if err := tagRows.Scan(&name); err != nil {
+				tagRows.Close()
+				return WorkDetail{}, err
+			}
+			d.Tags = append(d.Tags, name)
+		}
+		tagRows.Close()
+	}
+
+	d.UserTags = []string{}
+	userTagRows, err := s.sqlDB.Query(`
 		SELECT t.name
 		FROM work_tags wt
 		JOIN tags t ON t.id = wt.tag_id
-		WHERE wt.work_uuid = ? AND wt.origin = ?
+		WHERE wt.work_uuid = ? AND wt.origin = 'user'
 		ORDER BY t.name COLLATE NOCASE ASC
-	`, workUUID, tagOrigin)
+	`, workUUID)
 	if err != nil {
-		return WorkDetail{}, fmt.Errorf("không thể đọc thể loại/tag: %w", err)
+		return WorkDetail{}, fmt.Errorf("không thể đọc tag tự thêm: %w", err)
 	}
-	for tagRows.Next() {
+	for userTagRows.Next() {
 		var name string
-		if err := tagRows.Scan(&name); err != nil {
-			tagRows.Close()
+		if err := userTagRows.Scan(&name); err != nil {
+			userTagRows.Close()
 			return WorkDetail{}, err
 		}
-		d.Tags = append(d.Tags, name)
+		d.UserTags = append(d.UserTags, name)
 	}
-	tagRows.Close()
+	userTagRows.Close()
 
 	// Đọc danh sách Hãng phát triển / Studio / Tác giả đang có hiệu lực.
 	creatorOrigin := "user"

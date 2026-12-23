@@ -479,6 +479,7 @@ export function openSeriesModal(opts: SeriesModalOptions): void {
           source: "",
           manualOnly: false,
           hasLockedFields: false,
+          missingCover: false,
           year: null,
           platform: "",
           seriesUuid: "",

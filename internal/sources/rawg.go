@@ -148,6 +148,106 @@ func (r *RAWGAdapter) Search(ctx context.Context, category, query string) ([]Sea
 	return items, nil
 }
 
+// SearchByCreator tìm danh sách Game trên RAWG theo tên Studio (Developer, nếu không thấy thì thử Publisher).
+func (r *RAWGAdapter) SearchByCreator(ctx context.Context, category, creator string) ([]SearchItem, error) {
+	if !r.SupportsCategory(category) {
+		return nil, fmt.Errorf("RAWG không hỗ trợ mục %q", category)
+	}
+	if strings.TrimSpace(r.APIKey) == "" {
+		return nil, ErrMissingRAWGKey
+	}
+	q := strings.TrimSpace(creator)
+	if q == "" {
+		return []SearchItem{}, nil
+	}
+
+	type rawgNamedEntity struct {
+		ID   int    `json:"id"`
+		Name string `json:"name"`
+	}
+	pickEntityIDs := func(endpoint string) ([]string, error) {
+		raw, err := r.doGET(ctx, endpoint, map[string]string{
+			"search":    q,
+			"page_size": "5",
+		})
+		if err != nil {
+			return nil, err
+		}
+		var parsed struct {
+			Results []rawgNamedEntity `json:"results"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return nil, fmt.Errorf("không đọc được danh sách Studio từ RAWG: %w", err)
+		}
+		if len(parsed.Results) == 0 {
+			return nil, nil
+		}
+		// Nếu có Studio khớp đúng tên (không phân biệt hoa/thường), ưu tiên chỉ lấy Studio đó cho gọn kết quả.
+		qLow := strings.ToLower(q)
+		for _, e := range parsed.Results {
+			if strings.ToLower(strings.TrimSpace(e.Name)) == qLow {
+				return []string{strconv.Itoa(e.ID)}, nil
+			}
+		}
+		limit := 3
+		if len(parsed.Results) < limit {
+			limit = len(parsed.Results)
+		}
+		ids := make([]string, 0, limit)
+		for _, e := range parsed.Results[:limit] {
+			ids = append(ids, strconv.Itoa(e.ID))
+		}
+		return ids, nil
+	}
+
+	paramKey := "developers"
+	ids, err := pickEntityIDs("/developers")
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		paramKey = "publishers"
+		ids, err = pickEntityIDs("/publishers")
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(ids) == 0 {
+		return []SearchItem{}, nil
+	}
+
+	raw, err := r.doGET(ctx, "/games", map[string]string{
+		paramKey:    strings.Join(ids, ","),
+		"page_size": "20",
+		"ordering":  "-added",
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	var parsed struct {
+		Results []rawgGameSummary `json:"results"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, fmt.Errorf("không đọc được danh sách game theo Studio từ RAWG: %w", err)
+	}
+
+	items := make([]SearchItem, 0, len(parsed.Results))
+	for _, g := range parsed.Results {
+		items = append(items, SearchItem{
+			Source:     "rawg",
+			SourceType: "game",
+			SourceID:   strconv.Itoa(g.ID),
+			Title:      strings.TrimSpace(g.Name),
+			Year:       parseYearPrefix(g.Released),
+			CoverURL:   strings.TrimSpace(g.BackgroundImage),
+			SiteURL:    rawgSiteURL(g.Slug, g.ID),
+			Platforms:  extractRAWGPlatforms(g.Platforms),
+		})
+	}
+	return items, nil
+}
+
 func (r *RAWGAdapter) GetDetail(ctx context.Context, category, sourceID string) (WorkData, error) {
 	if !r.SupportsCategory(category) {
 		return WorkData{}, fmt.Errorf("RAWG không hỗ trợ mục %q", category)

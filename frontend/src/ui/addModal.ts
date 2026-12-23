@@ -126,6 +126,14 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   const sourcePanel = el("div", "source-panel");
 
   const searchBarForm = el("form", "source-search-bar");
+  const searchBySelect = el("select", "select source-by-select");
+  searchBySelect.title = "Tìm theo tên tác phẩm hoặc theo Studio / tác giả";
+  const byTitleOpt = el("option", undefined, "Theo tên");
+  byTitleOpt.value = "title";
+  const byCreatorOpt = el("option", undefined, `Theo ${creatorLabel(selectedCategory)}`);
+  byCreatorOpt.value = "creator";
+  searchBySelect.append(byTitleOpt, byCreatorOpt);
+
   const searchInputWrap = el("div", "search-input-wrap");
   searchInputWrap.append(createIcon("search", 14));
   const searchInput = el("input", "search-input");
@@ -145,7 +153,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
 
   const searchBtn = el("button", "btn btn-primary", "Tìm");
   searchBtn.type = "submit";
-  searchBarForm.append(searchInputWrap, sourceStatusSelect, searchBtn);
+  searchBarForm.append(searchBySelect, searchInputWrap, sourceStatusSelect, searchBtn);
 
   const sourceError = el("div", "form-error source-error");
   sourceError.hidden = true;
@@ -262,7 +270,17 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   totalInput.max = "99999";
   totalGroup.append(totalLabelEl, totalInput);
 
-  rowMeta.append(statusGroup, yearGroup, totalGroup);
+  const chapGroup = el("div", "field");
+  const chapLabelEl = el("label", "field-label", "Số chap");
+  chapLabelEl.htmlFor = "mv-add-chapters";
+  const chapInput = el("input", "input input-mono");
+  chapInput.id = "mv-add-chapters";
+  chapInput.type = "number";
+  chapInput.min = "1";
+  chapInput.max = "99999";
+  chapGroup.append(chapLabelEl, chapInput);
+
+  rowMeta.append(statusGroup, yearGroup, totalGroup, chapGroup);
 
   const creatorGroup = el("div", "field");
   const creatorLabelEl = el("label", "field-label");
@@ -300,6 +318,15 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   aliasInput.placeholder = "Cách nhau bằng dấu phẩy";
   aliasGroup.append(aliasLabel, aliasInput);
 
+  const userTagsGroup = el("div", "field");
+  const userTagsLabel = el("label", "field-label", "Tag tự thêm");
+  userTagsLabel.htmlFor = "mv-add-user-tags";
+  const userTagsInput = el("input", "input");
+  userTagsInput.id = "mv-add-user-tags";
+  userTagsInput.type = "text";
+  userTagsInput.placeholder = "Cách nhau bằng dấu phẩy (vd: Yêu thích, Đọc lại)";
+  userTagsGroup.append(userTagsLabel, userTagsInput);
+
   const descGroup = el("div", "field");
   const descLabelEl = el("label", "field-label");
   descLabelEl.htmlFor = "mv-add-desc";
@@ -311,7 +338,16 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   const manualError = el("div", "form-error");
   manualError.hidden = true;
 
-  fieldsCol.append(titleGroup, rowMeta, creatorGroup, platGroup, aliasGroup, descGroup, manualError);
+  fieldsCol.append(
+    titleGroup,
+    rowMeta,
+    creatorGroup,
+    platGroup,
+    aliasGroup,
+    userTagsGroup,
+    descGroup,
+    manualError
+  );
   body.append(coverCol, fieldsCol);
 
   const manualFooter = el("div", "modal-footer");
@@ -580,7 +616,10 @@ export function openAddWorkModal(opts: AddModalOptions): void {
     sourceResultsEl.replaceChildren(el("div", "source-state", `Đang tìm kiếm trên ${srcName}...`));
 
     try {
-      const items = await api.searchSource(selectedCategory, q);
+      const items =
+        searchBySelect.value === "creator"
+          ? await api.searchSourceByCreator(selectedCategory, q)
+          : await api.searchSource(selectedCategory, q);
       if (mySeq !== searchSeq) return;
       renderSearchResults(items, q);
     } catch (err) {
@@ -605,6 +644,15 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   searchBarForm.addEventListener("submit", (e) => {
     e.preventDefault();
     void runSearch();
+  });
+
+  searchBySelect.addEventListener("change", () => {
+    applyCategoryUI(selectedCategory);
+    if (searchInput.value.trim()) {
+      void runSearch();
+    } else {
+      searchInput.focus();
+    }
   });
 
   const setMode = (mode: AddMode) => {
@@ -637,18 +685,35 @@ export function openAddWorkModal(opts: AddModalOptions): void {
       if (sOpt) sOpt.textContent = statusLabel(st, cat);
     }
 
+    const showChap = cat === "manga" || cat === "novel";
     totalGroup.hidden = !cfg.showTotal;
-    rowMeta.classList.toggle("has-total", cfg.showTotal);
+    chapGroup.hidden = !showChap;
+    rowMeta.classList.toggle("has-total", cfg.showTotal && !showChap);
+    rowMeta.classList.toggle("has-vol-chap", showChap);
     if (cfg.showTotal) totalLabelEl.textContent = cfg.totalLabel;
 
     creatorLabelEl.textContent = creatorLabel(cat);
+    byCreatorOpt.textContent = `Theo ${creatorLabel(cat)}`;
     platGroup.hidden = cat !== "game";
     descLabelEl.textContent = cfg.descLabel;
 
-    searchInput.placeholder =
-      cat === "game"
-        ? "Tìm game trên RAWG..."
-        : "Tìm trên AniList (Romaji, tiếng Anh hoặc tiếng Nhật)...";
+    const updateSearchPlaceholder = () => {
+      if (searchBySelect.value === "creator") {
+        if (cat === "game") {
+          searchInput.placeholder = "Nhập tên Studio / hãng game (vd: Atlus, Nintendo, FromSoftware)...";
+        } else if (cat === "anime") {
+          searchInput.placeholder = "Nhập tên Studio anime (vd: MAPPA, Madhouse, ufotable)...";
+        } else {
+          searchInput.placeholder = "Nhập tên tác giả trên AniList...";
+        }
+      } else {
+        searchInput.placeholder =
+          cat === "game"
+            ? "Tìm game trên RAWG..."
+            : "Tìm trên AniList (Romaji, tiếng Anh hoặc tiếng Nhật)...";
+      }
+    };
+    updateSearchPlaceholder();
     updateSourceFooter();
     renderSourcePlaceholder();
 
@@ -833,7 +898,27 @@ export function openAddWorkModal(opts: AddModalOptions): void {
       }
     }
 
+    let chapters: number | null = null;
+    if (selectedCategory === "manga" || selectedCategory === "novel") {
+      const rawChap = chapInput.value.trim();
+      if (rawChap !== "") {
+        const parsed = Number.parseInt(rawChap, 10);
+        if (Number.isNaN(parsed) || parsed <= 0) {
+          manualError.textContent = "Số chap phải lớn hơn 0.";
+          manualError.hidden = false;
+          chapInput.focus();
+          return;
+        }
+        chapters = parsed;
+      }
+    }
+
     const aliases = aliasInput.value
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+
+    const userTags = userTagsInput.value
       .split(",")
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
@@ -863,9 +948,11 @@ export function openAddWorkModal(opts: AddModalOptions): void {
         title,
         year,
         total,
+        chapters,
         description: descInput.value.trim(),
         coverDataUrl,
         aliases,
+        userTags,
         creators,
         platforms,
       });

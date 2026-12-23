@@ -5,6 +5,7 @@ export interface FilterState {
   source: string; // "" | "anilist" | "rawg" | "manual"
   manualOnly: boolean;
   hasLockedFields: boolean;
+  missingCover: boolean;
   year: number | null;
   platform: string;
   seriesUuid: string;
@@ -17,6 +18,7 @@ export function createEmptyFilterState(): FilterState {
     source: "",
     manualOnly: false,
     hasLockedFields: false,
+    missingCover: false,
     year: null,
     platform: "",
     seriesUuid: "",
@@ -30,6 +32,7 @@ export function countActiveFilters(f: FilterState): number {
   if (f.source) n++;
   if (f.manualOnly) n++;
   if (f.hasLockedFields) n++;
+  if (f.missingCover) n++;
   if (f.year !== null) n++;
   if (f.platform) n++;
   if (f.seriesUuid) n++;
@@ -113,6 +116,10 @@ export function renderFilterPanel(p: RenderFilterPanelParams): void {
     }),
     mkCheck("Có trường đã khóa", filters.hasLockedFields, (v) => {
       filters.hasLockedFields = v;
+      p.onChange();
+    }),
+    mkCheck("Chưa có ảnh bìa", filters.missingCover, (v) => {
+      filters.missingCover = v;
       p.onChange();
     })
   );

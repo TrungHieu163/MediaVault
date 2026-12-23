@@ -85,6 +85,7 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
   let stage: Stage = "input";
   let hasRawgKey: boolean | null = null;
   let reviewRows: ReviewRowState[] = [];
+  let removedCount = 0;
   let searchWasCanceled = false;
   let commitResult: BatchCommitResult | null = null;
   let bulkGamePlatforms = new Set<string>();
@@ -396,10 +397,11 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
     }
 
     const totalAdd = toAddSource + toAddManual;
+    const totalSkipped = skippedOther + removedCount;
     const summaryParts = [
       `Sẽ thêm: ${totalAdd} (Nguồn: ${toAddSource} · Nhập tay: ${toAddManual})`,
       `Đã có trong thư viện: ${skippedExisting}`,
-      `Bỏ qua khác: ${skippedOther}`,
+      `Bỏ qua: ${totalSkipped}`,
     ];
     if (inBatchDupCount > 0) {
       summaryParts.push(`Trùng trong danh sách: ${inBatchDupCount}`);
@@ -446,6 +448,18 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
   };
 
   const renderReviewRows = () => {
+    if (reviewRows.length === 0) {
+      reviewListEl.replaceChildren(
+        el(
+          "div",
+          "batch-review-empty",
+          "Không còn dòng nào trong danh sách duyệt. Bấm Quay lại để dán danh sách khác."
+        )
+      );
+      updateReviewSummaryAndConfirm();
+      return;
+    }
+
     const owners = computeInBatchSourceOwners();
     const frag = document.createDocumentFragment();
 
@@ -564,39 +578,56 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
       }
       controls.append(matchCol);
 
-      // Cột hành động: Thêm từ nguồn / Thêm tay / Bỏ qua
-      const actionSelect = el("select", "select batch-action-select");
-      actionSelect.title = "Cách xử lý dòng này";
+      // Cột hành động: chọn Thêm từ nguồn / Thêm tay (xóa dòng bằng nút × bên phải)
       if (row.results.length > 0) {
-        const optSource = el(
-          "option",
-          undefined,
-          cand?.alreadyInDb ? "Đã có (không thêm)" : "Thêm từ nguồn"
-        );
-        optSource.value = "source";
-        optSource.disabled = Boolean(cand?.alreadyInDb);
-        if (row.action === "source") optSource.selected = true;
-        actionSelect.append(optSource);
-      }
-      const optManual = el("option", undefined, "Thêm tay");
-      optManual.value = "manual";
-      if (row.action === "manual") optManual.selected = true;
-      actionSelect.append(optManual);
-
-      const optSkip = el("option", undefined, "Bỏ qua");
-      optSkip.value = "skip";
-      if (row.action === "skip") optSkip.selected = true;
-      actionSelect.append(optSkip);
-
-      actionSelect.addEventListener("change", () => {
-        const nextAction = actionSelect.value as BatchRowAction;
-        row.action = nextAction;
-        if (nextAction === "manual" && !row.manualTitle.trim()) {
-          row.manualTitle = row.query;
+        const actionSelect = el("select", "select batch-action-select");
+        actionSelect.title = "Cách thêm dòng này";
+        if (cand?.alreadyInDb && row.action === "skip") {
+          const optExists = el("option", undefined, "Đã có (không thêm)");
+          optExists.value = "skip";
+          optExists.selected = true;
+          optExists.disabled = true;
+          actionSelect.append(optExists);
+        } else {
+          const optSource = el(
+            "option",
+            undefined,
+            cand?.alreadyInDb ? "Đã có (không thêm)" : "Thêm từ nguồn"
+          );
+          optSource.value = "source";
+          optSource.disabled = Boolean(cand?.alreadyInDb);
+          if (row.action === "source") optSource.selected = true;
+          actionSelect.append(optSource);
         }
-        renderReviewRows();
-      });
-      controls.append(actionSelect);
+
+        const optManual = el("option", undefined, "Thêm tay");
+        optManual.value = "manual";
+        if (row.action === "manual") optManual.selected = true;
+        actionSelect.append(optManual);
+
+        actionSelect.addEventListener("change", () => {
+          const nextAction = actionSelect.value as BatchRowAction;
+          row.action = nextAction;
+          if (nextAction === "manual" && !row.manualTitle.trim()) {
+            row.manualTitle = row.query;
+          }
+          renderReviewRows();
+        });
+        controls.append(actionSelect);
+      } else if (row.action === "manual") {
+        controls.append(el("span", "batch-action-tag", "Thêm tay"));
+      } else {
+        const addManualBtn = el("button", "btn btn-ghost batch-manual-btn");
+        addManualBtn.type = "button";
+        addManualBtn.append(createIcon("plus", 12), el("span", undefined, "Thêm tay"));
+        addManualBtn.title = "Thêm thủ công bằng tên đã gõ";
+        addManualBtn.addEventListener("click", () => {
+          row.action = "manual";
+          if (!row.manualTitle.trim()) row.manualTitle = row.query;
+          renderReviewRows();
+        });
+        controls.append(addManualBtn);
+      }
 
       // Cột trạng thái riêng của từng dòng
       const rowStatusSelect = el("select", "select batch-status-select");
@@ -612,6 +643,19 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
         row.status = rowStatusSelect.value as WorkStatus;
       });
       controls.append(rowStatusSelect);
+
+      // Nút thùng rác xóa nhanh dòng khỏi danh sách thêm
+      const removeBtn = el("button", "icon-btn batch-row-remove-btn");
+      removeBtn.type = "button";
+      removeBtn.title = "Xóa khỏi danh sách thêm";
+      removeBtn.setAttribute("aria-label", `Xóa ${row.query}`);
+      removeBtn.append(createIcon("trash", 13));
+      removeBtn.addEventListener("click", () => {
+        reviewRows = reviewRows.filter((r) => r.index !== row.index);
+        removedCount++;
+        renderReviewRows();
+      });
+      controls.append(removeBtn);
 
       card.append(controls);
 
@@ -849,6 +893,7 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
       const resp = await api.batchSearchNames(selectedCategory, lines);
       searchWasCanceled = Boolean(resp.canceled);
       bulkGamePlatforms = new Set<string>();
+      removedCount = 0;
       reviewRows = buildReviewStateFromSearch(resp);
       reviewErrorEl.hidden = true;
       reviewCanceledNote.hidden = !searchWasCanceled;

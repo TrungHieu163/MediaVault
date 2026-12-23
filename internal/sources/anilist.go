@@ -201,25 +201,163 @@ func (a *AniListAdapter) Search(ctx context.Context, category, query string) ([]
 
 	items := make([]SearchItem, 0, len(parsed.Page.Media))
 	for _, m := range parsed.Page.Media {
-		title := pickAniListTitle(m.Title.Romaji, m.Title.English, m.Title.Native)
-		total, unit := pickAniListProgress(category, m.Episodes, m.Volumes, m.Chapters)
-		cover := strings.TrimSpace(m.CoverImage.ExtraLarge)
-		if cover == "" {
-			cover = strings.TrimSpace(m.CoverImage.Large)
+		items = append(items, aniListMediaToSearchItem(category, m))
+	}
+	return items, nil
+}
+
+func aniListMediaToSearchItem(category string, m aniListMedia) SearchItem {
+	title := pickAniListTitle(m.Title.Romaji, m.Title.English, m.Title.Native)
+	total, unit := pickAniListProgress(category, m.Episodes, m.Volumes, m.Chapters)
+	cover := strings.TrimSpace(m.CoverImage.ExtraLarge)
+	if cover == "" {
+		cover = strings.TrimSpace(m.CoverImage.Large)
+	}
+	return SearchItem{
+		Source:      "anilist",
+		SourceType:  category,
+		SourceID:    strconv.Itoa(m.ID),
+		Title:       title,
+		NativeTitle: strings.TrimSpace(m.Title.Native),
+		Year:        m.StartDate.Year,
+		CoverURL:    cover,
+		SiteURL:     strings.TrimSpace(m.SiteURL),
+		Total:       total,
+		Unit:        unit,
+		Format:      m.Format,
+	}
+}
+
+const aniListStudioSearchQuery = `
+query ($q: String) {
+  Page(perPage: 3) {
+    studios(search: $q) {
+      id
+      name
+      media(perPage: 20, sort: POPULARITY_DESC) {
+        nodes {
+          id
+          type
+          format
+          siteUrl
+          title { romaji english native }
+          startDate { year }
+          episodes
+          chapters
+          volumes
+          coverImage { extraLarge large }
+        }
+      }
+    }
+  }
+}
+`
+
+const aniListStaffSearchQuery = `
+query ($q: String) {
+  Page(perPage: 3) {
+    staff(search: $q) {
+      id
+      name { full }
+      staffMedia(type: MANGA, perPage: 25, sort: POPULARITY_DESC) {
+        nodes {
+          id
+          type
+          format
+          siteUrl
+          title { romaji english native }
+          startDate { year }
+          episodes
+          chapters
+          volumes
+          coverImage { extraLarge large }
+        }
+      }
+    }
+  }
+}
+`
+
+// SearchByCreator tìm tác phẩm trên AniList theo tên Studio (Anime) hoặc tên Tác giả (Manga / Novel).
+func (a *AniListAdapter) SearchByCreator(ctx context.Context, category, creator string) ([]SearchItem, error) {
+	if !a.SupportsCategory(category) {
+		return nil, fmt.Errorf("AniList không hỗ trợ mục %q", category)
+	}
+	q := strings.TrimSpace(creator)
+	if q == "" {
+		return []SearchItem{}, nil
+	}
+
+	seen := map[int]bool{}
+	items := make([]SearchItem, 0, 20)
+
+	if category == "anime" {
+		rawData, err := a.doGraphQL(ctx, aniListStudioSearchQuery, map[string]any{"q": q})
+		if err != nil {
+			return nil, err
 		}
-		items = append(items, SearchItem{
-			Source:      "anilist",
-			SourceType:  category,
-			SourceID:    strconv.Itoa(m.ID),
-			Title:       title,
-			NativeTitle: strings.TrimSpace(m.Title.Native),
-			Year:        m.StartDate.Year,
-			CoverURL:    cover,
-			SiteURL:     strings.TrimSpace(m.SiteURL),
-			Total:       total,
-			Unit:        unit,
-			Format:      m.Format,
-		})
+		var parsed struct {
+			Page struct {
+				Studios []struct {
+					Name  string `json:"name"`
+					Media struct {
+						Nodes []aniListMedia `json:"nodes"`
+					} `json:"media"`
+				} `json:"studios"`
+			} `json:"Page"`
+		}
+		if err := json.Unmarshal(rawData, &parsed); err != nil {
+			return nil, fmt.Errorf("không đọc được kết quả tìm Studio từ AniList: %w", err)
+		}
+		for _, st := range parsed.Page.Studios {
+			for _, m := range st.Media.Nodes {
+				if m.Type != "ANIME" || seen[m.ID] {
+					continue
+				}
+				seen[m.ID] = true
+				items = append(items, aniListMediaToSearchItem(category, m))
+				if len(items) >= 20 {
+					return items, nil
+				}
+			}
+		}
+		return items, nil
+	}
+
+	// Manga hoặc Novel -> tìm theo tác giả (Staff)
+	rawData, err := a.doGraphQL(ctx, aniListStaffSearchQuery, map[string]any{"q": q})
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Page struct {
+			Staff []struct {
+				StaffMedia struct {
+					Nodes []aniListMedia `json:"nodes"`
+				} `json:"staffMedia"`
+			} `json:"staff"`
+		} `json:"Page"`
+	}
+	if err := json.Unmarshal(rawData, &parsed); err != nil {
+		return nil, fmt.Errorf("không đọc được kết quả tìm tác giả từ AniList: %w", err)
+	}
+	for _, st := range parsed.Page.Staff {
+		for _, m := range st.StaffMedia.Nodes {
+			if m.Type != "MANGA" || seen[m.ID] {
+				continue
+			}
+			if category == "novel" && m.Format != "NOVEL" {
+				continue
+			}
+			if category == "manga" && m.Format == "NOVEL" {
+				continue
+			}
+			seen[m.ID] = true
+			items = append(items, aniListMediaToSearchItem(category, m))
+			if len(items) >= 20 {
+				return items, nil
+			}
+		}
 	}
 	return items, nil
 }
@@ -281,6 +419,12 @@ func (a *AniListAdapter) GetDetail(ctx context.Context, category, sourceID strin
 	// Liên kết Series / Franchise.
 	relations := extractAniListRelations(m)
 
+	var chapters *int
+	if (category == "manga" || category == "novel") && m.Chapters != nil && *m.Chapters > 0 {
+		ch := *m.Chapters
+		chapters = &ch
+	}
+
 	return WorkData{
 		Source:      "anilist",
 		SourceType:  category,
@@ -291,6 +435,7 @@ func (a *AniListAdapter) GetDetail(ctx context.Context, category, sourceID strin
 		CoverURL:    cover,
 		SiteURL:     strings.TrimSpace(m.SiteURL),
 		Total:       total,
+		Chapters:    chapters,
 		Unit:        unit,
 		Aliases:     aliases,
 		Tags:        tags,

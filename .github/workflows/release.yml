@@ -1,0 +1,57 @@
+name: Release MediaVault
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node.js LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Wails CLI v2
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.4
+
+      - name: Run Go tests
+        run: go test -count=1 ./...
+
+      - name: Build MediaVault.exe and SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v", "V")
+          if (-not ($version -match '^\d+\.\d+\.\d+$')) {
+            throw "Tag không hợp lệ (cần dạng vX.Y.Z, vd v1.0.1). Đã nhận: ${{ github.ref_name }}"
+          }
+          wails build -ldflags "-X main.appVersion=$version"
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          Copy-Item -Path build\bin\MediaVault.exe -Destination dist-release\MediaVault.exe -Force
+          $hash = (Get-FileHash -Path dist-release\MediaVault.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  MediaVault.exe`n" | Out-File -FilePath dist-release\SHA256SUMS.txt -Encoding ascii -NoNewline
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: MediaVault ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist-release/MediaVault.exe
+            dist-release/SHA256SUMS.txt

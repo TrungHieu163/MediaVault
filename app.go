@@ -206,6 +206,36 @@ func (a *App) UpdateWorkNotes(workUUID, notes string) (string, error) {
 	return a.store.UpdateWorkNotes(workUUID, notes)
 }
 
+// IncrementWorkProgress thực hiện nút "+1" (tăng bộ đếm hoặc đánh dấu Vol/DLC đầu tiên chưa tick).
+func (a *App) IncrementWorkProgress(workUUID string) (db.ProgressActionResult, error) {
+	return a.store.IncrementWorkProgress(workUUID)
+}
+
+// SetWorkProgress cập nhật trực tiếp bộ đếm tiến độ (Anime hoặc Manga/Novel đang ra).
+func (a *App) SetWorkProgress(workUUID string, progress int, unit string) (db.ProgressActionResult, error) {
+	return a.store.SetWorkProgress(workUUID, progress, unit)
+}
+
+// SetWorkTotalVolumes đặt tổng số vol cho Manga/Novel và tự sinh checklist Vol 1..N.
+func (a *App) SetWorkTotalVolumes(workUUID string, totalVol int) (db.ProgressActionResult, error) {
+	return a.store.SetWorkTotalVolumes(workUUID, totalVol)
+}
+
+// ToggleWorkPart tick / bỏ tick một Vol hoặc DLC trong checklist.
+func (a *App) ToggleWorkPart(workUUID, partUUID string, done bool) (db.ProgressActionResult, error) {
+	return a.store.ToggleWorkPart(workUUID, partUUID, done)
+}
+
+// AddWorkPart thêm thủ công 1 DLC / bản mở rộng vào checklist.
+func (a *App) AddWorkPart(workUUID, label string) (db.WorkDetail, error) {
+	return a.store.AddWorkPart(workUUID, label)
+}
+
+// RemoveWorkPart ẩn mục thừa từ nguồn hoặc xóa mục thủ công chưa tick khỏi checklist.
+func (a *App) RemoveWorkPart(workUUID, partUUID string) (db.WorkDetail, error) {
+	return a.store.RemoveWorkPart(workUUID, partUUID)
+}
+
 // ToggleWorkPlatform đánh dấu hoặc bỏ đánh dấu hệ máy đã chơi cho Game.
 func (a *App) ToggleWorkPlatform(workUUID, name string, played bool) ([]db.PlatformItem, error) {
 	return a.store.ToggleWorkPlatform(workUUID, name, played)

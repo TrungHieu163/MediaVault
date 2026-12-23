@@ -33,8 +33,23 @@ export interface WorkSummary {
   total: number | null;
   unit: string;
   progress: number;
+  partsTotal: number;
+  partsDone: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PartItem {
+  uuid: string;
+  position: number;
+  label: string;
+  sourcePartId: string;
+  done: boolean;
+}
+
+export interface ProgressActionResult {
+  detail: WorkDetail;
+  suggestComplete: boolean;
 }
 
 export interface AliasItem {
@@ -76,6 +91,7 @@ export interface WorkDetail {
   creators: string[];
   sameCreatorWorks: WorkSummary[];
   platforms: PlatformItem[];
+  parts: PartItem[];
   links: LinkItem[];
   createdAt: string;
   updatedAt: string;
@@ -281,6 +297,49 @@ export function formatTotalLabel(total: number | null, unit: string, cat: Catego
   return `${total} vol`;
 }
 
+export function formatProgressSummary(item: WorkSummary): string {
+  if (item.partsTotal > 0) {
+    const unit = item.category === "game" ? "DLC" : "vol";
+    return `${item.partsDone}/${item.partsTotal} ${unit}`;
+  }
+  if (item.category === "anime") {
+    if (item.total && item.total > 0) return `${item.progress}/${item.total} tập`;
+    if (item.progress > 0) return `${item.progress} tập`;
+    return "";
+  }
+  if (item.category === "manga" || item.category === "novel") {
+    const unit = item.unit === "volume" ? "vol" : "chương";
+    if (item.total && item.total > 0) return `${item.progress}/${item.total} ${unit}`;
+    if (item.progress > 0) return `${item.progress} ${unit}`;
+    return "";
+  }
+  return "";
+}
+
+export function getIncrementAction(work: WorkDetail): { allowed: boolean; label: string } {
+  if (work.parts.length > 0) {
+    const hasPending = work.parts.some((p) => !p.done);
+    if (!hasPending) return { allowed: false, label: "" };
+    return {
+      allowed: true,
+      label: work.category === "game" ? "+1 DLC" : "+1 Vol",
+    };
+  }
+  if (work.category === "game") {
+    return { allowed: false, label: "" };
+  }
+  if (work.total && work.total > 0 && work.progress >= work.total) {
+    return { allowed: false, label: "" };
+  }
+  if (work.category === "anime") {
+    return { allowed: true, label: "+1 tập" };
+  }
+  return {
+    allowed: true,
+    label: work.unit === "volume" ? "+1 vol" : "+1 chương",
+  };
+}
+
 export function sourceLabel(source: string): string {
   if (source === "anilist") return "AniList";
   if (source === "rawg") return "RAWG";
@@ -320,6 +379,20 @@ interface WailsAppAPI {
   UpdateWork: (req: UpdateWorkRequest) => Promise<WorkDetail>;
   UpdateWorkStatus: (workUUID: string, status: string) => Promise<WorkDetail>;
   UpdateWorkNotes: (workUUID: string, notes: string) => Promise<string>;
+  IncrementWorkProgress: (workUUID: string) => Promise<ProgressActionResult>;
+  SetWorkProgress: (
+    workUUID: string,
+    progress: number,
+    unit: string
+  ) => Promise<ProgressActionResult>;
+  SetWorkTotalVolumes: (workUUID: string, totalVol: number) => Promise<ProgressActionResult>;
+  ToggleWorkPart: (
+    workUUID: string,
+    partUUID: string,
+    done: boolean
+  ) => Promise<ProgressActionResult>;
+  AddWorkPart: (workUUID: string, label: string) => Promise<WorkDetail>;
+  RemoveWorkPart: (workUUID: string, partUUID: string) => Promise<WorkDetail>;
   ToggleWorkPlatform: (workUUID: string, name: string, played: boolean) => Promise<PlatformItem[]>;
   AddWorkLink: (workUUID: string, label: string, rawURL: string) => Promise<LinkItem[]>;
   DeleteWorkLink: (workUUID: string, linkUUID: string) => Promise<LinkItem[]>;
@@ -372,6 +445,15 @@ export const api = {
   updateWorkStatus: (uuid: string, status: WorkStatus) =>
     getBackend().UpdateWorkStatus(uuid, status),
   updateWorkNotes: (uuid: string, notes: string) => getBackend().UpdateWorkNotes(uuid, notes),
+  incrementWorkProgress: (uuid: string) => getBackend().IncrementWorkProgress(uuid),
+  setWorkProgress: (uuid: string, progress: number, unit = "") =>
+    getBackend().SetWorkProgress(uuid, progress, unit),
+  setWorkTotalVolumes: (uuid: string, totalVol: number) =>
+    getBackend().SetWorkTotalVolumes(uuid, totalVol),
+  toggleWorkPart: (uuid: string, partUUID: string, done: boolean) =>
+    getBackend().ToggleWorkPart(uuid, partUUID, done),
+  addWorkPart: (uuid: string, label: string) => getBackend().AddWorkPart(uuid, label),
+  removeWorkPart: (uuid: string, partUUID: string) => getBackend().RemoveWorkPart(uuid, partUUID),
   toggleWorkPlatform: (uuid: string, name: string, played: boolean) =>
     getBackend().ToggleWorkPlatform(uuid, name, played),
   addWorkLink: (uuid: string, label: string, rawURL: string) =>

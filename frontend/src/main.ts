@@ -13,7 +13,8 @@ import {
   creatorLabel,
   displayLinkLabel,
   formatLocalDate,
-  formatTotalLabel,
+  formatProgressSummary,
+  getIncrementAction,
   MANUAL_GAME_PLATFORMS,
   sameCreatorHeading,
   sourceLabel,
@@ -41,6 +42,7 @@ interface AppState {
   works: WorkSummary[];
   selectedUUID: string | null;
   selectedDetail: WorkDetail | null;
+  suggestCompleteUUID: string | null;
   counts: CountsSummary;
   errorMessage: string;
 }
@@ -53,6 +55,7 @@ const state: AppState = {
   works: [],
   selectedUUID: null,
   selectedDetail: null,
+  suggestCompleteUUID: null,
   counts: {
     total: 0,
     byCategory: { game: 0, anime: 0, manga: 0, novel: 0 },
@@ -318,8 +321,8 @@ function renderMasterList(): void {
 
     const info = el("div", "master-row-info");
     const subParts = [categoryLabel(item.category)];
-    const totalText = formatTotalLabel(item.total, item.unit, item.category);
-    if (totalText) subParts.push(totalText);
+    const progText = formatProgressSummary(item);
+    if (progText) subParts.push(progText);
     else if (item.year) subParts.push(String(item.year));
     if (item.creator) subParts.push(item.creator);
     info.append(
@@ -466,6 +469,25 @@ function renderDetailPane(): void {
   });
   statusWrap.append(statusDot, statusSelect);
 
+  const incAction = getIncrementAction(work);
+  const incBtn = el("button", "btn btn-primary");
+  incBtn.type = "button";
+  incBtn.textContent = incAction.label;
+  incBtn.hidden = !incAction.allowed;
+  incBtn.addEventListener("click", async () => {
+    incBtn.disabled = true;
+    try {
+      await flushPendingNotes();
+      const res = await api.incrementWorkProgress(work.uuid);
+      state.suggestCompleteUUID = res.suggestComplete ? work.uuid : null;
+      state.selectedDetail = res.detail;
+      await refreshLibrary(work.uuid);
+    } catch (err) {
+      incBtn.disabled = false;
+      alert(err instanceof Error ? err.message : "Không thể tăng tiến độ.");
+    }
+  });
+
   const attachBtn = el("button", "btn btn-ghost");
   attachBtn.type = "button";
   attachBtn.append(
@@ -516,7 +538,7 @@ function renderDetailPane(): void {
     });
   });
 
-  actionBar.append(statusWrap, attachBtn, editBtn, deleteBtn);
+  actionBar.append(statusWrap, incBtn, attachBtn, editBtn, deleteBtn);
   headInfo.append(actionBar);
 
   header.append(headInfo);
@@ -821,6 +843,9 @@ function renderDetailPane(): void {
   }
   main.append(descBlock);
 
+  // 1b. Khối Tiến độ (bộ đếm tập/chương hoặc checklist Vol/DLC + gợi ý hoàn thành)
+  main.append(buildProgressSection(work));
+
   // 2. Cùng Studio / Cùng tác giả
   if (work.sameCreatorWorks.length > 0) {
     const sameBlock = el("section");
@@ -928,8 +953,315 @@ function renderDetailPane(): void {
   detailPaneEl.replaceChildren(wrap);
 }
 
+function buildProgressSection(work: WorkDetail): HTMLElement {
+  const sec = el("section");
+  const titleText = work.category === "game" ? "Tiến độ (DLC / Bản mở rộng)" : "Tiến độ";
+  sec.append(el("h2", "panel-block-title", titleText));
+
+  const box = el("div", "progress-box");
+
+  // Banner gợi ý chuyển sang Đã hoàn thành khi vừa đạt đủ tiến độ (KHÔNG tự chuyển)
+  if (state.suggestCompleteUUID === work.uuid && work.status !== "completed") {
+    const banner = el("div", "complete-suggest-banner");
+    const completedName = statusLabel("completed", work.category);
+    banner.append(
+      el("span", undefined, `Đã đủ tiến độ! Chuyển trạng thái sang "${completedName}"?`)
+    );
+    const actions = el("div", "complete-suggest-actions");
+    const dismissBtn = el("button", "btn btn-ghost btn-sm", "Để sau");
+    dismissBtn.type = "button";
+    dismissBtn.addEventListener("click", () => {
+      state.suggestCompleteUUID = null;
+      renderDetailPane();
+    });
+    const acceptBtn = el("button", "btn btn-primary btn-sm", `Chuyển sang ${completedName}`);
+    acceptBtn.type = "button";
+    acceptBtn.addEventListener("click", async () => {
+      acceptBtn.disabled = true;
+      try {
+        await flushPendingNotes();
+        const updated = await api.updateWorkStatus(work.uuid, "completed");
+        state.suggestCompleteUUID = null;
+        state.selectedDetail = updated;
+        await refreshLibrary(updated.uuid);
+      } catch (err) {
+        acceptBtn.disabled = false;
+        alert(err instanceof Error ? err.message : "Không đổi được trạng thái.");
+      }
+    });
+    actions.append(dismissBtn, acceptBtn);
+    banner.append(actions);
+    box.append(banner);
+  }
+
+  // 1. Chế độ Checklist (Game DLC hoặc Manga/Novel có Vol 1..N)
+  if (work.category === "game" || work.parts.length > 0) {
+    const total = work.parts.length;
+    const doneCount = work.parts.filter((p) => p.done).length;
+    const unitName = work.category === "game" ? "DLC" : "vol";
+
+    if (total > 0) {
+      const pct = Math.round((doneCount / total) * 100);
+      const head = el("div", "progress-head-row");
+      head.append(
+        el("span", "progress-summary-text", `${doneCount} / ${total} ${unitName}`),
+        el("span", "progress-summary-text muted-text", `${pct}%`)
+      );
+      const track = el("div", "progress-bar-track");
+      const fill = el("div", "progress-bar-fill");
+      fill.style.width = `${pct}%`;
+      track.append(fill);
+      box.append(head, track);
+    } else if (work.category === "game") {
+      box.append(el("div", "muted-text", "Chưa có DLC / bản mở rộng."));
+    }
+
+    if (work.category === "game") {
+      if (total > 0) {
+        const list = el("div", "dlc-list");
+        for (const part of work.parts) {
+          const row = el("div", part.done ? "dlc-row done" : "dlc-row");
+          const lbl = el("label", "dlc-check");
+          const cb = el("input");
+          cb.type = "checkbox";
+          cb.checked = part.done;
+          cb.addEventListener("change", async () => {
+            cb.disabled = true;
+            try {
+              await flushPendingNotes();
+              const res = await api.toggleWorkPart(work.uuid, part.uuid, cb.checked);
+              state.suggestCompleteUUID = res.suggestComplete ? work.uuid : null;
+              state.selectedDetail = res.detail;
+              await refreshLibrary(work.uuid);
+            } catch (err) {
+              cb.checked = !cb.checked;
+              cb.disabled = false;
+              alert(err instanceof Error ? err.message : "Không cập nhật được DLC.");
+            }
+          });
+          lbl.append(cb, el("span", "dlc-label-text", part.label));
+          row.append(lbl);
+
+          if (!part.done) {
+            const hideBtn = el("button", "icon-btn");
+            hideBtn.type = "button";
+            hideBtn.title = part.sourcePartId
+              ? "Ẩn mục thừa này (làm mới sẽ không tự thêm lại)"
+              : "Xóa mục này";
+            hideBtn.append(createIcon("close", 12));
+            hideBtn.addEventListener("click", async () => {
+              hideBtn.disabled = true;
+              try {
+                await flushPendingNotes();
+                const updated = await api.removeWorkPart(work.uuid, part.uuid);
+                state.selectedDetail = updated;
+                await refreshLibrary(work.uuid);
+              } catch (err) {
+                hideBtn.disabled = false;
+                alert(err instanceof Error ? err.message : "Không ẩn được mục này.");
+              }
+            });
+            row.append(hideBtn);
+          }
+          list.append(row);
+        }
+        box.append(list);
+      }
+
+      // Ô gọn thêm DLC thủ công cho Game
+      const addForm = el("form", "dlc-add-form");
+      const addInput = el("input", "input");
+      addInput.type = "text";
+      addInput.placeholder = "Thêm DLC / bản mở rộng...";
+      const addBtn = el("button", "btn btn-ghost btn-sm", "Thêm");
+      addBtn.type = "submit";
+      addForm.append(addInput, addBtn);
+      addForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const label = addInput.value.trim();
+        if (!label) return;
+        addBtn.disabled = true;
+        try {
+          await flushPendingNotes();
+          const updated = await api.addWorkPart(work.uuid, label);
+          state.selectedDetail = updated;
+          await refreshLibrary(work.uuid);
+        } catch (err) {
+          addBtn.disabled = false;
+          alert(err instanceof Error ? err.message : "Không thêm được DLC.");
+        }
+      });
+      box.append(addForm);
+    } else {
+      // Manga / Novel: lưới checklist Vol 1..N gọn gàng
+      const grid = el("div", "vol-grid");
+      for (const part of work.parts) {
+        const lbl = el("label", part.done ? "vol-item done" : "vol-item");
+        const cb = el("input");
+        cb.type = "checkbox";
+        cb.checked = part.done;
+        cb.addEventListener("change", async () => {
+          cb.disabled = true;
+          try {
+            await flushPendingNotes();
+            const res = await api.toggleWorkPart(work.uuid, part.uuid, cb.checked);
+            state.suggestCompleteUUID = res.suggestComplete ? work.uuid : null;
+            state.selectedDetail = res.detail;
+            await refreshLibrary(work.uuid);
+          } catch (err) {
+            cb.checked = !cb.checked;
+            cb.disabled = false;
+            alert(err instanceof Error ? err.message : "Không cập nhật được Vol.");
+          }
+        });
+        lbl.append(cb, el("span", undefined, part.label));
+        grid.append(lbl);
+      }
+      box.append(grid);
+    }
+
+    sec.append(box);
+    return sec;
+  }
+
+  // 2. Chế độ Bộ đếm (Anime, hoặc Manga/Novel đang ra chưa biết tổng số vol)
+  const isAnime = work.category === "anime";
+  const currentUnit = isAnime ? "episode" : work.unit === "volume" ? "volume" : "chapter";
+  const unitText = isAnime ? "tập" : currentUnit === "volume" ? "vol" : "chương";
+
+  if (work.total && work.total > 0) {
+    const pct = Math.min(100, Math.round((work.progress / work.total) * 100));
+    const head = el("div", "progress-head-row");
+    head.append(
+      el("span", "progress-summary-text", `${work.progress} / ${work.total} ${unitText}`),
+      el("span", "progress-summary-text muted-text", `${pct}%`)
+    );
+    const track = el("div", "progress-bar-track");
+    const fill = el("div", "progress-bar-fill");
+    fill.style.width = `${pct}%`;
+    track.append(fill);
+    box.append(head, track);
+  }
+
+  const controls = el("div", "counter-controls");
+  const minusBtn = el("button", "btn btn-ghost btn-sm", "-1");
+  minusBtn.type = "button";
+  minusBtn.disabled = work.progress <= 0;
+
+  const numInput = el("input", "input input-mono counter-input");
+  numInput.type = "number";
+  numInput.min = "0";
+  if (work.total && work.total > 0) numInput.max = String(work.total);
+  numInput.value = String(work.progress);
+
+  let unitSelect: HTMLSelectElement | null = null;
+  if (!isAnime) {
+    unitSelect = el("select", "select counter-unit-select");
+    const optCh = el("option", undefined, "chương");
+    optCh.value = "chapter";
+    const optVol = el("option", undefined, "vol");
+    optVol.value = "volume";
+    if (currentUnit === "volume") optVol.selected = true;
+    else optCh.selected = true;
+    unitSelect.append(optCh, optVol);
+  }
+
+  const applyCounter = async (nextVal: number, nextUnit: string) => {
+    const clamped = Math.max(0, nextVal);
+    try {
+      await flushPendingNotes();
+      const res = await api.setWorkProgress(work.uuid, clamped, nextUnit);
+      state.suggestCompleteUUID = res.suggestComplete ? work.uuid : null;
+      state.selectedDetail = res.detail;
+      await refreshLibrary(work.uuid);
+    } catch (err) {
+      numInput.value = String(work.progress);
+      alert(err instanceof Error ? err.message : "Không cập nhật được tiến độ.");
+    }
+  };
+
+  minusBtn.addEventListener("click", () => {
+    void applyCounter(work.progress - 1, unitSelect ? unitSelect.value : currentUnit);
+  });
+
+  numInput.addEventListener("change", () => {
+    const parsed = Number.parseInt(numInput.value, 10);
+    if (Number.isNaN(parsed)) {
+      numInput.value = String(work.progress);
+      return;
+    }
+    if (parsed === work.progress) return;
+    void applyCounter(parsed, unitSelect ? unitSelect.value : currentUnit);
+  });
+
+  if (unitSelect) {
+    unitSelect.addEventListener("change", () => {
+      void applyCounter(work.progress, unitSelect!.value);
+    });
+  }
+
+  controls.append(minusBtn, numInput);
+  if (work.total && work.total > 0) {
+    controls.append(el("span", "counter-total-text", `/ ${work.total} ${unitText}`));
+  } else if (unitSelect) {
+    controls.append(unitSelect);
+  } else {
+    controls.append(el("span", "counter-total-text", unitText));
+  }
+
+  const canPlus = !(work.total && work.total > 0 && work.progress >= work.total);
+  if (canPlus) {
+    const plusBtn = el("button", "btn btn-primary btn-sm", "+1");
+    plusBtn.type = "button";
+    plusBtn.addEventListener("click", () => {
+      void applyCounter(work.progress + 1, unitSelect ? unitSelect.value : currentUnit);
+    });
+    controls.append(plusBtn);
+  }
+
+  box.append(controls);
+
+  // Với Manga/Novel chưa có tổng số vol: cho phép nhập tổng vol để chuyển nhanh sang checklist Vol 1..N
+  if (!isAnime) {
+    const volForm = el("form", "vol-setup-form");
+    volForm.append(el("span", "vol-setup-label", "Biết tổng số vol?"));
+    const volInput = el("input", "input input-mono vol-setup-input");
+    volInput.type = "number";
+    volInput.min = "1";
+    volInput.max = "5000";
+    volInput.placeholder = "Số vol";
+    const volBtn = el("button", "btn btn-ghost btn-sm", "Tạo checklist Vol");
+    volBtn.type = "submit";
+    volForm.append(volInput, volBtn);
+    volForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const n = Number.parseInt(volInput.value, 10);
+      if (Number.isNaN(n) || n <= 0) {
+        volInput.focus();
+        return;
+      }
+      volBtn.disabled = true;
+      try {
+        await flushPendingNotes();
+        const res = await api.setWorkTotalVolumes(work.uuid, n);
+        state.suggestCompleteUUID = res.suggestComplete ? work.uuid : null;
+        state.selectedDetail = res.detail;
+        await refreshLibrary(work.uuid);
+      } catch (err) {
+        volBtn.disabled = false;
+        alert(err instanceof Error ? err.message : "Không tạo được checklist Vol.");
+      }
+    });
+    box.append(volForm);
+  }
+
+  sec.append(box);
+  return sec;
+}
+
 async function selectWork(uuid: string): Promise<void> {
   state.selectedUUID = uuid;
+  state.suggestCompleteUUID = null;
   renderMasterList();
   try {
     const detail = await api.getWorkDetail(uuid);

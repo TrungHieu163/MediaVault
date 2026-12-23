@@ -18,12 +18,14 @@ type WorkSummary struct {
 	Year      *int   `json:"year"`
 	CoverFile string `json:"coverFile"`
 	Source    string `json:"source"`  // "" nếu nhập tay
-	Creator   string `json:"creator"` // tên Studio / Tác giả hiển thị ở Master List
-	Total     *int   `json:"total"`
-	Unit      string `json:"unit"`
-	Progress  int    `json:"progress"`
-	CreatedAt string `json:"createdAt"`
-	UpdatedAt string `json:"updatedAt"`
+	Creator    string `json:"creator"` // tên Studio / Tác giả hiển thị ở Master List
+	Total      *int   `json:"total"`
+	Unit       string `json:"unit"`
+	Progress   int    `json:"progress"`
+	PartsTotal int    `json:"partsTotal"`
+	PartsDone  int    `json:"partsDone"`
+	CreatedAt  string `json:"createdAt"`
+	UpdatedAt  string `json:"updatedAt"`
 }
 
 // AliasItem lưu từng tên phụ kèm nguồn gốc ('source' | 'user').
@@ -61,6 +63,7 @@ type WorkDetail struct {
 	Creators         []string       `json:"creators"`
 	SameCreatorWorks []WorkSummary  `json:"sameCreatorWorks"`
 	Platforms        []PlatformItem `json:"platforms"`
+	Parts            []PartItem     `json:"parts"`
 	Links            []LinkItem     `json:"links"`
 	CreatedAt        string         `json:"createdAt"`
 	UpdatedAt        string         `json:"updatedAt"`
@@ -250,6 +253,13 @@ func (s *Store) CreateManualWork(in CreateManualWorkInput) (WorkDetail, error) {
 		}
 	}
 
+	// Tự tạo checklist Vol 1..N nếu người dùng nhập tổng số vol cho Manga/Novel.
+	if (in.Category == "manga" || in.Category == "novel") && in.Total != nil && *in.Total > 0 {
+		if err := syncVolumeChecklistTx(tx, id, *in.Total); err != nil {
+			return WorkDetail{}, fmt.Errorf("không thể tạo checklist Vol: %w", err)
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return WorkDetail{}, fmt.Errorf("không thể hoàn tất lưu tác phẩm: %w", err)
 	}
@@ -323,6 +333,8 @@ func (s *Store) ListWorks(category, status, creator string) ([]WorkSummary, erro
 			COALESCE(w.total, ws.total) AS eff_total,
 			COALESCE(w.unit, ws.unit, '') AS eff_unit,
 			w.progress,
+			(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0) AS parts_total,
+			(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0 AND p.done = 1) AS parts_done,
 			w.created_at,
 			w.updated_at
 		FROM works w
@@ -360,6 +372,8 @@ func scanWorkSummaries(rows *sql.Rows) ([]WorkSummary, error) {
 			&total,
 			&item.Unit,
 			&item.Progress,
+			&item.PartsTotal,
+			&item.PartsDone,
 			&item.CreatedAt,
 			&item.UpdatedAt,
 		); err != nil {
@@ -545,6 +559,8 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 				COALESCE(w.total, ws.total) AS eff_total,
 				COALESCE(w.unit, ws.unit, '') AS eff_unit,
 				w.progress,
+				(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0) AS parts_total,
+				(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0 AND p.done = 1) AS parts_done,
 				w.created_at,
 				w.updated_at
 			FROM works w
@@ -591,6 +607,13 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 		d.Platforms = append(d.Platforms, p)
 	}
 	platRows.Close()
+
+	// Đọc danh sách Vol / DLC checklist đang hiển thị.
+	parts, err := s.listVisibleParts(workUUID)
+	if err != nil {
+		return WorkDetail{}, err
+	}
+	d.Parts = parts
 
 	// Đọc danh sách link cá nhân.
 	links, err := s.listWorkLinks(workUUID)
@@ -694,6 +717,8 @@ func (s *Store) FindWorksByNormalizedTitle(category, title string) ([]WorkSummar
 			COALESCE(w.total, ws.total) AS eff_total,
 			COALESCE(w.unit, ws.unit, '') AS eff_unit,
 			w.progress,
+			(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0) AS parts_total,
+			(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0 AND p.done = 1) AS parts_done,
 			w.created_at,
 			w.updated_at
 		FROM works w

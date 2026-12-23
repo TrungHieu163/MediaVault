@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,14 +11,14 @@ import (
 	"mediavault/internal/db"
 )
 
-func TestDailyAutoBackupOncePerDayAndRetention(t *testing.T) {
+func TestAutoBackupEveryCloseOverwriteRetentionAndFailureSafety(t *testing.T) {
 	dir := t.TempDir()
 	coversDir := filepath.Join(dir, "covers")
 	autoDir := filepath.Join(dir, "custom-auto-backups")
 	if err := os.MkdirAll(coversDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(coversDir, "c1.png"), []byte("cover-bytes"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(coversDir, "c1.png"), []byte("cover-bytes-1"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -29,8 +30,8 @@ func TestDailyAutoBackupOncePerDayAndRetention(t *testing.T) {
 
 	day1 := time.Date(2026, 12, 10, 10, 0, 0, 0, time.Local)
 
-	// 1. Thư viện trống -> không tạo file tự sao lưu.
-	resEmpty, err := RunDailyAutoBackup(store, coversDir, autoDir, "1.0.1", "", day1, AutoBackupMaxKeep)
+	// 1. Thư viện trống -> bỏ qua, không tạo file tự sao lưu.
+	resEmpty, err := RunDailyAutoBackup(store, coversDir, autoDir, "1.0.2", day1, AutoBackupMaxKeep)
 	if err != nil {
 		t.Fatalf("empty RunDailyAutoBackup failed: %v", err)
 	}
@@ -38,17 +39,17 @@ func TestDailyAutoBackupOncePerDayAndRetention(t *testing.T) {
 		t.Fatalf("expected skipped empty_library, got %+v", resEmpty)
 	}
 
-	// Thêm 1 tác phẩm vào thư viện.
+	// Thêm tác phẩm thứ nhất.
 	if _, err := store.CreateManualWork(db.CreateManualWorkInput{
 		Category:  "game",
 		Status:    "active",
-		Title:     "Test Game",
+		Title:     "Game 1",
 		CoverFile: "c1.png",
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	// Đặt sẵn 1 file ZIP thủ công của người dùng trong cùng thư mục để kiểm chứng PruneAutoBackups KHÔNG XÓA nó!
+	// Đặt sẵn 1 file ZIP thủ công khác trong cùng thư mục để đảm bảo PruneAutoBackups KHÔNG xóa nó.
 	if err := os.MkdirAll(autoDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -57,44 +58,92 @@ func TestDailyAutoBackupOncePerDayAndRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 2. Đóng app lần 1 ngày 10/12 -> tạo MediaVault-auto-20261210.zip.
-	res1, err := RunDailyAutoBackup(store, coversDir, autoDir, "1.0.1", "", day1, AutoBackupMaxKeep)
+	// 2. Đóng app lần 1 ngày 10/12 -> tạo MediaVault-auto-20261210.zip (1 tác phẩm).
+	res1, err := RunDailyAutoBackup(store, coversDir, autoDir, "1.0.2", day1, AutoBackupMaxKeep)
 	if err != nil {
-		t.Fatalf("day1 RunDailyAutoBackup failed: %v", err)
+		t.Fatalf("day1 first close failed: %v", err)
 	}
 	if !res1.Created || res1.DayKey != "2026-12-10" {
 		t.Fatalf("expected created on 2026-12-10, got %+v", res1)
 	}
-	summary, err := InspectZIP(res1.FilePath)
-	if err != nil || summary.WorkCount != 1 || summary.CoverCount != 1 {
-		t.Fatalf("auto backup ZIP invalid: summary=%+v err=%v", summary, err)
+	sum1, err := InspectZIP(res1.FilePath)
+	if err != nil || sum1.WorkCount != 1 || sum1.CoverCount != 1 {
+		t.Fatalf("first auto backup ZIP invalid: summary=%+v err=%v", sum1, err)
 	}
 
-	// 3. Đóng app lần 2 cùng ngày (có truyền lastBackupDay lẫn khi lastBackupDay rỗng) -> KHÔNG tạo thêm.
-	resDupA, err := RunDailyAutoBackup(store, coversDir, autoDir, "1.0.1", res1.DayKey, day1.Add(time.Hour), AutoBackupMaxKeep)
-	if err != nil || resDupA.Created || resDupA.SkippedReason != "already_backed_up_today" {
-		t.Fatalf("expected skip by lastBackupDay, got %+v (err=%v)", resDupA, err)
+	// 3. Thêm tác phẩm thứ 2 rồi đóng app lần 2 CÙNG NGÀY -> GHI ĐÈ file ngày hôm nay (2 tác phẩm, vẫn 1 file).
+	if _, err := store.CreateManualWork(db.CreateManualWorkInput{
+		Category: "anime",
+		Status:   "completed",
+		Title:    "Anime 2",
+	}); err != nil {
+		t.Fatal(err)
 	}
-	resDupB, err := RunDailyAutoBackup(store, coversDir, autoDir, "1.0.1", "", day1.Add(2*time.Hour), AutoBackupMaxKeep)
-	if err != nil || resDupB.Created || resDupB.SkippedReason != "already_backed_up_today" {
-		t.Fatalf("expected skip by existing file, got %+v (err=%v)", resDupB, err)
+	res2, err := RunDailyAutoBackup(store, coversDir, autoDir, "1.0.2", day1.Add(3*time.Hour), AutoBackupMaxKeep)
+	if err != nil {
+		t.Fatalf("day1 second close failed: %v", err)
+	}
+	if !res2.Created || res2.FilePath != res1.FilePath {
+		t.Fatalf("expected same-day file overwritten at %s, got %+v", res1.FilePath, res2)
+	}
+	sum2, err := InspectZIP(res2.FilePath)
+	if err != nil || sum2.WorkCount != 2 {
+		t.Fatalf("expected overwritten ZIP to have 2 works, got summary=%+v err=%v", sum2, err)
 	}
 
-	// 4. Giả lập thêm 11 ngày tiếp theo (tổng 12 ngày) -> chỉ giữ đúng 10 bản mới nhất!
-	lastDay := res1.DayKey
+	// 4a. Giả lập lỗi khi ghi/thay thế file mới (giữ khóa mở file đích giống tình huống file đang bị chương trình khác mở trên Windows)
+	// -> hàm trả lỗi, dọn sạch file .tmp và file MediaVault-auto-20261210.zip cũ PHẢI CÒN NGUYÊN từng byte!
+	origBytes, err := os.ReadFile(res2.FilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockedHandle, err := os.Open(res2.FilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, lockErr := RunDailyAutoBackup(store, coversDir, autoDir, "1.0.2", day1.Add(4*time.Hour), AutoBackupMaxKeep)
+	_ = lockedHandle.Close()
+	if lockErr == nil {
+		t.Fatalf("expected error when destination auto-backup file is locked")
+	}
+
+	// 4b. Giả lập lỗi khi xuất DB (store đã đóng) -> trả lỗi và file cũ vẫn còn nguyên.
+	brokenStore, err := db.Open(filepath.Join(dir, "broken.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = brokenStore.Close()
+	if _, err := RunDailyAutoBackup(brokenStore, coversDir, autoDir, "1.0.2", day1.Add(5*time.Hour), AutoBackupMaxKeep); err == nil {
+		t.Fatalf("expected error when store is closed")
+	}
+
+	afterFailBytes, err := os.ReadFile(res2.FilePath)
+	if err != nil {
+		t.Fatalf("existing auto backup disappeared after failed write: %v", err)
+	}
+	if !bytes.Equal(origBytes, afterFailBytes) {
+		t.Fatalf("existing auto backup was corrupted after failed write!")
+	}
+	// Không để sót file .tmp nào trong autoDir sau khi lỗi.
+	entries, _ := os.ReadDir(autoDir)
+	for _, e := range entries {
+		if filepath.Ext(e.Name()) == ".tmp" {
+			t.Fatalf("leftover temp file found after failed backup: %s", e.Name())
+		}
+	}
+
+	// 5. Giả lập thêm 11 ngày tiếp theo (tổng 12 ngày) -> chỉ giữ đúng 10 file mới nhất!
 	for i := 1; i <= 11; i++ {
 		d := day1.AddDate(0, 0, i)
-		r, err := RunDailyAutoBackup(store, coversDir, autoDir, "1.0.1", lastDay, d, AutoBackupMaxKeep)
+		r, err := RunDailyAutoBackup(store, coversDir, autoDir, "1.0.2", d, AutoBackupMaxKeep)
 		if err != nil {
 			t.Fatalf("day +%d failed: %v", i, err)
 		}
 		if !r.Created {
 			t.Fatalf("expected backup created on day +%d, got %+v", i, r)
 		}
-		lastDay = r.DayKey
 	}
 
-	// 2 bản cũ nhất (20261210 và 20261211) phải bị xóa; 10 bản mới nhất (20261212..20261221) còn nguyên.
 	for _, removedDay := range []string{"20261210", "20261211"} {
 		p := filepath.Join(autoDir, fmt.Sprintf("MediaVault-auto-%s.zip", removedDay))
 		if fileExists(p) {
@@ -108,7 +157,6 @@ func TestDailyAutoBackupOncePerDayAndRetention(t *testing.T) {
 		}
 	}
 
-	// File ZIP khác của người dùng trong cùng thư mục phải còn nguyên!
 	if !fileExists(unrelatedPath) {
 		t.Fatalf("unrelated user file must never be deleted by PruneAutoBackups")
 	}

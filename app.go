@@ -145,7 +145,8 @@ func (a *App) shutdown(_ context.Context) {
 	a.store = nil
 }
 
-// runAutoBackupOnShutdownLocked tự sao lưu ZIP tối đa 1 lần/ngày khi đóng app (không bao giờ chặn thoát app nếu lỗi).
+// runAutoBackupOnShutdownLocked tự sao lưu ZIP mỗi lần đóng app (ghi đè file ngày hôm nay, giữ 10 ngày gần nhất).
+// Nếu có lỗi khi sao lưu thì bỏ qua an toàn, không bao giờ chặn việc đóng app.
 func (a *App) runAutoBackupOnShutdownLocked() {
 	cfg, err := config.Load(a.paths.ConfigPath)
 	if err != nil || !cfg.AutoBackupEnabled {
@@ -160,12 +161,12 @@ func (a *App) runAutoBackupOnShutdownLocked() {
 		a.paths.CoversDir,
 		targetDir,
 		appVersion,
-		cfg.LastAutoBackupDay,
 		time.Now(),
 		backup.AutoBackupMaxKeep,
 	)
-	if err == nil && res.Created && res.DayKey != "" {
+	if err == nil && res.Created {
 		cfg.LastAutoBackupDay = res.DayKey
+		cfg.LastAutoBackupAt = res.SavedAt
 		_ = config.Save(a.paths.ConfigPath, cfg)
 	}
 }
@@ -526,6 +527,7 @@ type SettingsInfo struct {
 	AutoBackupDir          string `json:"autoBackupDir"`
 	EffectiveAutoBackupDir string `json:"effectiveAutoBackupDir"`
 	LastAutoBackupDay      string `json:"lastAutoBackupDay"`
+	LastAutoBackupAt       string `json:"lastAutoBackupAt"`
 	Version                string `json:"version"`
 	RepoURL                string `json:"repoUrl"`
 	DataDir                string `json:"dataDir"`
@@ -580,6 +582,7 @@ func (a *App) GetSettings() (SettingsInfo, error) {
 		AutoBackupDir:          cfg.AutoBackupDir,
 		EffectiveAutoBackupDir: effDir,
 		LastAutoBackupDay:      cfg.LastAutoBackupDay,
+		LastAutoBackupAt:       cfg.LastAutoBackupAt,
 		Version:                appVersion,
 		RepoURL:                "https://github.com/" + update.DefaultRepo,
 		DataDir:                a.paths.DataDir,
@@ -655,10 +658,6 @@ func (a *App) SaveAutoBackupSettings(enabled bool, dir string) (SettingsInfo, er
 	cfg, err := config.Load(a.paths.ConfigPath)
 	if err != nil {
 		cfg = config.Default()
-	}
-	// Nếu người dùng đổi sang thư mục khác thì xóa dấu ngày cũ để lần đóng tới sao lưu ngay vào thư mục mới.
-	if !strings.EqualFold(strings.TrimSpace(cfg.AutoBackupDir), cleanDir) {
-		cfg.LastAutoBackupDay = ""
 	}
 	cfg.AutoBackupEnabled = enabled
 	cfg.AutoBackupDir = cleanDir

@@ -47,5 +47,9 @@ Làm lần lượt. Mỗi bước phải chạy thử được trước khi sang
   *Kiểm tra:* chọn thư mục tự sao lưu trong Cài đặt, đóng app thấy sinh 1 file ZIP; mở rồi đóng lại cùng ngày không sinh thêm bản thứ 2; vượt quá 10 bản thì tự xóa bản cũ nhất; test đơn vị đạt.
 - [x] **20. Kiểm tra bản mới khi mở app, chỉ thông báo, không tự cài.**
   *Kiểm tra:* mở app khi có bản mới hơn trên GitHub thì hiện thông báo nhẹ (không tự tải/cài), bấm vào mở phần cập nhật; tắt mạng khi mở app không hiện lỗi làm phiền.
+- [x] **21. Tự sao lưu mỗi lần đóng app.**
+  *Kiểm tra:* mở app thêm/sửa 1 bộ rồi đóng → sinh file `MediaVault-auto-YYYYMMDD.zip`; mở sửa tiếp rồi đóng lại cùng ngày → file ngày hôm nay được cập nhật bản mới (vẫn chỉ 1 file/ngày); giữ tối đa 10 ngày gần nhất; ghi mới lỗi thì file cũ còn nguyên; thư viện trống thì bỏ qua; lỗi sao lưu không chặn đóng app; unit test đạt.
+- [ ] **22. Thêm hàng loạt.**
+  *Kiểm tra:* chọn mục + trạng thái chung, dán danh sách tên (tối đa 50 dòng), bấm tìm → chạy lần lượt có giãn cách + tiến độ + hủy được; hiện bảng duyệt cho đổi kết quả, bỏ qua, đổi trạng thái từng dòng, tick hệ máy Game; bộ đã có bị đánh dấu & mặc định bỏ qua; bộ không tìm thấy chọn được nhập tay (giữ tên đã gõ) hoặc bỏ qua; chỉ thêm khi bấm xác nhận; báo tổng số thành công, bỏ qua, lỗi.
 
 Bước 10–16: AI ghi cách kiểm tra cụ thể trước khi bắt đầu từng bước, theo đặc tả.

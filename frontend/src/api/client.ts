@@ -213,6 +213,7 @@ export interface SettingsInfo {
   autoBackupDir: string;
   effectiveAutoBackupDir: string;
   lastAutoBackupDay: string;
+  lastAutoBackupAt: string;
   version: string;
   repoUrl: string;
   dataDir: string;

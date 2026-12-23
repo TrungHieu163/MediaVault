@@ -165,7 +165,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
     el(
       "span",
       undefined,
-      "Tự sao lưu ZIP tối đa 1 lần/ngày khi đóng app (chỉ giữ 10 bản gần nhất)"
+      "Tự sao lưu ZIP mỗi lần đóng app (ghi đè file ngày hôm nay, giữ 10 ngày gần nhất)"
     )
   );
 
@@ -205,9 +205,12 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
     autoDirInput.title = autoDirInput.value;
     pickAutoDirBtn.disabled = !info.autoBackupEnabled;
     resetAutoDirBtn.disabled = !info.autoBackupEnabled || !info.autoBackupDir;
-    autoBackupMeta.textContent = info.lastAutoBackupDay
-      ? `Lần tự sao lưu gần nhất: ${info.lastAutoBackupDay} · Tên file: MediaVault-auto-YYYYMMDD.zip (không gồm API key)`
-      : "Chưa có bản tự sao lưu hằng ngày nào · Tên file: MediaVault-auto-YYYYMMDD.zip (không gồm API key)";
+    const lastLabel = info.lastAutoBackupAt
+      ? formatLocalDate(info.lastAutoBackupAt)
+      : info.lastAutoBackupDay;
+    autoBackupMeta.textContent = lastLabel
+      ? `Lần tự sao lưu gần nhất: ${lastLabel} · File: MediaVault-auto-YYYYMMDD.zip (không gồm API key)`
+      : "Chưa có bản tự sao lưu nào · File: MediaVault-auto-YYYYMMDD.zip (không gồm API key)";
   };
 
   const saveAutoBackup = async (enabled: boolean, dir: string, okMsg?: string) => {

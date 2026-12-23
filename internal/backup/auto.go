@@ -22,17 +22,19 @@ type AutoBackupResult struct {
 	Created       bool
 	FilePath      string
 	DayKey        string // YYYY-MM-DD (giờ cục bộ)
-	SkippedReason string // "" | "empty_library" | "already_backed_up_today"
+	SavedAt       string // RFC3339 UTC
+	SkippedReason string // "" | "empty_library"
 }
 
-// RunDailyAutoBackup thực hiện sao lưu ZIP tối đa 1 lần/ngày vào targetDir và chỉ giữ tối đa maxKeep bản mới nhất.
-// Chỉ dọn các file do chính tính năng tự sao lưu tạo (MediaVault-auto-*.zip), không bao giờ xóa file khác trong thư mục.
+// RunDailyAutoBackup thực hiện sao lưu ZIP mỗi lần đóng app vào targetDir, ghi đè an toàn file của ngày hôm nay
+// (MediaVault-auto-YYYYMMDD.zip) và chỉ giữ tối đa maxKeep file (10 ngày gần nhất).
+// Nếu ghi file mới thất bại, file cũ của ngày hôm nay vẫn còn nguyên vì ExportZIP ghi file tạm rồi thay thế nguyên tử.
+// Chỉ dọn các file MediaVault-auto-*.zip, không bao giờ xóa file khác trong thư mục.
 func RunDailyAutoBackup(
 	store *db.Store,
 	coversDir string,
 	targetDir string,
 	appVersion string,
-	lastBackupDay string,
 	now time.Time,
 	maxKeep int,
 ) (AutoBackupResult, error) {
@@ -51,24 +53,6 @@ func RunDailyAutoBackup(
 	fileName := fmt.Sprintf("%s%s.zip", autoBackupPrefix, now.Format("20060102"))
 	destPath := filepath.Join(targetDir, fileName)
 
-	// Bỏ qua nếu hôm nay đã tự sao lưu rồi (theo config hoặc file ngày hôm nay đã có sẵn trong thư mục đích).
-	if strings.TrimSpace(lastBackupDay) == dayKey {
-		return AutoBackupResult{
-			Created:       false,
-			FilePath:      destPath,
-			DayKey:        dayKey,
-			SkippedReason: "already_backed_up_today",
-		}, nil
-	}
-	if fileExists(destPath) {
-		return AutoBackupResult{
-			Created:       false,
-			FilePath:      destPath,
-			DayKey:        dayKey,
-			SkippedReason: "already_backed_up_today",
-		}, nil
-	}
-
 	// Không tạo bản tự sao lưu trống khi thư viện chưa có tác phẩm nào.
 	workCount, err := store.WorkCount()
 	if err != nil {
@@ -86,7 +70,8 @@ func RunDailyAutoBackup(
 		return AutoBackupResult{}, fmt.Errorf("không tạo được thư mục tự sao lưu %s: %w", targetDir, err)
 	}
 
-	if _, err := ExportZIP(store, coversDir, destPath, appVersion); err != nil {
+	exp, err := ExportZIP(store, coversDir, destPath, appVersion)
+	if err != nil {
 		return AutoBackupResult{}, err
 	}
 
@@ -95,6 +80,7 @@ func RunDailyAutoBackup(
 			Created:  true,
 			FilePath: destPath,
 			DayKey:   dayKey,
+			SavedAt:  exp.CreatedAt,
 		}, err
 	}
 
@@ -102,6 +88,7 @@ func RunDailyAutoBackup(
 		Created:  true,
 		FilePath: destPath,
 		DayKey:   dayKey,
+		SavedAt:  exp.CreatedAt,
 	}, nil
 }
 

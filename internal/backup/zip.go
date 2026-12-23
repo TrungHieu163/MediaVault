@@ -159,6 +159,10 @@ func ExportZIP(store *db.Store, coversDir, destPath, appVersion string) (ExportR
 		_ = tmpZipFile.Close()
 		return ExportResult{}, fmt.Errorf("không hoàn tất được file ZIP: %w", err)
 	}
+	if err := tmpZipFile.Sync(); err != nil {
+		_ = tmpZipFile.Close()
+		return ExportResult{}, fmt.Errorf("không đồng bộ được dữ liệu file ZIP xuống đĩa: %w", err)
+	}
 	if err := tmpZipFile.Close(); err != nil {
 		return ExportResult{}, fmt.Errorf("không đóng được file ZIP: %w", err)
 	}
@@ -610,13 +614,4 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	return closeErr
-}
-
-func replaceFileAtomic(tmpSrc, dest string) error {
-	if err := os.Rename(tmpSrc, dest); err == nil {
-		return nil
-	}
-	// Trên Windows, os.Rename có thể cần xóa đích trước khi đổi tên.
-	_ = os.Remove(dest)
-	return os.Rename(tmpSrc, dest)
 }

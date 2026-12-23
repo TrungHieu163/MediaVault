@@ -124,12 +124,12 @@ Khung **Master–Detail** luôn mở sẵn:
 ---
 
 ## 7. Hộp thoại & trạng thái màn hình
-- **Thêm tác phẩm:** 2 tab `Tìm từ nguồn` và `Nhập tay`, có thanh chọn nhanh 4 mục (`Game · Anime · Manga · Novel`) ngay đầu hộp thoại để đổi nhãn trạng thái và trường riêng theo từng loại (*Game:* Studio, Hệ máy đã chơi; *Anime:* Studio, Năm phát sóng, Tổng số tập; *Manga / Novel:* Tác giả, Tổng số vol). Mỗi kết quả từ nguồn gồm bìa, tên, năm, nguồn, nhãn chữ `Đã có` nếu trùng. `Enter` để thêm. Kết quả từ RAWG kèm link `Dữ liệu từ RAWG`.
+- **Thêm tác phẩm:** gồm các chế độ `Tìm từ nguồn`, `Nhập tay` và `Thêm hàng loạt`, có thanh chọn nhanh 4 mục (`Game · Anime · Manga · Novel`) ngay đầu hộp thoại để đổi nhãn trạng thái và trường riêng theo từng loại (*Game:* Studio, Hệ máy đã chơi; *Anime:* Studio, Năm phát sóng, Tổng số tập; *Manga / Novel:* Tác giả, Tổng số vol). Mỗi kết quả từ nguồn gồm bìa, tên, năm, nguồn, nhãn chữ `Đã có` nếu trùng. `Enter` để thêm. Kết quả từ RAWG kèm link `Dữ liệu từ RAWG`. Ở chế độ `Thêm hàng loạt`: dán tối đa 50 dòng, thanh tiến độ tìm kiếm có nút Hủy, bảng duyệt cho đổi kết quả/bỏ qua/đổi trạng thái từng dòng/tick hệ máy (Game)/chọn nhập tay mục không thấy, chỉ thêm khi bấm xác nhận và hiện báo cáo số thành công, bỏ qua, lỗi.
 - **Gắn / Đổi nguồn:** cùng ô tìm kiếm, cho xem trước trường nào thay đổi.
 - **Chỉnh sửa:** đánh dấu trường đã khóa, sửa được tên phụ.
 - **Series:** tạo, đổi tên, xóa; tìm và thêm/gỡ tác phẩm.
 - **Sao lưu & Khôi phục:** xuất ZIP/JSON; chọn Ghi đè hoặc Gộp; danh sách xung đột, có lựa chọn áp dụng cho tất cả.
-- **Cài đặt:** RAWG API key (ẩn/hiện, nút kiểm tra kết nối), giao diện, phiên bản và cập nhật.
+- **Cài đặt:** RAWG API key (ẩn/hiện, nút kiểm tra kết nối), giao diện & màu nhấn, tự sao lưu ZIP mỗi lần đóng app (bật/tắt, chọn thư mục, giữ 10 ngày gần nhất), phiên bản và kiểm tra cập nhật (có nhãn báo nhẹ trên Toolbar khi mở app nếu có bản mới, không tự cài).
 - **Xác nhận xóa:** nêu tên tác phẩm.
 - **Trạng thái cần thiết kế:** kho trống (lần đầu mở), không có kết quả, mất mạng, lỗi API, thiếu API key, đang làm mới, thiếu ảnh bìa.
 

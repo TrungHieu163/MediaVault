@@ -39,6 +39,8 @@ MediaVault/
   - Quy trình: kiểm tra phiên bản mới → tải file tạm `MediaVault.new.exe` → đổi tên file đang chạy thành `MediaVault.old.exe` → đổi `MediaVault.new.exe` thành `MediaVault.exe` → khởi động lại app → bản mới tự xóa `MediaVault.old.exe`.
   - Kho GitHub phải công khai (không nhúng token vào app). `.gitignore` phải loại thư mục `data/` để không đẩy API key và thư viện cá nhân lên. Kiểm tra SHA-256 của file tải về trước khi thay.
   - Bản mới không khởi động được thì khôi phục `.old.exe`; chỉ xóa bản cũ sau khi bản mới chạy ổn (thử lại nếu file còn bị khóa).
+  - Kiểm tra bản mới âm thầm khi mở app: nếu có bản mới hơn chỉ hiện thông báo nhẹ (không tự tải/cài); tắt mạng không hiện lỗi làm phiền.
+  - Chỉ cho phép mở **1 cửa sổ ứng dụng** (`SingleInstanceLock`); khi khởi động lại sau tự cập nhật, bản mới chờ tiến trình cũ thoát hẳn rồi mới lấy khóa.
   - Lưu ý: file `.exe` không ký số có thể bị SmartScreen hoặc phần mềm diệt virus cảnh báo.
 - **Nâng cấp cấu trúc Database (Migration):** Dùng `PRAGMA user_version` của SQLite. Khi mở bản mới thấy phiên bản DB cũ hơn code, tự động sao lưu `library.db` vào `data/backups/` trước rồi mới chạy migration để không mất dữ liệu cũ.
 
@@ -65,6 +67,7 @@ MediaVault/
    - Nếu nguồn không có thì **nhập tay thật nhanh** (chỉ bắt buộc *Tên*, *Mục*, *Trạng thái*; hỗ trợ dán ảnh bìa từ clipboard).
    - Cho phép **gắn/đổi liên kết nguồn sau** đối với tác phẩm ban đầu nhập tay khi nguồn về sau có dữ liệu, không cần xóa tạo lại.
    - **Tải ảnh bìa về lưu cục bộ** (`data/covers/`) thay vì chỉ lưu URL ngoài để tránh mất ảnh khi link hỏng hoặc offline.
+   - **Thêm hàng loạt:** Chọn mục (*Game/Anime/Manga/Novel*) và trạng thái chung, dán danh sách tên (mỗi dòng 1 bộ, tối đa 50 dòng). Tìm lần lượt có giãn cách theo giới hạn API của AniList và RAWG, hiện tiến độ và cho phép hủy. Hiện bảng duyệt trước khi lưu: mặc định chọn kết quả đầu tiên của từng dòng, cho đổi sang kết quả khác, bỏ qua, đổi trạng thái từng dòng, tick hệ máy đã chơi (với Game); bộ đã có trong thư viện được đánh dấu và mặc định bỏ qua; bộ không tìm thấy cho chọn nhập tay (giữ nguyên tên đã gõ) hoặc bỏ qua. Chỉ thêm vào thư viện khi người dùng bấm xác nhận; lỗi một dòng không làm hỏng các dòng khác, cuối cùng báo số thành công, bỏ qua và lỗi.
 
 2. **Tiến độ (Vol/Phần):**
    - **Anime:** bộ đếm số tập. Mỗi mùa là một tác phẩm riêng, nối với nhau bằng Series.
@@ -109,6 +112,7 @@ MediaVault/
 
    - Ghi nhận tác phẩm đã xóa (`UUID`, `deleted_at`). Khi Gộp, mặc định không khôi phục mục đã xóa, có tùy chọn khôi phục.
    - Từ chối file tạo bởi phiên bản mới hơn app. `data/backups/` giữ 10 bản gần nhất.
+   - **Tự sao lưu khi đóng app:** Nếu bật (và thư viện không trống), mỗi lần đóng app tự động sao lưu ZIP và ghi đè an toàn file của ngày hôm nay (`MediaVault-auto-YYYYMMDD.zip`, không gồm `config.json`), cho phép chọn thư mục lưu trong *Cài đặt* (mặc định `data/backups/`), giữ tối đa 10 ngày gần nhất (không xóa các file khác trong thư mục). Nếu ghi file mới thất bại thì file cũ phải còn nguyên và không được chặn đóng app.
 
 8. **Quản lý phụ trợ gọn nhẹ:**
    - `created_at`, `updated_at` tự động (chỉ để sắp xếp và gộp dữ liệu); `updated_at` chỉ đổi khi người dùng sửa.

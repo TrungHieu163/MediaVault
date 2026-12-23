@@ -70,17 +70,48 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 	}
 
 	var category string
-	var oldUserCover sql.NullString
+	var oldWTitle, oldWDesc, oldUserCover, oldWUnit sql.NullString
+	var oldWYear, oldWTotal sql.NullInt64
+	var oldCreatorsLocked int
 	var hasSource int
+	var srcTitle, srcDesc, srcUnit sql.NullString
+	var srcYear, srcTotal sql.NullInt64
+
 	err := s.sqlDB.QueryRow(`
 		SELECT
 			w.category,
+			w.title,
+			w.year,
+			w.description,
 			w.cover_file,
-			CASE WHEN ws.work_uuid IS NOT NULL THEN 1 ELSE 0 END
+			w.total,
+			w.unit,
+			w.creators_locked,
+			CASE WHEN ws.work_uuid IS NOT NULL THEN 1 ELSE 0 END,
+			ws.title,
+			ws.year,
+			ws.description,
+			ws.total,
+			ws.unit
 		FROM works w
 		LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
 		WHERE w.uuid = ?
-	`, in.UUID).Scan(&category, &oldUserCover, &hasSource)
+	`, in.UUID).Scan(
+		&category,
+		&oldWTitle,
+		&oldWYear,
+		&oldWDesc,
+		&oldUserCover,
+		&oldWTotal,
+		&oldWUnit,
+		&oldCreatorsLocked,
+		&hasSource,
+		&srcTitle,
+		&srcYear,
+		&srcDesc,
+		&srcTotal,
+		&srcUnit,
+	)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return WorkDetail{}, nil, fmt.Errorf("không tìm thấy tác phẩm để sửa")
@@ -88,34 +119,83 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 		return WorkDetail{}, nil, fmt.Errorf("không đọc được tác phẩm: %w", err)
 	}
 
+	// Nếu tác phẩm có gắn nguồn, đọc thêm danh sách Studio/Tác giả gốc để chỉ khóa khi người dùng thực sự đổi.
+	var srcCreators []string
+	if hasSource == 1 {
+		cRows, err := s.sqlDB.Query(`
+			SELECT cr.name
+			FROM work_creators wc
+			JOIN creators cr ON cr.id = wc.creator_id
+			WHERE wc.work_uuid = ? AND wc.origin = 'source'
+		`, in.UUID)
+		if err == nil {
+			for cRows.Next() {
+				var cname string
+				if cRows.Scan(&cname) == nil {
+					srcCreators = append(srcCreators, cname)
+				}
+			}
+			cRows.Close()
+		}
+	}
+
 	now := time.Now().UTC().Format(time.RFC3339)
-	titleSearch := NormalizeSearch(title)
+	trimmedDesc := strings.TrimSpace(in.Description)
 
-	var yearVal any
+	// Tính các cột lưu ở bảng works:
+	// Với tác phẩm có nguồn, chỉ ghi đè (khóa) những trường đã khóa từ trước hoặc người dùng thực sự thay đổi.
+	var titleVal, titleSearchVal, yearVal, descVal, totalVal, unitVal any
+	if hasSource == 0 || oldWTitle.Valid || title != strings.TrimSpace(srcTitle.String) {
+		titleVal = title
+		titleSearchVal = NormalizeSearch(title)
+	}
+
 	if in.Year != nil {
-		yearVal = *in.Year
+		if hasSource == 0 || oldWYear.Valid || !srcYear.Valid || *in.Year != int(srcYear.Int64) {
+			yearVal = *in.Year
+		}
 	}
 
-	var descVal any
-	if d := strings.TrimSpace(in.Description); d != "" {
-		descVal = d
-	} else if hasSource == 1 {
-		// Nếu tác phẩm có nguồn mà người dùng cố ý xóa mô tả thì giữ rỗng dạng chuỗi (vẫn khóa).
-		descVal = ""
+	if hasSource == 0 {
+		if trimmedDesc != "" {
+			descVal = trimmedDesc
+		}
+	} else {
+		if oldWDesc.Valid || trimmedDesc != strings.TrimSpace(srcDesc.String) {
+			descVal = trimmedDesc
+		}
 	}
 
-	var totalVal any
-	var unitVal any
 	switch category {
 	case "anime":
-		unitVal = "episode"
-		if in.Total != nil {
-			totalVal = *in.Total
+		if hasSource == 0 {
+			unitVal = "episode"
+			if in.Total != nil {
+				totalVal = *in.Total
+			}
+		} else if in.Total != nil {
+			if oldWTotal.Valid || !srcTotal.Valid || *in.Total != int(srcTotal.Int64) {
+				totalVal = *in.Total
+				unitVal = "episode"
+			}
 		}
 	case "manga", "novel":
-		if in.Total != nil {
-			totalVal = *in.Total
-			unitVal = "volume"
+		if hasSource == 0 {
+			if in.Total != nil {
+				totalVal = *in.Total
+				unitVal = "volume"
+			} else if oldWUnit.Valid && oldWUnit.String == "chapter" {
+				unitVal = "chapter"
+			}
+		} else {
+			if in.Total != nil {
+				if oldWTotal.Valid || !srcTotal.Valid || *in.Total != int(srcTotal.Int64) || strings.TrimSpace(srcUnit.String) != "volume" {
+					totalVal = *in.Total
+					unitVal = "volume"
+				}
+			} else if oldWUnit.Valid && oldWUnit.String == "chapter" {
+				unitVal = "chapter"
+			}
 		}
 	}
 
@@ -141,6 +221,16 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 		}
 	}
 
+	creatorsLocked := 0
+	writeUserCreators := true
+	if hasSource == 1 {
+		if oldCreatorsLocked == 1 || !equalNormalizedStringSet(in.Creators, srcCreators) {
+			creatorsLocked = 1
+		} else {
+			writeUserCreators = false
+		}
+	}
+
 	tx, err := s.sqlDB.Begin()
 	if err != nil {
 		return WorkDetail{}, nil, fmt.Errorf("không thể bắt đầu giao dịch cập nhật: %w", err)
@@ -148,11 +238,6 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 	defer func() {
 		_ = tx.Rollback()
 	}()
-
-	creatorsLocked := 0
-	if hasSource == 1 {
-		creatorsLocked = 1
-	}
 
 	_, err = tx.Exec(`
 		UPDATE works
@@ -164,10 +249,10 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 		    cover_file = ?,
 		    total = ?,
 		    unit = ?,
-		    creators_locked = CASE WHEN ? = 1 THEN 1 ELSE creators_locked END,
+		    creators_locked = ?,
 		    updated_at = ?
 		WHERE uuid = ?
-	`, in.Status, title, titleSearch, yearVal, descVal, coverVal, totalVal, unitVal, creatorsLocked, now, in.UUID)
+	`, in.Status, titleVal, titleSearchVal, yearVal, descVal, coverVal, totalVal, unitVal, creatorsLocked, now, in.UUID)
 	if err != nil {
 		return WorkDetail{}, nil, fmt.Errorf("không thể cập nhật tác phẩm: %w", err)
 	}
@@ -199,27 +284,29 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 	if _, err := tx.Exec(`DELETE FROM work_creators WHERE work_uuid = ? AND origin = 'user'`, in.UUID); err != nil {
 		return WorkDetail{}, nil, fmt.Errorf("không thể cập nhật studio/tác giả: %w", err)
 	}
-	seenCreators := map[string]bool{}
-	for _, raw := range in.Creators {
-		name := strings.TrimSpace(raw)
-		if name == "" {
-			continue
-		}
-		key := strings.ToLower(name)
-		if seenCreators[key] {
-			continue
-		}
-		seenCreators[key] = true
+	if writeUserCreators {
+		seenCreators := map[string]bool{}
+		for _, raw := range in.Creators {
+			name := strings.TrimSpace(raw)
+			if name == "" {
+				continue
+			}
+			key := strings.ToLower(name)
+			if seenCreators[key] {
+				continue
+			}
+			seenCreators[key] = true
 
-		creatorID, err := upsertCreatorTx(tx, name)
-		if err != nil {
-			return WorkDetail{}, nil, fmt.Errorf("không thể lưu studio/tác giả %q: %w", name, err)
-		}
-		if _, err := tx.Exec(`
-			INSERT OR IGNORE INTO work_creators (work_uuid, creator_id, origin)
-			VALUES (?, ?, 'user')
-		`, in.UUID, creatorID); err != nil {
-			return WorkDetail{}, nil, fmt.Errorf("không thể gắn studio/tác giả %q: %w", name, err)
+			creatorID, err := upsertCreatorTx(tx, name)
+			if err != nil {
+				return WorkDetail{}, nil, fmt.Errorf("không thể lưu studio/tác giả %q: %w", name, err)
+			}
+			if _, err := tx.Exec(`
+				INSERT OR IGNORE INTO work_creators (work_uuid, creator_id, origin)
+				VALUES (?, ?, 'user')
+			`, in.UUID, creatorID); err != nil {
+				return WorkDetail{}, nil, fmt.Errorf("không thể gắn studio/tác giả %q: %w", name, err)
+			}
 		}
 	}
 

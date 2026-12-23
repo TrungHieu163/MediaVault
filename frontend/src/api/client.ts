@@ -70,6 +70,45 @@ export interface LinkItem {
   position: number;
 }
 
+export interface LockedFieldInfo {
+  field: "title" | "year" | "total" | "description" | "cover" | "creators" | "tags" | string;
+  sourcePreview: string;
+}
+
+export type RefreshScope = "active" | "category" | "all";
+
+export interface RefreshScopeCounts {
+  active: number;
+  category: number;
+  all: number;
+}
+
+export interface BatchRefreshProgress {
+  current: number;
+  total: number;
+  succeeded: number;
+  failed: number;
+  title: string;
+  source: string;
+  message: string;
+}
+
+export interface BatchRefreshItemResult {
+  workUuid: string;
+  title: string;
+  source: string;
+  ok: boolean;
+  error: string;
+}
+
+export interface BatchRefreshResult {
+  total: number;
+  succeeded: number;
+  failed: number;
+  canceled: boolean;
+  items: BatchRefreshItemResult[];
+}
+
 export interface SeriesInfo {
   uuid: string;
   name: string;
@@ -131,6 +170,7 @@ export interface WorkDetail {
   platforms: PlatformItem[];
   parts: PartItem[];
   links: LinkItem[];
+  lockedFields: LockedFieldInfo[];
   createdAt: string;
   updatedAt: string;
 }
@@ -414,6 +454,27 @@ export function sourceLabel(source: string): string {
   return "Nhập tay";
 }
 
+export function lockedFieldLabel(field: string, cat: Category): string {
+  switch (field) {
+    case "title":
+      return "Tên chính";
+    case "year":
+      return yearLabel(cat);
+    case "total":
+      return cat === "anime" ? "Số tập" : "Số vol";
+    case "description":
+      return cat === "game" ? "Mô tả" : "Tóm tắt";
+    case "cover":
+      return "Ảnh bìa";
+    case "creators":
+      return creatorLabel(cat);
+    case "tags":
+      return "Thể loại & Tag";
+    default:
+      return field;
+  }
+}
+
 export function coverUrl(coverFile: string): string {
   if (!coverFile) return "";
   return `/covers/${encodeURIComponent(coverFile)}`;
@@ -496,9 +557,23 @@ interface WailsAppAPI {
     sourceID: string
   ) => Promise<AttachPreviewResponse>;
   AttachSourceToWork: (req: AttachSourceRequest) => Promise<WorkDetail>;
+  RefreshWorkFromSource: (workUUID: string) => Promise<WorkDetail>;
+  UnlockWorkField: (workUUID: string, field: string) => Promise<WorkDetail>;
+  GetRefreshScopeCounts: (activeCategory: string) => Promise<RefreshScopeCounts>;
+  RefreshGroupFromSource: (scope: string, activeCategory: string) => Promise<BatchRefreshResult>;
+  CancelBatchRefresh: () => Promise<void>;
   ExportBackupZIP: () => Promise<BackupExportResult | null>;
   PickAndInspectBackupZIP: () => Promise<BackupZIPSummary | null>;
   RestoreBackupZIPOverwrite: (zipPath: string) => Promise<BackupRestoreResult>;
+}
+
+interface WailsRuntimeAPI {
+  EventsOnMultiple?: (
+    eventName: string,
+    callback: (...data: unknown[]) => void,
+    maxCallbacks: number
+  ) => () => void;
+  EventsOff?: (eventName: string) => void;
 }
 
 declare global {
@@ -508,6 +583,7 @@ declare global {
         App?: WailsAppAPI;
       };
     };
+    runtime?: WailsRuntimeAPI;
   }
 }
 
@@ -574,6 +650,29 @@ export const api = {
   previewAttachSource: (workUUID: string, sourceName: string, sourceID: string) =>
     getBackend().PreviewAttachSource(workUUID, sourceName, sourceID),
   attachSourceToWork: (req: AttachSourceRequest) => getBackend().AttachSourceToWork(req),
+  refreshWorkFromSource: (workUUID: string) => getBackend().RefreshWorkFromSource(workUUID),
+  unlockWorkField: (workUUID: string, field: string) =>
+    getBackend().UnlockWorkField(workUUID, field),
+  getRefreshScopeCounts: (activeCategory: CategoryFilter) =>
+    getBackend().GetRefreshScopeCounts(activeCategory),
+  refreshGroupFromSource: (scope: RefreshScope, activeCategory: CategoryFilter) =>
+    getBackend().RefreshGroupFromSource(scope, activeCategory),
+  cancelBatchRefresh: () => getBackend().CancelBatchRefresh(),
+  onRefreshProgress: (cb: (p: BatchRefreshProgress) => void): (() => void) => {
+    const rt = window.runtime;
+    if (rt?.EventsOnMultiple) {
+      return rt.EventsOnMultiple(
+        "refresh:progress",
+        (data: unknown) => {
+          if (data && typeof data === "object") {
+            cb(data as BatchRefreshProgress);
+          }
+        },
+        -1
+      );
+    }
+    return () => {};
+  },
   exportBackupZIP: () => getBackend().ExportBackupZIP(),
   pickAndInspectBackupZIP: () => getBackend().PickAndInspectBackupZIP(),
   restoreBackupZIPOverwrite: (zipPath: string) =>

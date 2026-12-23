@@ -16,6 +16,7 @@ import {
   formatLocalDate,
   formatProgressSummary,
   getIncrementAction,
+  lockedFieldLabel,
   MANUAL_GAME_PLATFORMS,
   sameCreatorHeading,
   SortBy,
@@ -40,6 +41,7 @@ import {
   FilterState,
   renderFilterPanel,
 } from "./ui/filterPanel";
+import { openRefreshGroupModal } from "./ui/refreshModal";
 import { openSeriesModal } from "./ui/seriesModal";
 import { openSettingsModal } from "./ui/settingsModal";
 
@@ -57,6 +59,7 @@ interface AppState {
   selectedUUID: string | null;
   selectedDetail: WorkDetail | null;
   suggestCompleteUUID: string | null;
+  refreshSuccessUUID: string | null;
   counts: CountsSummary;
   errorMessage: string;
 }
@@ -81,6 +84,7 @@ const state: AppState = {
   selectedUUID: null,
   selectedDetail: null,
   suggestCompleteUUID: null,
+  refreshSuccessUUID: null,
   counts: {
     total: 0,
     byCategory: { game: 0, anime: 0, manga: 0, novel: 0 },
@@ -204,6 +208,19 @@ function buildShell(root: HTMLElement): void {
 
   const sidebarFooter = el("div", "sidebar-footer");
 
+  const refreshGroupBtn = el("button", "sidebar-action");
+  refreshGroupBtn.type = "button";
+  refreshGroupBtn.append(createIcon("refresh", 14), el("span", undefined, "Làm mới nhóm"));
+  refreshGroupBtn.addEventListener("click", async () => {
+    await flushPendingNotes();
+    openRefreshGroupModal({
+      activeCategory: state.activeCategory,
+      onFinished: async () => {
+        await refreshLibrary(state.selectedUUID ?? undefined);
+      },
+    });
+  });
+
   const backupBtn = el("button", "sidebar-action");
   backupBtn.type = "button";
   backupBtn.append(createIcon("archive", 14), el("span", undefined, "Sao lưu & Khôi phục"));
@@ -231,7 +248,7 @@ function buildShell(root: HTMLElement): void {
     openSettingsModal();
   });
 
-  sidebarFooter.append(backupBtn, settingsBtn);
+  sidebarFooter.append(refreshGroupBtn, backupBtn, settingsBtn);
 
   sidebar.append(sidebarNavEl, sidebarFooter);
 
@@ -696,6 +713,44 @@ function renderDetailPane(): void {
     }
   });
 
+  const refreshNoticeEl = el("div", "detail-inline-notice");
+  if (state.refreshSuccessUUID === work.uuid && work.syncedAt) {
+    refreshNoticeEl.textContent = `Đã làm mới từ ${sourceLabel(work.source)} lúc ${formatLocalDate(work.syncedAt)} (giữ nguyên trường đã khóa và ngày cập nhật).`;
+    refreshNoticeEl.className = "detail-inline-notice success";
+    refreshNoticeEl.hidden = false;
+  } else {
+    refreshNoticeEl.hidden = true;
+  }
+
+  const refreshBtn = el("button", "btn btn-ghost");
+  refreshBtn.type = "button";
+  refreshBtn.hidden = !work.source;
+  const refreshIcon = createIcon("refresh", 13);
+  const refreshLabel = el("span", undefined, "Làm mới nguồn");
+  refreshBtn.append(refreshIcon, refreshLabel);
+  refreshBtn.addEventListener("click", async () => {
+    refreshBtn.disabled = true;
+    refreshIcon.classList.add("spin");
+    refreshLabel.textContent = "Đang làm mới...";
+    state.refreshSuccessUUID = null;
+    refreshNoticeEl.hidden = true;
+    try {
+      await flushPendingNotes();
+      const updated = await api.refreshWorkFromSource(work.uuid);
+      state.refreshSuccessUUID = updated.uuid;
+      state.selectedDetail = updated;
+      await refreshLibrary(updated.uuid);
+    } catch (err) {
+      refreshBtn.disabled = false;
+      refreshIcon.classList.remove("spin");
+      refreshLabel.textContent = "Làm mới nguồn";
+      refreshNoticeEl.textContent =
+        err instanceof Error ? err.message : "Không thể làm mới thông tin từ nguồn.";
+      refreshNoticeEl.className = "detail-inline-notice error";
+      refreshNoticeEl.hidden = false;
+    }
+  });
+
   const attachBtn = el("button", "btn btn-ghost");
   attachBtn.type = "button";
   attachBtn.append(
@@ -762,8 +817,8 @@ function renderDetailPane(): void {
     });
   });
 
-  actionBar.append(statusWrap, incBtn, attachBtn, seriesBtn, editBtn, deleteBtn);
-  headInfo.append(actionBar);
+  actionBar.append(statusWrap, incBtn, refreshBtn, attachBtn, seriesBtn, editBtn, deleteBtn);
+  headInfo.append(actionBar, refreshNoticeEl);
 
   header.append(headInfo);
   wrap.append(header);
@@ -1067,8 +1122,58 @@ function renderDetailPane(): void {
     el("dt", undefined, "Cập nhật"),
     updatedDateDd
   );
+  if (work.syncedAt) {
+    timeKV.append(
+      el("dt", undefined, "Đồng bộ nguồn"),
+      el("dd", "mono", formatLocalDate(work.syncedAt))
+    );
+  }
   timeBlock.append(timeKV);
   side.append(timeBlock);
+
+  // 6. Danh sách trường đã khóa (chỉ hiện với tác phẩm có nguồn và có ít nhất 1 trường bị sửa tay)
+  if (work.source && work.lockedFields.length > 0) {
+    const lockedBlock = el("section");
+    const lockedTitleRow = el("div", "locked-section-head");
+    lockedTitleRow.append(
+      createIcon("lock", 12),
+      el("h2", "panel-block-title", `Trường đã khóa (${work.lockedFields.length})`)
+    );
+    lockedBlock.append(lockedTitleRow);
+
+    const lockedList = el("div", "locked-fields-list");
+    for (const lf of work.lockedFields) {
+      const row = el("div", "locked-field-row");
+      const top = el("div", "locked-field-top");
+      top.append(
+        el("span", "locked-field-name", lockedFieldLabel(lf.field, work.category))
+      );
+      const undoBtn = el("button", "btn btn-ghost btn-xs");
+      undoBtn.type = "button";
+      undoBtn.title = "Mở khóa và quay về dữ liệu gốc của nguồn (chạy offline)";
+      undoBtn.append(createIcon("undo", 11), el("span", undefined, "Hoàn tác"));
+      undoBtn.addEventListener("click", async () => {
+        undoBtn.disabled = true;
+        try {
+          await flushPendingNotes();
+          const updated = await api.unlockWorkField(work.uuid, lf.field);
+          state.selectedDetail = updated;
+          await refreshLibrary(updated.uuid);
+        } catch (err) {
+          undoBtn.disabled = false;
+          alert(err instanceof Error ? err.message : "Không thể hoàn tác trường về nguồn.");
+        }
+      });
+      top.append(undoBtn);
+
+      const preview = el("div", "locked-field-preview", `Gốc: ${lf.sourcePreview}`);
+      preview.title = lf.sourcePreview;
+      row.append(top, preview);
+      lockedList.append(row);
+    }
+    lockedBlock.append(lockedList);
+    side.append(lockedBlock);
+  }
 
   // === Cột phải ===
   const main = el("div", "detail-main");

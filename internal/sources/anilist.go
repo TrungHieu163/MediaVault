@@ -11,24 +11,50 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 const defaultAniListEndpoint = "https://graphql.anilist.co"
 
+// RateLimitError biểu diễn lỗi giới hạn lượt gọi (HTTP 429) kèm thời gian cần chờ nếu có.
+type RateLimitError struct {
+	RetryAfter time.Duration
+	Message    string
+}
+
+func (e *RateLimitError) Error() string {
+	return e.Message
+}
+
 // AniListAdapter gọi AniList GraphQL API công khai cho Anime, Manga và Light Novel.
 type AniListAdapter struct {
 	Endpoint string
 	Client   *http.Client
+
+	rlMu          sync.Mutex
+	rateRemaining int
+	hasRateHeader bool
 }
 
 func NewAniListAdapter() *AniListAdapter {
 	return &AniListAdapter{
-		Endpoint: defaultAniListEndpoint,
+		Endpoint:      defaultAniListEndpoint,
+		rateRemaining: -1,
 		Client: &http.Client{
 			Timeout: 20 * time.Second,
 		},
 	}
+}
+
+// LastRateLimitRemaining trả về X-RateLimit-Remaining gần nhất từ AniList (-1 nếu chưa có).
+func (a *AniListAdapter) LastRateLimitRemaining() int {
+	a.rlMu.Lock()
+	defer a.rlMu.Unlock()
+	if !a.hasRateHeader {
+		return -1
+	}
+	return a.rateRemaining
 }
 
 func (a *AniListAdapter) Name() string {
@@ -311,12 +337,31 @@ func (a *AniListAdapter) doGraphQL(ctx context.Context, query string, variables 
 		return nil, fmt.Errorf("lỗi đọc phản hồi từ AniList: %w", err)
 	}
 
+	if remStr := strings.TrimSpace(resp.Header.Get("X-RateLimit-Remaining")); remStr != "" {
+		if rem, convErr := strconv.Atoi(remStr); convErr == nil {
+			a.rlMu.Lock()
+			a.rateRemaining = rem
+			a.hasRateHeader = true
+			a.rlMu.Unlock()
+		}
+	}
+
 	if resp.StatusCode == http.StatusTooManyRequests {
 		retryAfter := strings.TrimSpace(resp.Header.Get("Retry-After"))
-		if retryAfter != "" {
-			return nil, fmt.Errorf("AniList đang giới hạn lượt gọi (HTTP 429), vui lòng thử lại sau %s giây", retryAfter)
+		var wait time.Duration
+		if sec, convErr := strconv.Atoi(retryAfter); convErr == nil && sec > 0 {
+			wait = time.Duration(sec) * time.Second
 		}
-		return nil, fmt.Errorf("AniList đang giới hạn lượt gọi (HTTP 429), vui lòng chờ một lát rồi thử lại")
+		if retryAfter != "" {
+			return nil, &RateLimitError{
+				RetryAfter: wait,
+				Message:    fmt.Sprintf("AniList đang giới hạn lượt gọi (HTTP 429), vui lòng thử lại sau %s giây", retryAfter),
+			}
+		}
+		return nil, &RateLimitError{
+			RetryAfter: 15 * time.Second,
+			Message:    "AniList đang giới hạn lượt gọi (HTTP 429), vui lòng chờ một lát rồi thử lại",
+		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("AniList trả về lỗi HTTP %d", resp.StatusCode)

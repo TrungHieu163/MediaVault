@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -71,6 +72,8 @@ type AddFromSourceRequest struct {
 type App struct {
 	ctx             context.Context
 	mu              sync.Mutex
+	refreshMu       sync.Mutex
+	refreshCancel   context.CancelFunc
 	paths           paths.AppPaths
 	store           *db.Store
 	anilist         *sources.AniListAdapter
@@ -741,6 +744,368 @@ func (a *App) AttachSourceToWork(req AttachSourceRequest) (db.WorkDetail, error)
 	}
 	removeCoverFiles(a.paths.CoversDir, oldCovers)
 	return detail, nil
+}
+
+// RefreshScopeCounts trả về số lượng tác phẩm có nguồn ứng với từng phạm vi làm mới nhóm.
+type RefreshScopeCounts struct {
+	Active   int `json:"active"`
+	Category int `json:"category"`
+	All      int `json:"all"`
+}
+
+// BatchRefreshProgress được gửi liên tục qua sự kiện Wails "refresh:progress" khi làm mới nhóm.
+type BatchRefreshProgress struct {
+	Current   int    `json:"current"`
+	Total     int    `json:"total"`
+	Succeeded int    `json:"succeeded"`
+	Failed    int    `json:"failed"`
+	Title     string `json:"title"`
+	Source    string `json:"source"`
+	Message   string `json:"message"`
+}
+
+// BatchRefreshItemResult lưu kết quả làm mới của từng tác phẩm trong hàng đợi.
+type BatchRefreshItemResult struct {
+	WorkUUID string `json:"workUuid"`
+	Title    string `json:"title"`
+	Source   string `json:"source"`
+	OK       bool   `json:"ok"`
+	Error    string `json:"error"`
+}
+
+// BatchRefreshResult là báo cáo tổng kết sau khi kết thúc làm mới nhóm.
+type BatchRefreshResult struct {
+	Total     int                      `json:"total"`
+	Succeeded int                      `json:"succeeded"`
+	Failed    int                      `json:"failed"`
+	Canceled  bool                     `json:"canceled"`
+	Items     []BatchRefreshItemResult `json:"items"`
+}
+
+// RefreshWorkFromSource làm mới dữ liệu gốc từ nguồn (AniList/RAWG) cho 1 tác phẩm.
+// Không đổi updated_at, không ghi đè các trường đã khóa, không mất tiến độ hay hệ máy đã chơi.
+func (a *App) RefreshWorkFromSource(workUUID string) (db.WorkDetail, error) {
+	ref, err := a.store.GetWorkSourceRef(workUUID)
+	if err != nil {
+		return db.WorkDetail{}, err
+	}
+
+	ctx, cancel := context.WithTimeout(a.requestContext(), 30*time.Second)
+	defer cancel()
+
+	return a.refreshSingleRef(ctx, ref)
+}
+
+// UnlockWorkField mở khóa và hoàn tác một trường đã sửa tay về lại dữ liệu gốc từ nguồn (chạy offline).
+func (a *App) UnlockWorkField(workUUID, field string) (db.WorkDetail, error) {
+	detail, oldCovers, err := a.store.UnlockWorkField(workUUID, field)
+	if err != nil {
+		return db.WorkDetail{}, err
+	}
+	removeCoverFiles(a.paths.CoversDir, oldCovers)
+	return detail, nil
+}
+
+// GetRefreshScopeCounts đếm số tác phẩm có nguồn theo các phạm vi làm mới nhóm.
+func (a *App) GetRefreshScopeCounts(activeCategory string) (RefreshScopeCounts, error) {
+	activeRefs, err := a.store.ListSourceRefs("all", "active")
+	if err != nil {
+		return RefreshScopeCounts{}, err
+	}
+	allRefs, err := a.store.ListSourceRefs("all", "all")
+	if err != nil {
+		return RefreshScopeCounts{}, err
+	}
+	catCount := len(allRefs)
+	if activeCategory != "" && activeCategory != "all" {
+		catRefs, err := a.store.ListSourceRefs(activeCategory, "all")
+		if err != nil {
+			return RefreshScopeCounts{}, err
+		}
+		catCount = len(catRefs)
+	}
+	return RefreshScopeCounts{
+		Active:   len(activeRefs),
+		Category: catCount,
+		All:      len(allRefs),
+	}, nil
+}
+
+// CancelBatchRefresh hủy ngang quá trình làm mới nhóm đang chạy (nếu có).
+func (a *App) CancelBatchRefresh() {
+	a.refreshMu.Lock()
+	cancel := a.refreshCancel
+	a.refreshMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// RefreshGroupFromSource làm mới lần lượt một nhóm tác phẩm có nguồn qua hàng đợi giãn cách (tôn trọng rate limit).
+// scope: "active" (đang theo dõi/chơi), "category" (mục đang chọn), hoặc "all" (toàn bộ có nguồn).
+func (a *App) RefreshGroupFromSource(scope, activeCategory string) (BatchRefreshResult, error) {
+	var refs []db.SourceRefInfo
+	var err error
+
+	switch strings.ToLower(strings.TrimSpace(scope)) {
+	case "", "active":
+		refs, err = a.store.ListSourceRefs("all", "active")
+	case "category":
+		cat := activeCategory
+		if cat == "" {
+			cat = "all"
+		}
+		refs, err = a.store.ListSourceRefs(cat, "all")
+	case "all":
+		refs, err = a.store.ListSourceRefs("all", "all")
+	default:
+		return BatchRefreshResult{}, fmt.Errorf("phạm vi làm mới không hợp lệ: %q", scope)
+	}
+	if err != nil {
+		return BatchRefreshResult{}, err
+	}
+
+	res := BatchRefreshResult{
+		Total: len(refs),
+		Items: make([]BatchRefreshItemResult, 0, len(refs)),
+	}
+	if len(refs) == 0 {
+		return res, nil
+	}
+
+	// Tránh chạy 2 hàng đợi làm mới cùng lúc.
+	a.refreshMu.Lock()
+	if a.refreshCancel != nil {
+		a.refreshMu.Unlock()
+		return BatchRefreshResult{}, fmt.Errorf("đang có một tiến trình làm mới nhóm đang chạy")
+	}
+	ctx, cancel := context.WithCancel(a.requestContext())
+	a.refreshCancel = cancel
+	a.refreshMu.Unlock()
+
+	defer func() {
+		cancel()
+		a.refreshMu.Lock()
+		a.refreshCancel = nil
+		a.refreshMu.Unlock()
+	}()
+
+	emit := func(p BatchRefreshProgress) {
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "refresh:progress", p)
+		}
+	}
+
+	var lastAniListAt time.Time
+	var lastRAWGAt time.Time
+
+	for idx, ref := range refs {
+		if ctx.Err() != nil {
+			res.Canceled = true
+			break
+		}
+
+		// Giãn cách hàng đợi theo từng nguồn để tránh chạm giới hạn lượt gọi (AniList ~30 req/phút).
+		if ref.Source == "anilist" && !lastAniListAt.IsZero() {
+			minGap := 2200 * time.Millisecond
+			if rem := a.anilist.LastRateLimitRemaining(); rem >= 0 && rem <= 2 {
+				minGap = 5 * time.Second
+			}
+			if wait := minGap - time.Since(lastAniListAt); wait > 0 {
+				emit(BatchRefreshProgress{
+					Current:   idx,
+					Total:     len(refs),
+					Succeeded: res.Succeeded,
+					Failed:    res.Failed,
+					Title:     ref.Title,
+					Source:    ref.Source,
+					Message:   "Đang giãn cách lượt gọi AniList...",
+				})
+				if !sleepWithContext(ctx, wait) {
+					res.Canceled = true
+					break
+				}
+			}
+		} else if ref.Source == "rawg" && !lastRAWGAt.IsZero() {
+			if wait := 350*time.Millisecond - time.Since(lastRAWGAt); wait > 0 {
+				if !sleepWithContext(ctx, wait) {
+					res.Canceled = true
+					break
+				}
+			}
+		}
+
+		emit(BatchRefreshProgress{
+			Current:   idx + 1,
+			Total:     len(refs),
+			Succeeded: res.Succeeded,
+			Failed:    res.Failed,
+			Title:     ref.Title,
+			Source:    ref.Source,
+			Message:   "Đang tải thông tin mới...",
+		})
+
+		itemCtx, itemCancel := context.WithTimeout(ctx, 30*time.Second)
+		_, callErr := a.refreshSingleRef(itemCtx, ref)
+		itemCancel()
+
+		// Nếu AniList báo HTTP 429 (rate limit), chờ theo Retry-After rồi thử lại 1 lần.
+		var rlErr *sources.RateLimitError
+		if callErr != nil && errors.As(callErr, &rlErr) && ctx.Err() == nil {
+			wait := rlErr.RetryAfter
+			if wait < 3*time.Second {
+				wait = 3 * time.Second
+			}
+			if wait > 65*time.Second {
+				wait = 65 * time.Second
+			}
+			emit(BatchRefreshProgress{
+				Current:   idx + 1,
+				Total:     len(refs),
+				Succeeded: res.Succeeded,
+				Failed:    res.Failed,
+				Title:     ref.Title,
+				Source:    ref.Source,
+				Message:   fmt.Sprintf("AniList đang giới hạn lượt gọi, chờ %d giây rồi thử lại...", int(wait.Seconds())),
+			})
+			if !sleepWithContext(ctx, wait) {
+				res.Canceled = true
+				break
+			}
+			retryCtx, retryCancel := context.WithTimeout(ctx, 30*time.Second)
+			_, callErr = a.refreshSingleRef(retryCtx, ref)
+			retryCancel()
+		}
+
+		if ref.Source == "anilist" {
+			lastAniListAt = time.Now()
+		} else if ref.Source == "rawg" {
+			lastRAWGAt = time.Now()
+		}
+
+		if ctx.Err() != nil {
+			res.Canceled = true
+			break
+		}
+
+		if callErr != nil {
+			res.Failed++
+			res.Items = append(res.Items, BatchRefreshItemResult{
+				WorkUUID: ref.WorkUUID,
+				Title:    ref.Title,
+				Source:   ref.Source,
+				OK:       false,
+				Error:    callErr.Error(),
+			})
+		} else {
+			res.Succeeded++
+			res.Items = append(res.Items, BatchRefreshItemResult{
+				WorkUUID: ref.WorkUUID,
+				Title:    ref.Title,
+				Source:   ref.Source,
+				OK:       true,
+			})
+		}
+
+		emit(BatchRefreshProgress{
+			Current:   idx + 1,
+			Total:     len(refs),
+			Succeeded: res.Succeeded,
+			Failed:    res.Failed,
+			Title:     ref.Title,
+			Source:    ref.Source,
+		})
+	}
+
+	return res, nil
+}
+
+func (a *App) refreshSingleRef(ctx context.Context, ref db.SourceRefInfo) (db.WorkDetail, error) {
+	adapter, err := a.adapterForCategory(ref.Category)
+	if err != nil {
+		return db.WorkDetail{}, err
+	}
+	if adapter.Name() != ref.Source {
+		return db.WorkDetail{}, fmt.Errorf("không tìm thấy adapter cho nguồn %q", ref.Source)
+	}
+
+	data, err := adapter.GetDetail(ctx, ref.Category, ref.SourceID)
+	if err != nil {
+		return db.WorkDetail{}, err
+	}
+
+	// Chỉ tải lại ảnh bìa khi URL thay đổi hoặc file bìa nguồn cục bộ không còn tồn tại.
+	coverFile := ""
+	needDownloadCover := data.CoverURL != ""
+	if needDownloadCover && data.CoverURL == ref.CoverURL && ref.CoverFile != "" {
+		if _, statErr := os.Stat(filepath.Join(a.paths.CoversDir, ref.CoverFile)); statErr == nil {
+			needDownloadCover = false
+		}
+	}
+	if needDownloadCover {
+		suffix := fmt.Sprintf("source_%d", time.Now().UnixMilli())
+		if saved, err := sources.DownloadCover(ctx, nil, data.CoverURL, a.paths.CoversDir, ref.WorkUUID, suffix); err == nil {
+			coverFile = saved
+		}
+	}
+
+	rels := make([]db.SourceRelationInput, 0, len(data.Relations))
+	for _, r := range data.Relations {
+		rels = append(rels, db.SourceRelationInput{
+			Source:           r.Source,
+			TargetSourceType: r.TargetSourceType,
+			TargetSourceID:   r.TargetSourceID,
+			Relation:         r.Relation,
+		})
+	}
+	parts := make([]db.SourcePartInput, 0, len(data.Parts))
+	for _, p := range data.Parts {
+		parts = append(parts, db.SourcePartInput{
+			SourcePartID: p.SourcePartID,
+			Label:        p.Label,
+		})
+	}
+
+	detail, oldCovers, err := a.store.RefreshWorkSource(db.RefreshSourceInput{
+		WorkUUID:    ref.WorkUUID,
+		Title:       data.Title,
+		Year:        data.Year,
+		Description: data.Description,
+		CoverFile:   coverFile,
+		CoverURL:    data.CoverURL,
+		SiteURL:     data.SiteURL,
+		Total:       data.Total,
+		Unit:        data.Unit,
+		Aliases:     data.Aliases,
+		Tags:        data.Tags,
+		Creators:    data.Creators,
+		Platforms:   data.Platforms,
+		Parts:       parts,
+		Relations:   rels,
+		RawJSON:     data.RawJSON,
+	})
+	if err != nil {
+		if coverFile != "" {
+			_ = os.Remove(filepath.Join(a.paths.CoversDir, coverFile))
+		}
+		return db.WorkDetail{}, err
+	}
+	removeCoverFiles(a.paths.CoversDir, oldCovers)
+	return detail, nil
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
 }
 
 // ExportBackupZIP mở hộp thoại lưu file của Windows và xuất sao lưu ZIP (DB + toàn bộ ảnh bìa, không gồm config.json).

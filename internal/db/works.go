@@ -65,10 +65,11 @@ type WorkDetail struct {
 	Series            *SeriesDetail      `json:"series"`
 	SeriesSuggestions []SeriesSuggestion `json:"seriesSuggestions"`
 	Platforms         []PlatformItem     `json:"platforms"`
-	Parts            []PartItem     `json:"parts"`
-	Links            []LinkItem     `json:"links"`
-	CreatedAt        string         `json:"createdAt"`
-	UpdatedAt        string         `json:"updatedAt"`
+	Parts             []PartItem         `json:"parts"`
+	Links             []LinkItem         `json:"links"`
+	LockedFields      []LockedFieldInfo  `json:"lockedFields"`
+	CreatedAt         string             `json:"createdAt"`
+	UpdatedAt         string             `json:"updatedAt"`
 }
 
 // CountsSummary chứa số lượng cho Sidebar (4 mục + tất cả) và Thanh trạng thái (4 trạng thái + tất cả).
@@ -639,6 +640,17 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 		return WorkDetail{}, err
 	}
 	d.Links = links
+
+	// Đọc danh sách các trường đang bị khóa (chỉ có ý nghĩa khi tác phẩm đã gắn nguồn).
+	if d.Source != "" {
+		locked, err := s.listLockedFields(workUUID, d.Category)
+		if err != nil {
+			return WorkDetail{}, err
+		}
+		d.LockedFields = locked
+	} else {
+		d.LockedFields = []LockedFieldInfo{}
+	}
 
 	return d, nil
 }

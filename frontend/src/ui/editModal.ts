@@ -38,6 +38,22 @@ export function openEditModal(opts: EditModalOptions): void {
   const { work } = opts;
   const cat = work.category;
   const showTotal = cat !== "game";
+  const hasSource = work.source !== "";
+  const lockedSet = new Set(work.lockedFields.map((f) => f.field));
+
+  const createFieldLabel = (text: string, lockKey: string, htmlFor?: string): HTMLElement => {
+    const row = el("div", "field-label-row");
+    const lbl = el("label", "field-label", text);
+    if (htmlFor) lbl.htmlFor = htmlFor;
+    row.append(lbl);
+    if (hasSource && lockedSet.has(lockKey)) {
+      const badge = el("span", "field-lock-badge");
+      badge.title = "Trường này đã sửa tay và đang khóa (làm mới sẽ không ghi đè)";
+      badge.append(createIcon("lock", 10), el("span", undefined, "Đã khóa"));
+      row.append(badge);
+    }
+    return row;
+  };
 
   const backdrop = el("div", "modal-backdrop");
   const modal = el("div", "modal");
@@ -58,6 +74,9 @@ export function openEditModal(opts: EditModalOptions): void {
 
   // === Cột trái: Ảnh bìa ===
   const coverCol = el("div", "cover-picker");
+  if (hasSource && lockedSet.has("cover")) {
+    coverCol.append(createFieldLabel("Ảnh bìa", "cover"));
+  }
   const coverPreview = el("div", "cover-dropzone");
   const coverEmpty = el("div", "cover-dropzone-empty");
   coverEmpty.append(
@@ -108,14 +127,15 @@ export function openEditModal(opts: EditModalOptions): void {
 
   // 1. Tên tác phẩm
   const titleGroup = el("div", "field");
-  const titleLabel = el("label", "field-label", `Tên ${categoryLabel(cat).toLowerCase()} *`);
-  titleLabel.htmlFor = "mv-edit-title";
   const titleInput = el("input", "input");
   titleInput.id = "mv-edit-title";
   titleInput.type = "text";
   titleInput.required = true;
   titleInput.value = work.title;
-  titleGroup.append(titleLabel, titleInput);
+  titleGroup.append(
+    createFieldLabel(`Tên ${categoryLabel(cat).toLowerCase()} *`, "title", "mv-edit-title"),
+    titleInput
+  );
 
   // 2. Hàng Trạng thái + Năm + Số tập/vol
   const rowMeta = el("div", showTotal ? "field-row-meta has-total" : "field-row-meta");
@@ -134,40 +154,40 @@ export function openEditModal(opts: EditModalOptions): void {
   statusGroup.append(statusLbl, statusSelect);
 
   const yearGroup = el("div", "field");
-  const yearLbl = el("label", "field-label", "Năm");
-  yearLbl.htmlFor = "mv-edit-year";
   const yearInput = el("input", "input input-mono");
   yearInput.id = "mv-edit-year";
   yearInput.type = "number";
   yearInput.min = "1900";
   yearInput.max = "2100";
   if (work.year) yearInput.value = String(work.year);
-  yearGroup.append(yearLbl, yearInput);
+  yearGroup.append(createFieldLabel("Năm", "year", "mv-edit-year"), yearInput);
 
   const totalGroup = el("div", "field");
   totalGroup.hidden = !showTotal;
-  const totalLbl = el("label", "field-label", cat === "anime" ? "Số tập" : "Số vol");
-  totalLbl.htmlFor = "mv-edit-total";
   const totalInput = el("input", "input input-mono");
   totalInput.id = "mv-edit-total";
   totalInput.type = "number";
   totalInput.min = "1";
   totalInput.max = "99999";
   if (work.total) totalInput.value = String(work.total);
-  totalGroup.append(totalLbl, totalInput);
+  totalGroup.append(
+    createFieldLabel(cat === "anime" ? "Số tập" : "Số vol", "total", "mv-edit-total"),
+    totalInput
+  );
 
   rowMeta.append(statusGroup, yearGroup, totalGroup);
 
   // 3. Studio / Tác giả
   const creatorGroup = el("div", "field");
-  const creatorLbl = el("label", "field-label", creatorLabel(cat));
-  creatorLbl.htmlFor = "mv-edit-creators";
   const creatorInput = el("input", "input");
   creatorInput.id = "mv-edit-creators";
   creatorInput.type = "text";
   creatorInput.placeholder = "Cách nhau bằng dấu phẩy";
   creatorInput.value = work.creators.join(", ");
-  creatorGroup.append(creatorLbl, creatorInput);
+  creatorGroup.append(
+    createFieldLabel(creatorLabel(cat), "creators", "mv-edit-creators"),
+    creatorInput
+  );
 
   // 4. Hệ máy đã chơi (chỉ Game)
   const platGroup = el("div", "field");
@@ -215,13 +235,14 @@ export function openEditModal(opts: EditModalOptions): void {
 
   // 6. Mô tả / Tóm tắt
   const descGroup = el("div", "field");
-  const descLbl = el("label", "field-label", cat === "game" ? "Mô tả" : "Tóm tắt");
-  descLbl.htmlFor = "mv-edit-desc";
   const descInput = el("textarea", "textarea");
   descInput.id = "mv-edit-desc";
   descInput.rows = 4;
   descInput.value = work.description;
-  descGroup.append(descLbl, descInput);
+  descGroup.append(
+    createFieldLabel(cat === "game" ? "Mô tả" : "Tóm tắt", "description", "mv-edit-desc"),
+    descInput
+  );
 
   const errorBanner = el("div", "form-error");
   errorBanner.hidden = true;
@@ -231,7 +252,13 @@ export function openEditModal(opts: EditModalOptions): void {
 
   // Footer
   const footer = el("div", "modal-footer");
-  const hint = el("span", "modal-footer-hint", "Ctrl+V dán bìa · Enter lưu · Esc đóng");
+  const hint = el(
+    "span",
+    "modal-footer-hint",
+    hasSource
+      ? "Chỉ trường bạn sửa đổi mới bị khóa · Ctrl+V dán bìa · Esc đóng"
+      : "Ctrl+V dán bìa · Enter lưu · Esc đóng"
+  );
   const footerBtns = el("div", "modal-footer-actions");
   const cancelBtn = el("button", "btn btn-ghost", "Hủy");
   cancelBtn.type = "button";

@@ -150,6 +150,112 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
   blueBtn.addEventListener("click", () => void applyAndSaveAppearance(selectedTheme, "blue"));
   orangeBtn.addEventListener("click", () => void applyAndSaveAppearance(selectedTheme, "orange"));
 
+  // === Mục Tự sao lưu khi đóng app ===
+  const autoBackupSec = el("section", "settings-section");
+  autoBackupSec.append(el("h3", "panel-block-title", "Tự sao lưu khi đóng app"));
+
+  const autoCheckLbl = el("label", "merge-opt-check");
+  const autoBackupCb = el("input");
+  autoBackupCb.type = "checkbox";
+  autoBackupCb.checked = true;
+  autoCheckLbl.append(
+    autoBackupCb,
+    el(
+      "span",
+      undefined,
+      "Tự sao lưu ZIP tối đa 1 lần/ngày khi đóng app (chỉ giữ 10 bản gần nhất)"
+    )
+  );
+
+  const autoDirRow = el("div", "key-input-row");
+  const autoDirInput = el("input", "input input-mono");
+  autoDirInput.type = "text";
+  autoDirInput.readOnly = true;
+  autoDirInput.placeholder = "Mặc định: data/backups/";
+
+  const pickAutoDirBtn = el("button", "btn btn-ghost btn-sm", "Chọn thư mục...");
+  pickAutoDirBtn.type = "button";
+  const resetAutoDirBtn = el("button", "btn btn-ghost btn-sm", "Mặc định");
+  resetAutoDirBtn.type = "button";
+  resetAutoDirBtn.title = "Quay lại thư mục mặc định data/backups/";
+  autoDirRow.append(autoDirInput, pickAutoDirBtn, resetAutoDirBtn);
+
+  const autoBackupMeta = el("p", "settings-help", "Lần tự sao lưu gần nhất: Chưa có");
+  const autoBackupStatus = el("div", "settings-status");
+  autoBackupStatus.hidden = true;
+
+  autoBackupSec.append(autoCheckLbl, autoDirRow, autoBackupMeta, autoBackupStatus);
+
+  let autoBackupDir = "";
+  let defaultBackupsDir = "";
+
+  const setAutoBackupStatus = (kind: "ok" | "error", msg: string) => {
+    autoBackupStatus.className = `settings-status settings-status-${kind}`;
+    autoBackupStatus.textContent = msg;
+    autoBackupStatus.hidden = false;
+  };
+
+  const syncAutoBackupUI = (info: SettingsInfo) => {
+    autoBackupCb.checked = info.autoBackupEnabled;
+    autoBackupDir = info.autoBackupDir;
+    defaultBackupsDir = info.effectiveAutoBackupDir;
+    autoDirInput.value = info.autoBackupDir || info.effectiveAutoBackupDir;
+    autoDirInput.title = autoDirInput.value;
+    pickAutoDirBtn.disabled = !info.autoBackupEnabled;
+    resetAutoDirBtn.disabled = !info.autoBackupEnabled || !info.autoBackupDir;
+    autoBackupMeta.textContent = info.lastAutoBackupDay
+      ? `Lần tự sao lưu gần nhất: ${info.lastAutoBackupDay} · Tên file: MediaVault-auto-YYYYMMDD.zip (không gồm API key)`
+      : "Chưa có bản tự sao lưu hằng ngày nào · Tên file: MediaVault-auto-YYYYMMDD.zip (không gồm API key)";
+  };
+
+  const saveAutoBackup = async (enabled: boolean, dir: string, okMsg?: string) => {
+    autoBackupStatus.hidden = true;
+    try {
+      const saved = await api.saveAutoBackupSettings(enabled, dir);
+      syncAutoBackupUI(saved);
+      if (okMsg) setAutoBackupStatus("ok", okMsg);
+    } catch (err) {
+      setAutoBackupStatus(
+        "error",
+        err instanceof Error ? err.message : "Không lưu được cài đặt tự sao lưu."
+      );
+      autoDirInput.value = autoBackupDir || defaultBackupsDir;
+    }
+  };
+
+  autoBackupCb.addEventListener("change", () => {
+    void saveAutoBackup(autoBackupCb.checked, autoBackupDir);
+  });
+
+  pickAutoDirBtn.addEventListener("click", async () => {
+    pickAutoDirBtn.disabled = true;
+    try {
+      const chosen = await api.pickAutoBackupDir();
+      if (chosen) {
+        await saveAutoBackup(
+          autoBackupCb.checked,
+          chosen,
+          "Đã đổi thư mục tự sao lưu. Bản ZIP tiếp theo sẽ được tạo khi bạn đóng app."
+        );
+      }
+    } catch (err) {
+      setAutoBackupStatus(
+        "error",
+        err instanceof Error ? err.message : "Không chọn được thư mục."
+      );
+    } finally {
+      pickAutoDirBtn.disabled = !autoBackupCb.checked;
+    }
+  });
+
+  resetAutoDirBtn.addEventListener("click", () => {
+    void saveAutoBackup(
+      autoBackupCb.checked,
+      "",
+      "Đã đưa thư mục tự sao lưu về mặc định (data/backups/)."
+    );
+  });
+
   // === Mục Thông tin ứng dụng & Cập nhật ===
   const aboutSec = el("section", "settings-section");
   const aboutHead = el("div", "settings-sec-head");
@@ -190,7 +296,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
 
   aboutSec.append(aboutHead, infoKv, updateStatus, updateBox);
 
-  body.append(rawgSec, appearanceSec, aboutSec);
+  body.append(rawgSec, appearanceSec, autoBackupSec, aboutSec);
 
   const footer = el("div", "modal-footer");
   const hint = el("span", "modal-footer-hint", "AniList (Anime, Manga, Novel) không cần API key");
@@ -370,6 +476,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
       selectedTheme = info.theme === "light" ? "light" : "dark";
       selectedAccent = info.accent === "orange" ? "orange" : "blue";
       syncAppearanceBtns();
+      syncAutoBackupUI(info);
       verDd.textContent = `v${info.version}`;
       if (info.repoUrl) {
         repoUrl = info.repoUrl;

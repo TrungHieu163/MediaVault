@@ -10,16 +10,20 @@ import (
 
 // Config lưu cài đặt riêng từng máy trong data/config.json (không đưa vào sao lưu ZIP hay Git).
 type Config struct {
-	RawgAPIKey string `json:"rawg_api_key"`
-	Theme      string `json:"theme,omitempty"`  // "dark" | "light"
-	Accent     string `json:"accent,omitempty"` // "blue" | "orange"
+	RawgAPIKey        string `json:"rawg_api_key"`
+	Theme             string `json:"theme,omitempty"`               // "dark" | "light"
+	Accent            string `json:"accent,omitempty"`              // "blue" | "orange"
+	AutoBackupEnabled bool   `json:"auto_backup_enabled"`           // tự sao lưu ZIP tối đa 1 lần/ngày khi đóng app
+	AutoBackupDir     string `json:"auto_backup_dir,omitempty"`     // rỗng = mặc định data/backups/
+	LastAutoBackupDay string `json:"last_auto_backup_day,omitempty"` // YYYY-MM-DD theo giờ máy
 }
 
 // Default trả về cấu hình mặc định khi máy chưa có file data/config.json.
 func Default() Config {
 	return Config{
-		Theme:  "dark",
-		Accent: "blue",
+		Theme:             "dark",
+		Accent:            "blue",
+		AutoBackupEnabled: true,
 	}
 }
 
@@ -42,6 +46,8 @@ func Load(path string) (Config, error) {
 		return Default(), fmt.Errorf("file cấu hình data/config.json không đúng định dạng JSON: %w", err)
 	}
 	cfg.RawgAPIKey = strings.TrimSpace(cfg.RawgAPIKey)
+	cfg.AutoBackupDir = strings.TrimSpace(cfg.AutoBackupDir)
+	cfg.LastAutoBackupDay = strings.TrimSpace(cfg.LastAutoBackupDay)
 	if cfg.Theme == "" {
 		cfg.Theme = "dark"
 	}
@@ -54,6 +60,8 @@ func Load(path string) (Config, error) {
 // Save ghi cấu hình xuống data/config.json theo kiểu ghi file tạm rồi đổi tên để tránh hỏng file.
 func Save(path string, cfg Config) error {
 	cfg.RawgAPIKey = strings.TrimSpace(cfg.RawgAPIKey)
+	cfg.AutoBackupDir = strings.TrimSpace(cfg.AutoBackupDir)
+	cfg.LastAutoBackupDay = strings.TrimSpace(cfg.LastAutoBackupDay)
 	if cfg.Theme == "" {
 		cfg.Theme = "dark"
 	}

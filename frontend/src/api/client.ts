@@ -209,6 +209,10 @@ export interface SettingsInfo {
   hasRawgKey: boolean;
   theme: string;
   accent: string;
+  autoBackupEnabled: boolean;
+  autoBackupDir: string;
+  effectiveAutoBackupDir: string;
+  lastAutoBackupDay: string;
   version: string;
   repoUrl: string;
   dataDir: string;
@@ -675,6 +679,8 @@ interface WailsAppAPI {
   GetSettings: () => Promise<SettingsInfo>;
   SaveRAWGAPIKey: (apiKey: string) => Promise<SettingsInfo>;
   SaveAppearance: (theme: string, accent: string) => Promise<SettingsInfo>;
+  PickAutoBackupDir: () => Promise<string>;
+  SaveAutoBackupSettings: (enabled: boolean, dir: string) => Promise<SettingsInfo>;
   TestRAWGAPIKey: (apiKey: string) => Promise<void>;
   PreviewAttachSource: (
     workUUID: string,
@@ -786,6 +792,9 @@ export const api = {
   saveRAWGAPIKey: (apiKey: string) => getBackend().SaveRAWGAPIKey(apiKey),
   saveAppearance: (theme: ThemeMode, accent: AccentColor) =>
     getBackend().SaveAppearance(theme, accent),
+  pickAutoBackupDir: () => getBackend().PickAutoBackupDir(),
+  saveAutoBackupSettings: (enabled: boolean, dir: string) =>
+    getBackend().SaveAutoBackupSettings(enabled, dir),
   testRAWGAPIKey: (apiKey: string) => getBackend().TestRAWGAPIKey(apiKey),
   previewAttachSource: (workUUID: string, sourceName: string, sourceID: string) =>
     getBackend().PreviewAttachSource(workUUID, sourceName, sourceID),

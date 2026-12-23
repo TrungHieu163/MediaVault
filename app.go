@@ -135,9 +135,38 @@ func (a *App) onSecondInstanceLaunch(_ options.SecondInstanceData) {
 }
 
 func (a *App) shutdown(_ context.Context) {
-	if a.store != nil {
-		_ = a.store.Close()
-		a.store = nil
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.store == nil {
+		return
+	}
+	a.runAutoBackupOnShutdownLocked()
+	_ = a.store.Close()
+	a.store = nil
+}
+
+// runAutoBackupOnShutdownLocked tự sao lưu ZIP tối đa 1 lần/ngày khi đóng app (không bao giờ chặn thoát app nếu lỗi).
+func (a *App) runAutoBackupOnShutdownLocked() {
+	cfg, err := config.Load(a.paths.ConfigPath)
+	if err != nil || !cfg.AutoBackupEnabled {
+		return
+	}
+	targetDir := strings.TrimSpace(cfg.AutoBackupDir)
+	if targetDir == "" {
+		targetDir = a.paths.BackupsDir
+	}
+	res, err := backup.RunDailyAutoBackup(
+		a.store,
+		a.paths.CoversDir,
+		targetDir,
+		appVersion,
+		cfg.LastAutoBackupDay,
+		time.Now(),
+		backup.AutoBackupMaxKeep,
+	)
+	if err == nil && res.Created && res.DayKey != "" {
+		cfg.LastAutoBackupDay = res.DayKey
+		_ = config.Save(a.paths.ConfigPath, cfg)
 	}
 }
 
@@ -489,14 +518,18 @@ func (a *App) AddWorkFromSource(req AddFromSourceRequest) (db.WorkDetail, error)
 
 // SettingsInfo trả về thông tin cài đặt hiện tại cho màn hình Cài đặt.
 type SettingsInfo struct {
-	RawgAPIKey string `json:"rawgApiKey"`
-	HasRawgKey bool   `json:"hasRawgKey"`
-	Theme      string `json:"theme"`
-	Accent     string `json:"accent"`
-	Version    string `json:"version"`
-	RepoURL    string `json:"repoUrl"`
-	DataDir    string `json:"dataDir"`
-	ConfigPath string `json:"configPath"`
+	RawgAPIKey             string `json:"rawgApiKey"`
+	HasRawgKey             bool   `json:"hasRawgKey"`
+	Theme                  string `json:"theme"`
+	Accent                 string `json:"accent"`
+	AutoBackupEnabled      bool   `json:"autoBackupEnabled"`
+	AutoBackupDir          string `json:"autoBackupDir"`
+	EffectiveAutoBackupDir string `json:"effectiveAutoBackupDir"`
+	LastAutoBackupDay      string `json:"lastAutoBackupDay"`
+	Version                string `json:"version"`
+	RepoURL                string `json:"repoUrl"`
+	DataDir                string `json:"dataDir"`
+	ConfigPath             string `json:"configPath"`
 }
 
 // AttachFieldPreview mô tả 1 trường sẽ thay đổi khi gắn/đổi nguồn để người dùng xem trước.
@@ -534,15 +567,23 @@ func (a *App) GetSettings() (SettingsInfo, error) {
 	if err != nil {
 		return SettingsInfo{}, err
 	}
+	effDir := strings.TrimSpace(cfg.AutoBackupDir)
+	if effDir == "" {
+		effDir = a.paths.BackupsDir
+	}
 	return SettingsInfo{
-		RawgAPIKey: cfg.RawgAPIKey,
-		HasRawgKey: cfg.RawgAPIKey != "",
-		Theme:      cfg.Theme,
-		Accent:     cfg.Accent,
-		Version:    appVersion,
-		RepoURL:    "https://github.com/" + update.DefaultRepo,
-		DataDir:    a.paths.DataDir,
-		ConfigPath: a.paths.ConfigPath,
+		RawgAPIKey:             cfg.RawgAPIKey,
+		HasRawgKey:             cfg.RawgAPIKey != "",
+		Theme:                  cfg.Theme,
+		Accent:                 cfg.Accent,
+		AutoBackupEnabled:      cfg.AutoBackupEnabled,
+		AutoBackupDir:          cfg.AutoBackupDir,
+		EffectiveAutoBackupDir: effDir,
+		LastAutoBackupDay:      cfg.LastAutoBackupDay,
+		Version:                appVersion,
+		RepoURL:                "https://github.com/" + update.DefaultRepo,
+		DataDir:                a.paths.DataDir,
+		ConfigPath:             a.paths.ConfigPath,
 	}, nil
 }
 
@@ -576,6 +617,51 @@ func (a *App) SaveAppearance(theme, accent string) (SettingsInfo, error) {
 	}
 	cfg.Theme = t
 	cfg.Accent = ac
+	if err := config.Save(a.paths.ConfigPath, cfg); err != nil {
+		return SettingsInfo{}, err
+	}
+	return a.GetSettings()
+}
+
+// PickAutoBackupDir mở hộp thoại chọn thư mục của Windows cho tính năng tự sao lưu khi đóng app.
+func (a *App) PickAutoBackupDir() (string, error) {
+	if a.ctx == nil {
+		return "", fmt.Errorf("ứng dụng chưa sẵn sàng để mở hộp thoại chọn thư mục")
+	}
+	cfg, _ := config.Load(a.paths.ConfigPath)
+	startDir := strings.TrimSpace(cfg.AutoBackupDir)
+	if startDir == "" {
+		startDir = a.paths.BackupsDir
+	}
+	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+		Title:            "Chọn thư mục tự sao lưu hằng ngày (ZIP)",
+		DefaultDirectory: startDir,
+	})
+	if err != nil {
+		return "", fmt.Errorf("không mở được hộp thoại chọn thư mục: %w", err)
+	}
+	return strings.TrimSpace(dir), nil
+}
+
+// SaveAutoBackupSettings lưu bật/tắt và thư mục tự sao lưu hằng ngày vào data/config.json.
+func (a *App) SaveAutoBackupSettings(enabled bool, dir string) (SettingsInfo, error) {
+	cleanDir := strings.TrimSpace(dir)
+	if cleanDir != "" {
+		if err := backup.CheckDirWritable(cleanDir); err != nil {
+			return SettingsInfo{}, err
+		}
+	}
+
+	cfg, err := config.Load(a.paths.ConfigPath)
+	if err != nil {
+		cfg = config.Default()
+	}
+	// Nếu người dùng đổi sang thư mục khác thì xóa dấu ngày cũ để lần đóng tới sao lưu ngay vào thư mục mới.
+	if !strings.EqualFold(strings.TrimSpace(cfg.AutoBackupDir), cleanDir) {
+		cfg.LastAutoBackupDay = ""
+	}
+	cfg.AutoBackupEnabled = enabled
+	cfg.AutoBackupDir = cleanDir
 	if err := config.Save(a.paths.ConfigPath, cfg); err != nil {
 		return SettingsInfo{}, err
 	}
@@ -1519,8 +1605,9 @@ func (a *App) DownloadAndApplyUpdate(downloadURL, expectedSHA256 string, expecte
 		return err
 	}
 
-	// 3. Đóng database sạch sẽ trước khi mở bản mới.
+	// 3. Đóng database sạch sẽ trước khi mở bản mới (đặt a.store = nil để shutdown không chạy tự sao lưu).
 	_ = a.store.Close()
+	a.store = nil
 
 	// 4. Khởi động bản mới; nếu không chạy được thì lập tức khôi phục .old.exe và mở lại DB!
 	if err := update.LaunchUpdatedExecutable(exePath); err != nil {

@@ -131,20 +131,26 @@ wails build
 
 ### 4. Đóng gói bản phát hành (Release) lên GitHub của bạn
 
-Dự án có sẵn script PowerShell [`scripts/release.ps1`](scripts/release.ps1) để kiểm tra Git sạch (chắc chắn không dính `data/`), chạy test, build kèm số phiên bản và tạo file `SHA256SUMS.txt`:
+**Cách 1 — Tự động qua GitHub Actions (khuyên dùng):**
+
+Kho đã có sẵn workflow [`.github/workflows/release.yml`](.github/workflows/release.yml). Mỗi khi muốn ra bản mới, chỉ cần đẩy tag có dạng `vX.Y.Z`:
 
 ```powershell
-.\scripts\release.ps1 -Version "1.0.1"
+git tag v1.0.2
+git push origin v1.0.2
 ```
 
-Script tạo ra 2 file trong `dist-release/`:
-- `MediaVault.exe`
-- `SHA256SUMS.txt`
+GitHub Actions sẽ tự cài môi trường trên máy ảo Windows, build frontend, chạy `go test -count=1 ./...`, build `MediaVault.exe` kèm đúng số phiên bản, tạo `SHA256SUMS.txt` và đăng thẳng lên trang **Releases** (mất khoảng 2–4 phút).
 
-Sau đó vào `https://github.com/<TEN-GITHUB-CUA-BAN>/MediaVault/releases/new`:
-1. Tạo Tag `v1.0.1` (target `main`).
-2. Đính kèm **cả 2 file** `MediaVault.exe` và `SHA256SUMS.txt`.
-3. Bấm **Publish release**.
+**Cách 2 — Build & đóng gói trên máy bằng PowerShell:**
+
+Dùng script [`scripts/release.ps1`](scripts/release.ps1) để kiểm tra Git sạch (chắc chắn không dính `data/`), chạy test, build kèm số phiên bản và tạo file `SHA256SUMS.txt` trong `dist-release/`:
+
+```powershell
+.\scripts\release.ps1 -Version "1.0.2"
+```
+
+Sau đó vào `https://github.com/<TEN-GITHUB-CUA-BAN>/MediaVault/releases/new`, tạo Tag `v1.0.2` (target `main`), kéo thả **cả 2 file** `MediaVault.exe` và `SHA256SUMS.txt` rồi bấm **Publish release**.
 
 Các máy đang dùng bản cũ chỉ cần vào **Cài đặt → Kiểm tra cập nhật → Tải & cập nhật ngay** để lên bản mới mà không mất dữ liệu trong `data/`.
 
@@ -158,11 +164,16 @@ Các máy đang dùng bản cũ chỉ cần vào **Cài đặt → Kiểm tra c�
 
 ```text
 MediaVault/
-├── main.go              # Khởi tạo cửa sổ Wails, kiểm tra WebView2, AssetServer cho /covers/
-├── app.go               # Các hàm Go expose sang frontend
-├── covers.go            # Xử lý đọc/ghi ảnh bìa an toàn (chống path traversal)
-├── scripts/release.ps1  # Script đóng gói phát hành kèm SHA-256
-├── docs/                # Tài liệu đặc tả, UI, API, Database và kế hoạch 18 bước
+├── main.go                       # Khởi tạo cửa sổ Wails, kiểm tra WebView2, AssetServer cho /covers/
+├── app.go                        # Các hàm Go expose sang frontend
+├── covers.go                     # Xử lý đọc/ghi ảnh bìa an toàn (chống path traversal)
+├── .github/workflows/release.yml # Tự động test, build, tạo SHA256SUMS.txt và đăng Release khi push tag
+├── build/
+│   ├── appicon.svg               # Icon gốc vector SVG (nguồn của appicon.png và icon.ico)
+│   ├── appicon.png               # Icon PNG 1024×1024 dùng khi build Wails
+│   └── windows/icon.ico          # Icon Windows đa cỡ (16–256px)
+├── scripts/release.ps1           # Script đóng gói phát hành trên máy kèm SHA-256
+├── docs/                         # Tài liệu đặc tả, UI, API, Database và kế hoạch 18 bước
 ├── internal/
 │   ├── paths/           # Đường dẫn portable theo vị trí file .exe
 │   ├── config/          # Đọc/ghi data/config.json

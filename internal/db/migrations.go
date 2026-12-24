@@ -12,7 +12,7 @@ import (
 
 const (
 	// LatestSchemaVersion là phiên bản schema mới nhất mà bản app này hỗ trợ.
-	LatestSchemaVersion = 3
+	LatestSchemaVersion = 4
 	// MaxBackupFiles giới hạn số bản sao lưu an toàn (pre-restore, pre-delete, pre-migrate, pre-optimize)
 	// giữ lại trong data/backups/, tính chung cả nhóm.
 	MaxBackupFiles = 5
@@ -41,6 +41,11 @@ var defaultMigrations = []migrationStep{
 		version: 3,
 		name:    "add_chapters_columns",
 		sql:     schemaV3SQL,
+	},
+	{
+		version: 4,
+		name:    "add_part_tooltip",
+		sql:     schemaV4SQL,
 	},
 }
 
@@ -188,6 +193,10 @@ CREATE INDEX idx_creators_search       ON creators(search);
 const schemaV3SQL = `
 ALTER TABLE works ADD COLUMN chapters INTEGER;
 ALTER TABLE work_sources ADD COLUMN chapters INTEGER;
+`
+
+const schemaV4SQL = `
+ALTER TABLE parts ADD COLUMN tooltip TEXT NOT NULL DEFAULT '';
 `
 
 func readUserVersion(sqlDB *sql.DB) (int, error) {

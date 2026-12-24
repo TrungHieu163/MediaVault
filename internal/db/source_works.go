@@ -17,10 +17,11 @@ type SourceRelationInput struct {
 	Relation         string
 }
 
-// SourcePartInput là một phần con (DLC / bản mở rộng) từ nguồn.
+// SourcePartInput là một phần con (DLC / bản mở rộng hoặc tập Vol) từ nguồn.
 type SourcePartInput struct {
 	SourcePartID string
 	Label        string
+	Tooltip      string
 }
 
 // CreateFromSourceInput là dữ liệu chuẩn hóa để tạo tác phẩm mới từ nguồn (AniList, RAWG, ...).
@@ -253,27 +254,30 @@ func (s *Store) CreateWorkFromSource(in CreateFromSourceInput) (WorkDetail, erro
 		}
 	}
 
-	// Checklist Vol 1..N (Manga/Novel khi biết tổng số vol) hoặc DLC (Game).
-	if (in.Category == "manga" || in.Category == "novel") && in.Unit == "volume" && in.Total != nil && *in.Total > 0 {
-		for i := 1; i <= *in.Total; i++ {
-			if _, err := tx.Exec(`
-				INSERT INTO parts (uuid, work_uuid, position, label, source_part_id, done, hidden)
-				VALUES (?, ?, ?, ?, ?, 0, 0)
-			`, uuid.NewString(), id, i, fmt.Sprintf("Vol %d", i), fmt.Sprintf("vol-%d", i)); err != nil {
-				return WorkDetail{}, fmt.Errorf("không thể tạo checklist Vol: %w", err)
-			}
-		}
-	} else if len(in.Parts) > 0 {
-		for idx, p := range in.Parts {
+	// Checklist Vol / DLC: ưu tiên danh sách Parts tường minh từ nguồn (vd tập RanobeDB hoặc DLC RAWG),
+	// nếu nguồn chỉ cung cấp tổng số vol (vd AniList) thì tự sinh Vol 1..N.
+	if len(in.Parts) > 0 {
+		pos := 0
+		for _, p := range in.Parts {
 			label := strings.TrimSpace(p.Label)
 			if label == "" {
 				continue
 			}
+			pos++
 			if _, err := tx.Exec(`
-				INSERT INTO parts (uuid, work_uuid, position, label, source_part_id, done, hidden)
-				VALUES (?, ?, ?, ?, ?, 0, 0)
-			`, uuid.NewString(), id, idx+1, label, strings.TrimSpace(p.SourcePartID)); err != nil {
+				INSERT INTO parts (uuid, work_uuid, position, label, tooltip, source_part_id, done, hidden)
+				VALUES (?, ?, ?, ?, ?, ?, 0, 0)
+			`, uuid.NewString(), id, pos, label, strings.TrimSpace(p.Tooltip), strings.TrimSpace(p.SourcePartID)); err != nil {
 				return WorkDetail{}, fmt.Errorf("không thể lưu danh sách phần con: %w", err)
+			}
+		}
+	} else if (in.Category == "manga" || in.Category == "novel") && in.Unit == "volume" && in.Total != nil && *in.Total > 0 {
+		for i := 1; i <= *in.Total; i++ {
+			if _, err := tx.Exec(`
+				INSERT INTO parts (uuid, work_uuid, position, label, tooltip, source_part_id, done, hidden)
+				VALUES (?, ?, ?, ?, '', ?, 0, 0)
+			`, uuid.NewString(), id, i, fmt.Sprintf("Vol %d", i), fmt.Sprintf("vol-%d", i)); err != nil {
+				return WorkDetail{}, fmt.Errorf("không thể tạo checklist Vol: %w", err)
 			}
 		}
 	}
@@ -344,6 +348,46 @@ func (s *Store) GetExistingSourceIDs(source, sourceType string, sourceIDs []stri
 	return out, rows.Err()
 }
 
+// GetAniListNovelMap trả về bản đồ anilist_id -> tiêu đề hiển thị của toàn bộ Novel từ AniList đang có trong thư viện.
+// Dùng để cảnh báo trùng khi tìm kiếm trên RanobeDB (dựa vào trường anilist_id của RanobeDB).
+func (s *Store) GetAniListNovelMap() (map[string]string, error) {
+	rows, err := s.sqlDB.Query(`
+		SELECT ws.source_id, COALESCE(w.title, ws.title, '')
+		FROM work_sources ws
+		JOIN works w ON w.uuid = ws.work_uuid
+		WHERE ws.source = 'anilist' AND ws.source_type = 'novel'
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := map[string]string{}
+	for rows.Next() {
+		var sid, title string
+		if err := rows.Scan(&sid, &title); err != nil {
+			return nil, err
+		}
+		if sid != "" {
+			out[sid] = title
+		}
+	}
+	return out, rows.Err()
+}
+
+// GetWorkSourceRawJSON đọc raw_json lưu trong work_sources của một tác phẩm (trả chuỗi rỗng nếu chưa có).
+func (s *Store) GetWorkSourceRawJSON(workUUID string) (string, error) {
+	var raw sql.NullString
+	err := s.sqlDB.QueryRow(`SELECT raw_json FROM work_sources WHERE work_uuid = ?`, workUUID).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return raw.String, nil
+}
+
 // AttachSourceInput chứa dữ liệu gắn hoặc đổi nguồn cho một tác phẩm đã tồn tại trong thư viện.
 type AttachSourceInput struct {
 	WorkUUID   string
@@ -369,6 +413,10 @@ type AttachSourceInput struct {
 	// KeepFields liệt kê các trường người dùng muốn GIỮ bản hiện tại (khóa lại):
 	// "title", "year", "total", "description", "cover", "creators", "tags".
 	KeepFields []string
+	// UnmatchedPartAction quyết định cách xử lý các Vol đã đánh dấu (done=1) không khớp được với nguồn mới:
+	// "keep" (giữ lại trong checklist) hoặc "drop" (bỏ theo xác nhận người dùng).
+	// Nếu có mục không khớp mà trường này để trống, AttachSourceToWork sẽ từ chối và báo lỗi thay vì tự bỏ.
+	UnmatchedPartAction string
 }
 
 // AttachSourceToWork gắn nguồn mới (hoặc đổi nguồn) cho tác phẩm đã có mà không mất ghi chú, link,
@@ -539,11 +587,30 @@ func (s *Store) AttachSourceToWork(in AttachSourceInput) (WorkDetail, []string, 
 		return WorkDetail{}, nil, fmt.Errorf("không thể cập nhật trường của tác phẩm: %w", err)
 	}
 
-	// 3. Tên phụ: thay phần origin='source', giữ nguyên toàn bộ tên phụ người dùng đã tự thêm (origin='user').
+	// 3. Tên phụ: luôn giữ toàn bộ tên phụ cũ (cả tên phụ tự thêm lẫn tên phụ từ nguồn trước khi đổi nguồn)
+	// và bổ sung tên phụ mới từ nguồn (khử trùng không phân biệt hoa thường, bỏ tên chính hiệu lực).
+	existingOldAliases := make([]string, 0, len(current.Aliases)+1)
+	for _, a := range current.Aliases {
+		if strings.TrimSpace(a.Name) != "" {
+			existingOldAliases = append(existingOldAliases, strings.TrimSpace(a.Name))
+		}
+	}
+	if current.Source != "" && !keep["title"] && strings.TrimSpace(current.Title) != "" &&
+		!strings.EqualFold(strings.TrimSpace(current.Title), srcTitle) {
+		existingOldAliases = append(existingOldAliases, strings.TrimSpace(current.Title))
+	}
+
 	if _, err := tx.Exec(`DELETE FROM aliases WHERE work_uuid = ? AND origin = 'source'`, in.WorkUUID); err != nil {
 		return WorkDetail{}, nil, err
 	}
-	seenAliases := map[string]bool{}
+	effectiveTitle := srcTitle
+	if keep["title"] && strings.TrimSpace(current.Title) != "" {
+		effectiveTitle = strings.TrimSpace(current.Title)
+	}
+	seenAliases := map[string]bool{
+		strings.ToLower(srcTitle):       true,
+		strings.ToLower(effectiveTitle): true,
+	}
 	for _, raw := range in.Aliases {
 		alias := strings.TrimSpace(raw)
 		if alias == "" {
@@ -558,6 +625,20 @@ func (s *Store) AttachSourceToWork(in AttachSourceInput) (WorkDetail, []string, 
 			INSERT OR IGNORE INTO aliases (work_uuid, name, search, origin)
 			VALUES (?, ?, ?, 'source')
 		`, in.WorkUUID, alias, NormalizeSearch(alias)); err != nil {
+			return WorkDetail{}, nil, err
+		}
+	}
+	// Khi đổi nguồn (hoặc gắn nguồn vào tác phẩm đã có tên phụ cũ): giữ lại các tên phụ cũ chưa có ở nguồn mới.
+	for _, oldName := range existingOldAliases {
+		key := strings.ToLower(oldName)
+		if seenAliases[key] {
+			continue
+		}
+		seenAliases[key] = true
+		if _, err := tx.Exec(`
+			INSERT OR IGNORE INTO aliases (work_uuid, name, search, origin)
+			VALUES (?, ?, ?, 'user')
+		`, in.WorkUUID, oldName, NormalizeSearch(oldName)); err != nil {
 			return WorkDetail{}, nil, err
 		}
 	}
@@ -651,42 +732,130 @@ func (s *Store) AttachSourceToWork(in AttachSourceInput) (WorkDetail, []string, 
 		_, _ = tx.Exec(`DELETE FROM work_platforms WHERE work_uuid = ? AND from_source = 0 AND played = 0`, in.WorkUUID)
 	}
 
-	// 7. Checklist Vol / DLC: bổ sung phần mới từ nguồn, KHÔNG BAO GIỜ xóa phần đã đánh dấu (done=1).
-	existingPartIDs := map[string]bool{}
-	var maxPos int
-	pRows, err := tx.Query(`SELECT COALESCE(source_part_id, ''), position FROM parts WHERE work_uuid = ?`, in.WorkUUID)
-	if err != nil {
-		return WorkDetail{}, nil, err
-	}
-	for pRows.Next() {
-		var spid string
-		var pos int
-		if err := pRows.Scan(&spid, &pos); err == nil {
-			if spid != "" {
-				existingPartIDs[spid] = true
+	// 7. Checklist Vol / DLC:
+	// - Với Manga/Novel: khớp các Vol đã đánh dấu theo số tập sang nguồn mới; nếu có mục done=1 không khớp được
+	//   thì PHẢI có quyết định tường minh từ người dùng ("keep" hoặc "drop"), tuyệt đối không tự bỏ.
+	// - Với Game: bổ sung DLC mới từ nguồn, không bao giờ xóa DLC đã đánh dấu.
+	if current.Category == "manga" || current.Category == "novel" {
+		normalizedIncoming := NormalizeIncomingParts(current.Category, in.Parts, in.Total, in.Unit)
+		if len(normalizedIncoming) > 0 {
+			plan := PlanPartMigration(current.Parts, current.Category, in.Parts, in.Total, in.Unit)
+			action := strings.ToLower(strings.TrimSpace(in.UnmatchedPartAction))
+			if len(plan.UnmatchedDone) > 0 {
+				if action != "keep" && action != "drop" {
+					return WorkDetail{}, nil, fmt.Errorf(
+						"có %d mục đã đánh dấu không khớp với danh sách tập của nguồn mới — hãy chọn giữ lại hoặc bỏ trước khi xác nhận",
+						len(plan.UnmatchedDone),
+					)
+				}
 			}
-			if pos > maxPos {
-				maxPos = pos
-			}
-		}
-	}
-	pRows.Close()
 
-	if (current.Category == "manga" || current.Category == "novel") && in.Unit == "volume" && in.Total != nil && *in.Total > 0 {
-		for i := 1; i <= *in.Total; i++ {
-			spid := fmt.Sprintf("vol-%d", i)
-			if existingPartIDs[spid] {
-				continue
+			// Ghi nhớ các source_part_id đã bị người dùng ẩn trước đó (cùng nguồn) và các mục không khớp cần giữ lại.
+			hiddenBySPID := map[string]bool{}
+			unmatchedKeepSet := map[string]bool{}
+			if action == "keep" {
+				for _, um := range plan.UnmatchedDone {
+					unmatchedKeepSet[um.UUID] = true
+				}
 			}
-			maxPos++
-			if _, err := tx.Exec(`
-				INSERT INTO parts (uuid, work_uuid, position, label, source_part_id, done, hidden)
-				VALUES (?, ?, ?, ?, ?, 0, 0)
-			`, uuid.NewString(), in.WorkUUID, maxPos, fmt.Sprintf("Vol %d", i), spid); err != nil {
+
+			type keptPart struct {
+				uuid    string
+				label   string
+				tooltip string
+				done    int
+			}
+			var preserved []keptPart
+
+			pRows, err := tx.Query(`
+				SELECT uuid, label, COALESCE(tooltip, ''), COALESCE(source_part_id, ''), done, hidden
+				FROM parts
+				WHERE work_uuid = ?
+				ORDER BY position ASC, uuid ASC
+			`, in.WorkUUID)
+			if err != nil {
+				return WorkDetail{}, nil, err
+			}
+			for pRows.Next() {
+				var puuid, label, tooltip, spid string
+				var done, hidden int
+				if err := pRows.Scan(&puuid, &label, &tooltip, &spid, &done, &hidden); err == nil {
+					if hidden == 1 && spid != "" {
+						hiddenBySPID[spid] = true
+					}
+					if unmatchedKeepSet[puuid] {
+						preserved = append(preserved, keptPart{
+							uuid:    puuid,
+							label:   label,
+							tooltip: tooltip,
+							done:    done,
+						})
+					}
+				}
+			}
+			pRows.Close()
+
+			if _, err := tx.Exec(`DELETE FROM parts WHERE work_uuid = ?`, in.WorkUUID); err != nil {
+				return WorkDetail{}, nil, err
+			}
+
+			pos := 0
+			for idx, np := range normalizedIncoming {
+				pos++
+				doneInt := 0
+				if plan.MatchedIncoming[idx] {
+					doneInt = 1
+				}
+				hiddenInt := 0
+				if np.SourcePartID != "" && hiddenBySPID[np.SourcePartID] && doneInt == 0 {
+					hiddenInt = 1
+				}
+				if _, err := tx.Exec(`
+					INSERT INTO parts (uuid, work_uuid, position, label, tooltip, source_part_id, done, hidden)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+				`, uuid.NewString(), in.WorkUUID, pos, np.Label, np.Tooltip, np.SourcePartID, doneInt, hiddenInt); err != nil {
+					return WorkDetail{}, nil, err
+				}
+			}
+
+			// Giữ lại các mục đã đánh dấu không khớp (chuyển source_part_id = NULL để trở thành mục người dùng bảo toàn).
+			for _, kp := range preserved {
+				pos++
+				if _, err := tx.Exec(`
+					INSERT INTO parts (uuid, work_uuid, position, label, tooltip, source_part_id, done, hidden)
+					VALUES (?, ?, ?, ?, ?, NULL, ?, 0)
+				`, kp.uuid, in.WorkUUID, pos, kp.label, kp.tooltip, kp.done); err != nil {
+					return WorkDetail{}, nil, err
+				}
+			}
+		} else if current.Source != "" && current.Source != sourceName {
+			// Nguồn mới không có danh sách tập (vd AniList đang ra): giữ nguyên toàn bộ Vol đã có,
+			// xóa source_part_id cũ để không xung đột khi làm mới nguồn mới.
+			if _, err := tx.Exec(`UPDATE parts SET source_part_id = NULL WHERE work_uuid = ?`, in.WorkUUID); err != nil {
 				return WorkDetail{}, nil, err
 			}
 		}
 	} else {
+		existingPartIDs := map[string]bool{}
+		var maxPos int
+		pRows, err := tx.Query(`SELECT COALESCE(source_part_id, ''), position FROM parts WHERE work_uuid = ?`, in.WorkUUID)
+		if err != nil {
+			return WorkDetail{}, nil, err
+		}
+		for pRows.Next() {
+			var spid string
+			var pos int
+			if err := pRows.Scan(&spid, &pos); err == nil {
+				if spid != "" {
+					existingPartIDs[spid] = true
+				}
+				if pos > maxPos {
+					maxPos = pos
+				}
+			}
+		}
+		pRows.Close()
+
 		for _, p := range in.Parts {
 			label := strings.TrimSpace(p.Label)
 			spid := strings.TrimSpace(p.SourcePartID)
@@ -695,9 +864,9 @@ func (s *Store) AttachSourceToWork(in AttachSourceInput) (WorkDetail, []string, 
 			}
 			maxPos++
 			if _, err := tx.Exec(`
-				INSERT INTO parts (uuid, work_uuid, position, label, source_part_id, done, hidden)
-				VALUES (?, ?, ?, ?, ?, 0, 0)
-			`, uuid.NewString(), in.WorkUUID, maxPos, label, spid); err != nil {
+				INSERT INTO parts (uuid, work_uuid, position, label, tooltip, source_part_id, done, hidden)
+				VALUES (?, ?, ?, ?, ?, ?, 0, 0)
+			`, uuid.NewString(), in.WorkUUID, maxPos, label, strings.TrimSpace(p.Tooltip), spid); err != nil {
 				return WorkDetail{}, nil, err
 			}
 		}

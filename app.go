@@ -89,6 +89,7 @@ type App struct {
 	paths           paths.AppPaths
 	store           *db.Store
 	anilist         *sources.AniListAdapter
+	ranobedb        *sources.RanobeDBAdapter
 	updater         *update.Checker
 	webViewVersion  string
 	dbSchemaVersion int
@@ -99,6 +100,7 @@ func NewApp(appPaths paths.AppPaths, store *db.Store, webViewVersion string, dbS
 		paths:           appPaths,
 		store:           store,
 		anilist:         sources.NewAniListAdapter(),
+		ranobedb:        sources.NewRanobeDBAdapter(),
 		updater:         update.NewChecker(update.DefaultRepo),
 		webViewVersion:  webViewVersion,
 		dbSchemaVersion: dbSchemaVersion,
@@ -357,6 +359,26 @@ func (a *App) ToggleWorkPart(workUUID, partUUID string, done bool) (db.ProgressA
 	return a.store.ToggleWorkPart(workUUID, partUUID, done)
 }
 
+// SetAllMainVolumesDone đánh dấu toàn bộ tập chính (bỏ qua ngoại truyện/DLC) hoặc bỏ đánh dấu toàn bộ checklist Vol.
+func (a *App) SetAllMainVolumesDone(workUUID string, done bool) (db.ProgressActionResult, error) {
+	return a.store.SetAllMainVolumesDone(workUUID, done)
+}
+
+// MarkVolumesUpTo đánh dấu mục Vol được chọn và toàn bộ tập chính đứng trước nó.
+func (a *App) MarkVolumesUpTo(workUUID, targetPartUUID string) (db.ProgressActionResult, error) {
+	return a.store.MarkVolumesUpTo(workUUID, targetPartUUID)
+}
+
+// MarkWorkProgressComplete đánh dấu đã xem/đọc hết toàn bộ tập chính và chương (nếu có tổng số).
+func (a *App) MarkWorkProgressComplete(workUUID string) (db.WorkDetail, error) {
+	return a.store.MarkWorkProgressComplete(workUUID)
+}
+
+// CompleteWorkWithOption chuyển sang trạng thái Đã hoàn thành, tùy chọn đánh dấu xem/đọc hết hay giữ nguyên tiến độ.
+func (a *App) CompleteWorkWithOption(workUUID string, markAllProgress bool) (db.WorkDetail, error) {
+	return a.store.CompleteWorkWithOption(workUUID, markAllProgress)
+}
+
 // AddWorkPart thêm thủ công 1 DLC / bản mở rộng vào checklist.
 func (a *App) AddWorkPart(workUUID, label string) (db.WorkDetail, error) {
 	return a.store.AddWorkPart(workUUID, label)
@@ -468,12 +490,12 @@ func (a *App) OpenExternalURL(rawURL string) error {
 	return nil
 }
 
-// SearchSource tìm kiếm tác phẩm từ nguồn phù hợp theo mục (Bước 7: AniList cho Anime/Manga/Novel)
-// và gắn sẵn cờ đánh dấu tác phẩm đã có trong thư viện hoặc trùng tên cùng mục.
-func (a *App) SearchSource(category, query string) ([]sources.SearchItem, error) {
-	ctx, cancel := context.WithTimeout(a.requestContext(), 25*time.Second)
+// SearchSource tìm kiếm tác phẩm từ nguồn phù hợp theo mục (Novel mặc định AniList, hỗ trợ chuyển sang RanobeDB)
+// và gắn sẵn cờ đánh dấu tác phẩm đã có trong thư viện hoặc trùng (kể cả trùng anilist_id giữa AniList và RanobeDB).
+func (a *App) SearchSource(category, query, sourceName string) ([]sources.SearchItem, error) {
+	ctx, cancel := context.WithTimeout(a.requestContext(), 30*time.Second)
 	defer cancel()
-	return a.searchSourceCtx(ctx, category, query)
+	return a.searchSourceCtx(ctx, category, sourceName, query, 3)
 }
 
 type creatorSearcher interface {
@@ -481,11 +503,11 @@ type creatorSearcher interface {
 }
 
 // SearchSourceByCreator tìm tác phẩm từ nguồn theo tên Studio (Game/Anime) hoặc Tác giả (Manga/Novel).
-func (a *App) SearchSourceByCreator(category, creator string) ([]sources.SearchItem, error) {
-	ctx, cancel := context.WithTimeout(a.requestContext(), 25*time.Second)
+func (a *App) SearchSourceByCreator(category, creator, sourceName string) ([]sources.SearchItem, error) {
+	ctx, cancel := context.WithTimeout(a.requestContext(), 30*time.Second)
 	defer cancel()
 
-	adapter, err := a.adapterForCategory(category)
+	adapter, err := a.adapterFor(category, sourceName)
 	if err != nil {
 		return nil, err
 	}
@@ -497,11 +519,11 @@ func (a *App) SearchSourceByCreator(category, creator string) ([]sources.SearchI
 	if err != nil {
 		return nil, err
 	}
-	return a.annotateSearchItems(adapter.Name(), category, items)
+	return a.annotateSearchItems(ctx, adapter.Name(), category, items, 3)
 }
 
-func (a *App) searchSourceCtx(ctx context.Context, category, query string) ([]sources.SearchItem, error) {
-	adapter, err := a.adapterForCategory(category)
+func (a *App) searchSourceCtx(ctx context.Context, category, sourceName, query string, maxCrossChecks int) ([]sources.SearchItem, error) {
+	adapter, err := a.adapterFor(category, sourceName)
 	if err != nil {
 		return nil, err
 	}
@@ -510,10 +532,10 @@ func (a *App) searchSourceCtx(ctx context.Context, category, query string) ([]so
 	if err != nil {
 		return nil, err
 	}
-	return a.annotateSearchItems(adapter.Name(), category, items)
+	return a.annotateSearchItems(ctx, adapter.Name(), category, items, maxCrossChecks)
 }
 
-func (a *App) annotateSearchItems(sourceName, category string, items []sources.SearchItem) ([]sources.SearchItem, error) {
+func (a *App) annotateSearchItems(ctx context.Context, sourceName, category string, items []sources.SearchItem, maxCrossChecks int) ([]sources.SearchItem, error) {
 	if len(items) == 0 {
 		return items, nil
 	}
@@ -530,9 +552,19 @@ func (a *App) annotateSearchItems(sourceName, category string, items []sources.S
 	for i := range items {
 		if existingMap[items[i].SourceID] {
 			items[i].AlreadyInDB = true
+		}
+	}
+
+	// Yêu cầu 4: Khi tìm trên RanobeDB, dùng anilist_id để cảnh báo trùng bộ đã có từ AniList.
+	if sourceName == "ranobedb" && category == "novel" && maxCrossChecks > 0 {
+		a.annotateRanobeDBAniListDuplicates(ctx, items, maxCrossChecks)
+	}
+
+	for i := range items {
+		if items[i].AlreadyInDB || items[i].DuplicateOf != "" {
 			continue
 		}
-		// Nếu chưa trùng theo ID, kiểm tra thêm cảnh báo trùng tên trong cùng mục.
+		// Nếu chưa trùng theo ID hoặc anilist_id, kiểm tra thêm cảnh báo trùng tên trong cùng mục.
 		if dups, err := a.store.FindWorksByNormalizedTitle(category, items[i].Title); err == nil && len(dups) > 0 {
 			items[i].DuplicateOf = dups[0].Title
 		}
@@ -548,7 +580,7 @@ func (a *App) AddWorkFromSource(req AddFromSourceRequest) (db.WorkDetail, error)
 }
 
 func (a *App) addWorkFromSourceCtx(ctx context.Context, req AddFromSourceRequest) (db.WorkDetail, error) {
-	adapter, err := a.adapterForCategory(req.Category)
+	adapter, err := a.adapterFor(req.Category, req.Source)
 	if err != nil {
 		return db.WorkDetail{}, err
 	}
@@ -581,6 +613,7 @@ func (a *App) addWorkFromSourceCtx(ctx context.Context, req AddFromSourceRequest
 		parts = append(parts, db.SourcePartInput{
 			SourcePartID: p.SourcePartID,
 			Label:        p.Label,
+			Tooltip:      p.Tooltip,
 		})
 	}
 
@@ -647,21 +680,25 @@ type AttachFieldPreview struct {
 
 // AttachPreviewResponse là kết quả xem trước trước khi xác nhận gắn/đổi nguồn.
 type AttachPreviewResponse struct {
-	WorkUUID   string               `json:"workUuid"`
-	Source     string               `json:"source"`
-	SourceID   string               `json:"sourceId"`
-	SourceName string               `json:"sourceName"`
-	SiteURL    string               `json:"siteUrl"`
-	CoverURL   string               `json:"coverUrl"`
-	Fields     []AttachFieldPreview `json:"fields"`
+	WorkUUID              string                 `json:"workUuid"`
+	Source                string                 `json:"source"`
+	SourceID              string                 `json:"sourceId"`
+	SourceName            string                 `json:"sourceName"`
+	SiteURL               string                 `json:"siteUrl"`
+	CoverURL              string                 `json:"coverUrl"`
+	Fields                []AttachFieldPreview   `json:"fields"`
+	MatchedDoneVols       int                    `json:"matchedDoneVols"`
+	UnmatchedDoneParts    []db.UnmatchedPartInfo `json:"unmatchedDoneParts"`
+	DuplicateAniListTitle string                 `json:"duplicateAnilistTitle,omitempty"`
 }
 
 // AttachSourceRequest là yêu cầu xác nhận gắn/đổi nguồn sau khi người dùng đã xem trước.
 type AttachSourceRequest struct {
-	WorkUUID   string   `json:"workUuid"`
-	Source     string   `json:"source"`
-	SourceID   string   `json:"sourceId"`
-	KeepFields []string `json:"keepFields"`
+	WorkUUID            string   `json:"workUuid"`
+	Source              string   `json:"source"`
+	SourceID            string   `json:"sourceId"`
+	KeepFields          []string `json:"keepFields"`
+	UnmatchedPartAction string   `json:"unmatchedPartAction"` // "" | "keep" | "drop"
 }
 
 // GetSettings đọc cài đặt hiện tại từ data/config.json.
@@ -781,12 +818,9 @@ func (a *App) PreviewAttachSource(workUUID, sourceName, sourceID string) (Attach
 	if err != nil {
 		return AttachPreviewResponse{}, err
 	}
-	adapter, err := a.adapterForCategory(current.Category)
+	adapter, err := a.adapterFor(current.Category, sourceName)
 	if err != nil {
 		return AttachPreviewResponse{}, err
-	}
-	if sourceName != "" && sourceName != adapter.Name() {
-		return AttachPreviewResponse{}, fmt.Errorf("nguồn %q không khớp với mục %s", sourceName, current.Category)
 	}
 
 	ctx, cancel := context.WithTimeout(a.requestContext(), 25*time.Second)
@@ -910,14 +944,39 @@ func (a *App) PreviewAttachSource(workUUID, sourceName, sourceID string) (Attach
 		},
 	)
 
+	incomingParts := make([]db.SourcePartInput, 0, len(data.Parts))
+	for _, p := range data.Parts {
+		incomingParts = append(incomingParts, db.SourcePartInput{
+			SourcePartID: p.SourcePartID,
+			Label:        p.Label,
+			Tooltip:      p.Tooltip,
+		})
+	}
+	partPlan := db.PlanPartMigration(current.Parts, current.Category, incomingParts, data.Total, data.Unit)
+
+	// Nếu chọn RanobeDB có anilist_id trùng với một bộ Novel AniList KHÁC đang có trong thư viện -> cảnh báo.
+	dupAniTitle := ""
+	if data.Source == "ranobedb" && data.AniListID != "" {
+		if current.Source != "anilist" || current.SourceID != data.AniListID {
+			if aniMap, err := a.store.GetAniListNovelMap(); err == nil {
+				if title, exists := aniMap[data.AniListID]; exists {
+					dupAniTitle = title
+				}
+			}
+		}
+	}
+
 	return AttachPreviewResponse{
-		WorkUUID:   current.UUID,
-		Source:     data.Source,
-		SourceID:   data.SourceID,
-		SourceName: data.Title,
-		SiteURL:    data.SiteURL,
-		CoverURL:   data.CoverURL,
-		Fields:     fields,
+		WorkUUID:              current.UUID,
+		Source:                data.Source,
+		SourceID:              data.SourceID,
+		SourceName:            data.Title,
+		SiteURL:               data.SiteURL,
+		CoverURL:              data.CoverURL,
+		Fields:                fields,
+		MatchedDoneVols:       partPlan.MatchedDoneCount,
+		UnmatchedDoneParts:    partPlan.UnmatchedDone,
+		DuplicateAniListTitle: dupAniTitle,
 	}, nil
 }
 
@@ -927,7 +986,7 @@ func (a *App) AttachSourceToWork(req AttachSourceRequest) (db.WorkDetail, error)
 	if err != nil {
 		return db.WorkDetail{}, err
 	}
-	adapter, err := a.adapterForCategory(current.Category)
+	adapter, err := a.adapterFor(current.Category, req.Source)
 	if err != nil {
 		return db.WorkDetail{}, err
 	}
@@ -962,31 +1021,33 @@ func (a *App) AttachSourceToWork(req AttachSourceRequest) (db.WorkDetail, error)
 		parts = append(parts, db.SourcePartInput{
 			SourcePartID: p.SourcePartID,
 			Label:        p.Label,
+			Tooltip:      p.Tooltip,
 		})
 	}
 
 	detail, oldCovers, err := a.store.AttachSourceToWork(db.AttachSourceInput{
-		WorkUUID:    current.UUID,
-		Source:      data.Source,
-		SourceType:  data.SourceType,
-		SourceID:    data.SourceID,
-		Title:       data.Title,
-		Year:        data.Year,
-		Description: data.Description,
-		CoverFile:   coverFile,
-		CoverURL:    data.CoverURL,
-		SiteURL:     data.SiteURL,
-		Total:       data.Total,
-		Chapters:    data.Chapters,
-		Unit:        data.Unit,
-		Aliases:     data.Aliases,
-		Tags:        data.Tags,
-		Creators:    data.Creators,
-		Platforms:   data.Platforms,
-		Parts:       parts,
-		Relations:   rels,
-		RawJSON:     data.RawJSON,
-		KeepFields:  req.KeepFields,
+		WorkUUID:            current.UUID,
+		Source:              data.Source,
+		SourceType:          data.SourceType,
+		SourceID:            data.SourceID,
+		Title:               data.Title,
+		Year:                data.Year,
+		Description:         data.Description,
+		CoverFile:           coverFile,
+		CoverURL:            data.CoverURL,
+		SiteURL:             data.SiteURL,
+		Total:               data.Total,
+		Chapters:            data.Chapters,
+		Unit:                data.Unit,
+		Aliases:             data.Aliases,
+		Tags:                data.Tags,
+		Creators:            data.Creators,
+		Platforms:           data.Platforms,
+		Parts:               parts,
+		Relations:           rels,
+		RawJSON:             data.RawJSON,
+		KeepFields:          req.KeepFields,
+		UnmatchedPartAction: req.UnmatchedPartAction,
 	})
 	if err != nil {
 		if coverFile != "" {
@@ -1149,6 +1210,7 @@ func (a *App) RefreshGroupFromSource(scope, activeCategory string) (BatchRefresh
 	}
 
 	var lastAniListAt time.Time
+	var lastRanobeDBAt time.Time
 	var lastRAWGAt time.Time
 
 	for idx, ref := range refs {
@@ -1157,7 +1219,7 @@ func (a *App) RefreshGroupFromSource(scope, activeCategory string) (BatchRefresh
 			break
 		}
 
-		// Giãn cách hàng đợi theo từng nguồn để tránh chạm giới hạn lượt gọi (AniList ~30 req/phút).
+		// Giãn cách hàng đợi theo từng nguồn để tránh chạm giới hạn lượt gọi (AniList ~30/phút, RanobeDB 60/phút).
 		if ref.Source == "anilist" && !lastAniListAt.IsZero() {
 			minGap := 2200 * time.Millisecond
 			if rem := a.anilist.LastRateLimitRemaining(); rem >= 0 && rem <= 2 {
@@ -1172,6 +1234,22 @@ func (a *App) RefreshGroupFromSource(scope, activeCategory string) (BatchRefresh
 					Title:     ref.Title,
 					Source:    ref.Source,
 					Message:   "Đang giãn cách lượt gọi AniList...",
+				})
+				if !sleepWithContext(ctx, wait) {
+					res.Canceled = true
+					break
+				}
+			}
+		} else if ref.Source == "ranobedb" && !lastRanobeDBAt.IsZero() {
+			if wait := 1100*time.Millisecond - time.Since(lastRanobeDBAt); wait > 0 {
+				emit(BatchRefreshProgress{
+					Current:   idx,
+					Total:     len(refs),
+					Succeeded: res.Succeeded,
+					Failed:    res.Failed,
+					Title:     ref.Title,
+					Source:    ref.Source,
+					Message:   "Đang giãn cách lượt gọi RanobeDB...",
 				})
 				if !sleepWithContext(ctx, wait) {
 					res.Canceled = true
@@ -1231,6 +1309,8 @@ func (a *App) RefreshGroupFromSource(scope, activeCategory string) (BatchRefresh
 
 		if ref.Source == "anilist" {
 			lastAniListAt = time.Now()
+		} else if ref.Source == "ranobedb" {
+			lastRanobeDBAt = time.Now()
 		} else if ref.Source == "rawg" {
 			lastRAWGAt = time.Now()
 		}
@@ -1273,7 +1353,7 @@ func (a *App) RefreshGroupFromSource(scope, activeCategory string) (BatchRefresh
 }
 
 func (a *App) refreshSingleRef(ctx context.Context, ref db.SourceRefInfo) (db.WorkDetail, error) {
-	adapter, err := a.adapterForCategory(ref.Category)
+	adapter, err := a.adapterFor(ref.Category, ref.Source)
 	if err != nil {
 		return db.WorkDetail{}, err
 	}
@@ -1281,7 +1361,13 @@ func (a *App) refreshSingleRef(ctx context.Context, ref db.SourceRefInfo) (db.Wo
 		return db.WorkDetail{}, fmt.Errorf("không tìm thấy adapter cho nguồn %q", ref.Source)
 	}
 
-	data, err := adapter.GetDetail(ctx, ref.Category, ref.SourceID)
+	var data sources.WorkData
+	if ref.Source == "ranobedb" && a.ranobedb != nil {
+		// Luôn gọi mới nhất khi bấm Làm mới (bỏ qua cache ngắn trong phiên).
+		data, err = a.ranobedb.GetDetailFresh(ctx, ref.Category, ref.SourceID)
+	} else {
+		data, err = adapter.GetDetail(ctx, ref.Category, ref.SourceID)
+	}
 	if err != nil {
 		return db.WorkDetail{}, err
 	}
@@ -1315,6 +1401,7 @@ func (a *App) refreshSingleRef(ctx context.Context, ref db.SourceRefInfo) (db.Wo
 		parts = append(parts, db.SourcePartInput{
 			SourcePartID: p.SourcePartID,
 			Label:        p.Label,
+			Tooltip:      p.Tooltip,
 		})
 	}
 
@@ -1734,23 +1821,6 @@ func (a *App) DownloadAndApplyUpdate(downloadURL, expectedSHA256 string, expecte
 		}(a.ctx)
 	}
 	return nil
-}
-
-func (a *App) adapterForCategory(category string) (sources.Adapter, error) {
-	if a.anilist != nil && a.anilist.SupportsCategory(category) {
-		return a.anilist, nil
-	}
-	if category == "game" {
-		cfg, err := config.Load(a.paths.ConfigPath)
-		if err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(cfg.RawgAPIKey) == "" {
-			return nil, sources.ErrMissingRAWGKey
-		}
-		return sources.NewRAWGAdapter(cfg.RawgAPIKey), nil
-	}
-	return nil, fmt.Errorf("chưa có nguồn dữ liệu cho mục %q", category)
 }
 
 func (a *App) requestContext() context.Context {

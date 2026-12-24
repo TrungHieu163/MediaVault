@@ -1,0 +1,267 @@
+package sources
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func strPtr(s string) *string { return &s }
+func intPtr(v int) *int       { return &v }
+
+func TestRanobeDBAdapter_ContinuousMainNumberingSubLabelsAndTooltips(t *testing.T) {
+	// Yêu cầu 1: Đánh số Vol liên tục cho tập "main" bất chấp sort_order nhảy số;
+	// tập "sub" hiện tên riêng; mọi tập có Tooltip là tên đầy đủ.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/series/3343" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"series": map[string]any{
+				"id":           3343,
+				"title":        "Re:ZERO -Starting Life in Another World-",
+				"title_orig":   "Re:ゼロから始める異世界生活",
+				"romaji_orig":  "Re:Zero kara Hajimeru Isekai Seikatsu",
+				"start_date":   20140124,
+				"end_date":     99999999,
+				"anilist_id":   85737,
+				"description":  "",
+				"aliases":      "ReZero\nRe:Zero",
+				"book_description": map[string]any{
+					"description": "Subaru gets summoned.\n\n[From [Yen Press](https://yenpress.com)]",
+				},
+				"staff": []map[string]any{
+					{"id": 1, "name": "長月達平", "romaji": "Tappei Nagatsuki", "role_type": "author"},
+					{"id": 2, "name": "大塚真一郎", "romaji": "Shinichirou Otsuka", "role_type": "artist"},
+				},
+				"tags": []map[string]any{
+					{"id": 10, "name": "fantasy", "ttype": "genre"},
+					{"id": 11, "name": "isekai", "ttype": "tag"},
+				},
+				"books": []map[string]any{
+					{
+						"id":             12040,
+						"title":          "Re:ZERO -Starting Life in Another World-, Vol. 1",
+						"title_orig":     "Re:ゼロから始める異世界生活 1",
+						"romaji_orig":    "Re: Zero kara Hajimeru Isekai Seikatsu 1",
+						"sort_order":     1,
+						"book_type":      "main",
+						"c_release_date": 20140124,
+						"image":          map[string]any{"filename": "cover1.jpg", "width": 240, "height": 339},
+					},
+					{
+						"id":             12041,
+						"title":          "Re:ZERO -Starting Life in Another World-, Vol. 2",
+						"title_orig":     "Re:ゼロから始める異世界生活 2",
+						"romaji_orig":    "Re: Zero kara Hajimeru Isekai Seikatsu 2",
+						"sort_order":     5, // nhảy số sort_order
+						"book_type":      "main",
+						"c_release_date": 20140225,
+					},
+					{
+						"id":             20001,
+						"title":          "Re:ZERO Tanpenshuu 1",
+						"title_orig":     "Re:ゼロから始める異世界生活 短編集 1",
+						"romaji_orig":    "Re:Zero Tanpenshuu 1",
+						"sort_order":     6,
+						"book_type":      "sub",
+						"c_release_date": 20141225,
+					},
+					{
+						"id":             56154,
+						"title":          "Re:ゼロから始める異世界生活 3",
+						"title_orig":     "Re:ゼロから始める異世界生活 3",
+						"romaji_orig":    "Re: Zero kara Hajimeru Isekai Seikatsu 3",
+						"sort_order":     49, // nhảy số lớn
+						"book_type":      "main",
+						"c_release_date": 20150325,
+					},
+				},
+				"child_series": []map[string]any{
+					{"id": 9999, "title": "Re:ZERO EX", "relation_type": "side story"},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	adapter := &RanobeDBAdapter{
+		BaseURL:      srv.URL,
+		SiteBaseURL:  "https://ranobedb.org",
+		ImageBaseURL: "https://images.ranobedb.org",
+		Client:       srv.Client(),
+		MinInterval:  0,
+		Now:          func() time.Time { return time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC) },
+	}
+
+	got, err := adapter.GetDetail(context.Background(), "novel", "3343")
+	if err != nil {
+		t.Fatalf("GetDetail failed: %v", err)
+	}
+
+	// Tên chính ưu tiên Romaji.
+	if got.Title != "Re:Zero kara Hajimeru Isekai Seikatsu" {
+		t.Errorf("Title = %q, want Romaji title", got.Title)
+	}
+	if got.AniListID != "85737" {
+		t.Errorf("AniListID = %q, want 85737", got.AniListID)
+	}
+	if got.Year == nil || *got.Year != 2014 {
+		t.Errorf("Year = %v, want 2014", got.Year)
+	}
+	if got.CoverURL != "https://images.ranobedb.org/cover1.jpg" {
+		t.Errorf("CoverURL = %q", got.CoverURL)
+	}
+	if got.SiteURL != "https://ranobedb.org/series/3343" {
+		t.Errorf("SiteURL = %q", got.SiteURL)
+	}
+	if !strings.Contains(got.Description, "Subaru gets summoned.") || strings.Contains(got.Description, "https://yenpress.com") {
+		t.Errorf("Description not cleaned properly: %q", got.Description)
+	}
+	if len(got.Creators) != 1 || got.Creators[0] != "Tappei Nagatsuki" {
+		t.Errorf("Creators = %v, want [Tappei Nagatsuki] (author only)", got.Creators)
+	}
+
+	// Kiểm tra đánh số liên tục main (Vol 1, Vol 2, Vol 3) + sub giữ tên riêng + tooltip đầy đủ.
+	if len(got.Parts) != 4 {
+		t.Fatalf("got %d parts, want 4: %+v", len(got.Parts), got.Parts)
+	}
+	wantLabels := []string{"Vol 1", "Vol 2", "Re:Zero Tanpenshuu 1", "Vol 3"}
+	wantIDs := []string{"rdb-book-12040", "rdb-book-12041", "rdb-book-20001", "rdb-book-56154"}
+	for i := range wantLabels {
+		if got.Parts[i].Label != wantLabels[i] {
+			t.Errorf("part[%d].Label = %q, want %q", i, got.Parts[i].Label, wantLabels[i])
+		}
+		if got.Parts[i].SourcePartID != wantIDs[i] {
+			t.Errorf("part[%d].SourcePartID = %q, want %q", i, got.Parts[i].SourcePartID, wantIDs[i])
+		}
+		if strings.TrimSpace(got.Parts[i].Tooltip) == "" {
+			t.Errorf("part[%d].Tooltip should not be empty", i)
+		}
+	}
+	if !strings.Contains(got.Parts[0].Tooltip, "Re: Zero kara Hajimeru Isekai Seikatsu 1") {
+		t.Errorf("part[0].Tooltip = %q, expected full book title", got.Parts[0].Tooltip)
+	}
+	if got.Total == nil || *got.Total != 4 || got.Unit != "volume" {
+		t.Errorf("Total/Unit = %v/%q, want 4/volume", got.Total, got.Unit)
+	}
+	if len(got.Relations) != 1 || got.Relations[0].Relation != "SIDE_STORY" || got.Relations[0].TargetSourceID != "9999" {
+		t.Errorf("Relations = %+v, want 1 SIDE_STORY to 9999", got.Relations)
+	}
+}
+
+func TestRanobeDBAdapter_OnlyReleasedBooksIncludedAndRefreshAddsNewlyReleased(t *testing.T) {
+	// Yêu cầu 2: Chỉ đưa vào checklist các tập đã phát hành; khi sang ngày phát hành thì làm mới thêm tập mới.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"series": map[string]any{
+				"id":          3343,
+				"title":       "Re:ZERO",
+				"romaji_orig": "Re:Zero",
+				"books": []map[string]any{
+					{"id": 101, "title": "Vol 1", "sort_order": 1, "book_type": "main", "c_release_date": 20260925},
+					{"id": 102, "title": "Vol 2 (Future)", "sort_order": 2, "book_type": "main", "c_release_date": 20261225},
+					{"id": 103, "title": "Vol 3 (TBD)", "sort_order": 3, "book_type": "main", "c_release_date": 99999999},
+					{"id": 104, "title": "Vol 4 (No Date)", "sort_order": 4, "book_type": "main", "c_release_date": 0},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	currentDay := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	adapter := &RanobeDBAdapter{
+		BaseURL:     srv.URL,
+		Client:      srv.Client(),
+		MinInterval: 0,
+		Now:         func() time.Time { return currentDay },
+	}
+
+	// Ngày 2026-12-24: chỉ có tập 101 (2026-09-25) đã phát hành.
+	before, err := adapter.GetDetailFresh(context.Background(), "novel", "3343")
+	if err != nil {
+		t.Fatalf("GetDetailFresh (2026-12-24) failed: %v", err)
+	}
+	if len(before.Parts) != 1 || before.Parts[0].SourcePartID != "rdb-book-101" || before.Parts[0].Label != "Vol 1" {
+		t.Fatalf("expected only 1 released part on 2026-12-24, got %+v", before.Parts)
+	}
+
+	// Sang ngày 2026-12-25: tập 102 đến ngày phát hành -> xuất hiện thành Vol 2; tập TBD/No Date vẫn bị loại.
+	currentDay = time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	after, err := adapter.GetDetailFresh(context.Background(), "novel", "3343")
+	if err != nil {
+		t.Fatalf("GetDetailFresh (2026-12-25) failed: %v", err)
+	}
+	if len(after.Parts) != 2 {
+		t.Fatalf("expected 2 released parts on 2026-12-25, got %+v", after.Parts)
+	}
+	if after.Parts[1].SourcePartID != "rdb-book-102" || after.Parts[1].Label != "Vol 2" {
+		t.Errorf("expected part[1] to be rdb-book-102 / Vol 2, got %+v", after.Parts[1])
+	}
+}
+
+func TestRanobeDBAdapter_SearchAndRateLimitError(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		if n == 2 {
+			w.Header().Set("Retry-After", "5")
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"series": []map[string]any{
+				{
+					"id":           3336,
+					"title":        "Mushoku Tensei: Jobless Reincarnation",
+					"title_orig":   "無職転生 ~異世界行ったら本気だす~",
+					"romaji_orig":  "Mushoku Tensei ~Isekai Ittara Honki Dasu~",
+					"c_start_date": 20140124,
+					"c_num_books":  26,
+					"book":         map[string]any{"id": 12020, "image": map[string]any{"filename": "abc.jpg"}},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	adapter := &RanobeDBAdapter{
+		BaseURL:     srv.URL,
+		Client:      srv.Client(),
+		MinInterval: 0,
+	}
+
+	items, err := adapter.Search(context.Background(), "novel", "Mushoku Tensei")
+	if err != nil {
+		t.Fatalf("Search failed: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("got %d items, want 1", len(items))
+	}
+	if items[0].Title != "Mushoku Tensei ~Isekai Ittara Honki Dasu~" {
+		t.Errorf("Search item Title = %q, want Romaji", items[0].Title)
+	}
+	if items[0].Source != "ranobedb" || items[0].SourceID != "3336" {
+		t.Errorf("unexpected source/id: %+v", items[0])
+	}
+	if items[0].Total == nil || *items[0].Total != 26 {
+		t.Errorf("Total = %v, want 26", items[0].Total)
+	}
+
+	// Lượt 2: trả HTTP 429 -> phải bọc thành *RateLimitError.
+	_, err = adapter.Search(context.Background(), "novel", "RateLimited")
+	var rlErr *RateLimitError
+	if !errors.As(err, &rlErr) {
+		t.Fatalf("expected *RateLimitError, got %v", err)
+	}
+	if rlErr.RetryAfter != 5*time.Second {
+		t.Errorf("RetryAfter = %v, want 5s", rlErr.RetryAfter)
+	}
+}

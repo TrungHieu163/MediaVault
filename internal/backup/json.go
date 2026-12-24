@@ -94,6 +94,7 @@ type SnapshotPart struct {
 	UUID         string  `json:"uuid"`
 	Position     int     `json:"position"`
 	Label        string  `json:"label"`
+	Tooltip      string  `json:"tooltip,omitempty"`
 	SourcePartID *string `json:"source_part_id,omitempty"`
 	Done         bool    `json:"done"`
 	Hidden       bool    `json:"hidden"`
@@ -416,7 +417,7 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 
 	// 6. Parts (Vol / DLC).
 	pRows, err := sqlDB.Query(`
-		SELECT work_uuid, uuid, position, label, source_part_id, done, hidden
+		SELECT work_uuid, uuid, position, label, COALESCE(tooltip, ''), source_part_id, done, hidden
 		FROM parts
 		ORDER BY position ASC, uuid ASC
 	`)
@@ -430,7 +431,7 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 			spid         sql.NullString
 			done, hidden int
 		)
-		if err := pRows.Scan(&wu, &p.UUID, &p.Position, &p.Label, &spid, &done, &hidden); err != nil {
+		if err := pRows.Scan(&wu, &p.UUID, &p.Position, &p.Label, &p.Tooltip, &spid, &done, &hidden); err != nil {
 			pRows.Close()
 			return LibrarySnapshot{}, err
 		}

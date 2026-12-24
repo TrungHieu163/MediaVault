@@ -22,6 +22,7 @@ const (
 var (
 	batchAniListGap    = 2200 * time.Millisecond
 	batchAniListLowGap = 5 * time.Second
+	batchRanobeDBGap   = 1100 * time.Millisecond
 	batchRAWGGap       = 350 * time.Millisecond
 )
 
@@ -49,6 +50,7 @@ type BatchSearchRow struct {
 // BatchSearchResponse là kết quả toàn bộ bước tìm kiếm hàng loạt để hiển thị bảng duyệt.
 type BatchSearchResponse struct {
 	Category string           `json:"category"`
+	Source   string           `json:"source"`
 	Total    int              `json:"total"`
 	Canceled bool             `json:"canceled"`
 	Rows     []BatchSearchRow `json:"rows"`
@@ -69,8 +71,9 @@ type BatchCommitRow struct {
 
 // BatchCommitRequest là danh sách các dòng đã duyệt người dùng bấm Xác nhận thêm.
 type BatchCommitRequest struct {
-	Category string           `json:"category"`
-	Rows     []BatchCommitRow `json:"rows"`
+	Category          string           `json:"category"`
+	MarkCompletedFull bool             `json:"markCompletedFull"`
+	Rows              []BatchCommitRow `json:"rows"`
 }
 
 // BatchCommitItemResult lưu kết quả thực tế của từng dòng sau khi thêm hàng loạt.
@@ -165,7 +168,8 @@ func (a *App) waitForBatchRateLimit(
 
 	minGap := batchRAWGGap
 	waitMsg := "Đang giãn cách lượt gọi RAWG..."
-	if sourceName == "anilist" {
+	switch sourceName {
+	case "anilist":
 		minGap = batchAniListGap
 		waitMsg = "Đang giãn cách lượt gọi AniList..."
 		if a.anilist != nil {
@@ -173,6 +177,9 @@ func (a *App) waitForBatchRateLimit(
 				minGap = batchAniListLowGap
 			}
 		}
+	case "ranobedb":
+		minGap = batchRanobeDBGap
+		waitMsg = "Đang giãn cách lượt gọi RanobeDB..."
 	}
 
 	wait := minGap - time.Since(lastCallAt)
@@ -195,18 +202,19 @@ func (a *App) waitForBatchRateLimit(
 
 // BatchSearchNames tìm kiếm lần lượt từng tên trong danh sách (tối đa 50 dòng), có giãn cách API,
 // đẩy tiến độ qua sự kiện "batch:progress" và cho phép hủy giữa chừng. Không ghi gì vào database.
-func (a *App) BatchSearchNames(category string, lines []string) (BatchSearchResponse, error) {
+// Với mục Novel: sourceName trống hoặc "anilist" sẽ dùng AniList; truyền "ranobedb" để tìm trên RanobeDB.
+func (a *App) BatchSearchNames(category, sourceName string, lines []string) (BatchSearchResponse, error) {
 	cleaned, err := ParseBatchLines(lines)
 	if err != nil {
 		return BatchSearchResponse{}, err
 	}
 
 	// Kiểm tra adapter & API key ngay từ đầu (vd thiếu RAWG API key thì báo ngay, không chạy 50 dòng lỗi).
-	adapter, err := a.adapterForCategory(category)
+	adapter, err := a.adapterFor(category, sourceName)
 	if err != nil {
 		return BatchSearchResponse{}, err
 	}
-	sourceName := adapter.Name()
+	resolvedSource := adapter.Name()
 
 	ctx, cleanup, err := a.beginBatchTask()
 	if err != nil {
@@ -216,6 +224,7 @@ func (a *App) BatchSearchNames(category string, lines []string) (BatchSearchResp
 
 	res := BatchSearchResponse{
 		Category: category,
+		Source:   resolvedSource,
 		Total:    len(cleaned),
 		Rows:     make([]BatchSearchRow, 0, len(cleaned)),
 	}
@@ -230,7 +239,7 @@ func (a *App) BatchSearchNames(category string, lines []string) (BatchSearchResp
 			break
 		}
 
-		if !a.waitForBatchRateLimit(ctx, sourceName, lastCallAt, "search", i, len(cleaned), q, foundCount, 0, errCount) {
+		if !a.waitForBatchRateLimit(ctx, resolvedSource, lastCallAt, "search", i, len(cleaned), q, foundCount, 0, errCount) {
 			res.Canceled = true
 			break
 		}
@@ -246,10 +255,10 @@ func (a *App) BatchSearchNames(category string, lines []string) (BatchSearchResp
 		})
 
 		itemCtx, itemCancel := context.WithTimeout(ctx, 25*time.Second)
-		items, callErr := a.searchSourceCtx(itemCtx, category, q)
+		items, callErr := a.searchSourceCtx(itemCtx, category, resolvedSource, q, 1)
 		itemCancel()
 
-		// Nếu AniList báo HTTP 429, chờ theo Retry-After rồi thử lại 1 lần.
+		// Nếu nguồn báo HTTP 429, chờ theo Retry-After rồi thử lại 1 lần.
 		var rlErr *sources.RateLimitError
 		if callErr != nil && errors.As(callErr, &rlErr) && ctx.Err() == nil {
 			wait := rlErr.RetryAfter
@@ -264,7 +273,7 @@ func (a *App) BatchSearchNames(category string, lines []string) (BatchSearchResp
 				Current:   i + 1,
 				Total:     len(cleaned),
 				Query:     q,
-				Message:   fmt.Sprintf("AniList giới hạn lượt gọi, chờ %d giây rồi thử lại...", int(wait.Seconds())),
+				Message:   fmt.Sprintf("Nguồn đang giới hạn lượt gọi, chờ %d giây rồi thử lại...", int(wait.Seconds())),
 				Succeeded: foundCount,
 				Failed:    errCount,
 			})
@@ -273,7 +282,7 @@ func (a *App) BatchSearchNames(category string, lines []string) (BatchSearchResp
 				break
 			}
 			retryCtx, retryCancel := context.WithTimeout(ctx, 25*time.Second)
-			items, callErr = a.searchSourceCtx(retryCtx, category, q)
+			items, callErr = a.searchSourceCtx(retryCtx, category, resolvedSource, q, 1)
 			retryCancel()
 		}
 
@@ -420,6 +429,11 @@ func (a *App) BatchCommitAdd(req BatchCommitRequest) (BatchCommitResult, error) 
 					Error:   addErr.Error(),
 				})
 			} else {
+				if req.MarkCompletedFull && row.Status == "completed" && cat != "game" {
+					if marked, markErr := a.store.MarkWorkProgressComplete(detail.UUID); markErr == nil {
+						detail = marked
+					}
+				}
 				res.Added++
 				res.Items = append(res.Items, BatchCommitItemResult{
 					Index:    row.Index,
@@ -510,6 +524,11 @@ func (a *App) BatchCommitAdd(req BatchCommitRequest) (BatchCommitResult, error) 
 					Error:   addErr.Error(),
 				})
 			} else {
+				if req.MarkCompletedFull && row.Status == "completed" && cat != "game" {
+					if marked, markErr := a.store.MarkWorkProgressComplete(detail.UUID); markErr == nil {
+						detail = marked
+					}
+				}
 				res.Added++
 				res.Items = append(res.Items, BatchCommitItemResult{
 					Index:    row.Index,

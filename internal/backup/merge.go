@@ -982,9 +982,9 @@ func insertSnapshotChildrenTx(tx *sql.Tx, w SnapshotWork, targetUUID string) err
 			hidden = 1
 		}
 		if _, err := tx.Exec(`
-			INSERT OR IGNORE INTO parts (uuid, work_uuid, position, label, source_part_id, done, hidden)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
-		`, p.UUID, targetUUID, p.Position, p.Label, spid, done, hidden); err != nil {
+			INSERT OR IGNORE INTO parts (uuid, work_uuid, position, label, tooltip, source_part_id, done, hidden)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`, p.UUID, targetUUID, p.Position, p.Label, strings.TrimSpace(p.Tooltip), spid, done, hidden); err != nil {
 			return err
 		}
 	}

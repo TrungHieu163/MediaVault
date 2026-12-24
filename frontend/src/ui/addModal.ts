@@ -81,6 +81,7 @@ function readImageAsDataURL(file: Blob): Promise<string> {
 
 export function openAddWorkModal(opts: AddModalOptions): void {
   let selectedCategory: Category = opts.defaultCategory;
+  let novelSource: "anilist" | "ranobedb" = "anilist";
   let activeMode: AddMode = opts.initialMode ?? "source";
   let hasRawgKey: boolean | null = null;
   let searchSeq = 0;
@@ -127,6 +128,15 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   const sourcePanel = el("div", "source-panel");
 
   const searchBarForm = el("form", "source-search-bar");
+  const novelSourceSelect = el("select", "select source-provider-select");
+  novelSourceSelect.title = "Chọn nguồn dữ liệu cho mục Novel (mặc định: AniList)";
+  const optAniList = el("option", undefined, "AniList");
+  optAniList.value = "anilist";
+  const optRanobeDB = el("option", undefined, "RanobeDB");
+  optRanobeDB.value = "ranobedb";
+  novelSourceSelect.append(optAniList, optRanobeDB);
+  novelSourceSelect.hidden = selectedCategory !== "novel";
+
   const searchBySelect = el("select", "select source-by-select");
   searchBySelect.title = "Tìm theo tên tác phẩm hoặc theo Studio / tác giả";
   const byTitleOpt = el("option", undefined, "Theo tên");
@@ -154,7 +164,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
 
   const searchBtn = el("button", "btn btn-primary", "Tìm");
   searchBtn.type = "submit";
-  searchBarForm.append(searchBySelect, searchInputWrap, sourceStatusSelect, searchBtn);
+  searchBarForm.append(novelSourceSelect, searchBySelect, searchInputWrap, sourceStatusSelect, searchBtn);
 
   const sourceError = el("div", "form-error source-error");
   sourceError.hidden = true;
@@ -365,16 +375,38 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   backdrop.append(modal);
 
   // =========================================================================
-  // LOGIC TÌM TỪ NGUỒN (ANILIST + RAWG)
+  // LOGIC TÌM TỪ NGUỒN (ANILIST + RANOBEDB + RAWG)
   // =========================================================================
+  const activeSourceCode = (): string => {
+    if (selectedCategory === "game") return "rawg";
+    if (selectedCategory === "novel") return novelSource;
+    return "anilist";
+  };
+
+  const activeSourceTitle = (): string => {
+    const src = activeSourceCode();
+    if (src === "rawg") return "RAWG";
+    if (src === "ranobedb") return "RanobeDB";
+    return "AniList";
+  };
+
   const updateSourceFooter = () => {
-    if (selectedCategory === "game") {
+    const src = activeSourceCode();
+    if (src === "rawg") {
       const link = el("button", "source-origin-link", "Dữ liệu từ RAWG");
       link.type = "button";
       link.addEventListener("click", () => void api.openExternalURL("https://rawg.io"));
       sourceHint.replaceChildren(
         link,
         document.createTextNode(" · Ảnh tải về cục bộ để xem offline · Esc để đóng")
+      );
+    } else if (src === "ranobedb") {
+      const link = el("button", "source-origin-link", "Dữ liệu từ RanobeDB");
+      link.type = "button";
+      link.addEventListener("click", () => void api.openExternalURL("https://ranobedb.org"));
+      sourceHint.replaceChildren(
+        link,
+        document.createTextNode(" (ODbL) · Có danh sách tập Vol · Esc để đóng")
       );
     } else {
       sourceHint.textContent = "Nguồn AniList · Tải ảnh bìa về máy để xem offline · Esc để đóng";
@@ -423,6 +455,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
       return;
     }
     const box = el("div", "source-state");
+    const srcName = activeSourceTitle();
     if (selectedCategory === "game") {
       box.append(
         el("p", "source-state-title", "Tìm Game từ RAWG"),
@@ -430,7 +463,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
       );
     } else {
       box.append(
-        el("p", "source-state-title", "Tìm từ AniList"),
+        el("p", "source-state-title", `Tìm từ ${srcName}`),
         el("p", "source-state-desc", "Nhập tên Romaji, tiếng Anh hoặc tiếng Nhật rồi nhấn Enter để tìm.")
       );
     }
@@ -438,7 +471,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   };
 
   const renderSearchResults = (items: SearchSourceItem[], query: string) => {
-    const srcName = selectedCategory === "game" ? "RAWG" : "AniList";
+    const srcName = activeSourceTitle();
     if (items.length === 0) {
       const box = el("div", "source-state");
       box.append(
@@ -498,8 +531,15 @@ export function openAddWorkModal(opts: AddModalOptions): void {
         right.append(el("span", "source-badge-exists", "Đã có"));
       } else {
         if (item.duplicateOf) {
-          const warn = el("span", "source-badge-dup", "Trùng tên");
-          warn.title = `Trong thư viện đã có "${item.duplicateOf}" (vẫn có thể thêm)`;
+          const isAniDup = item.duplicateSource === "anilist";
+          const warn = el(
+            "span",
+            "source-badge-dup",
+            isAniDup ? "Đã có (AniList)" : "Trùng tên"
+          );
+          warn.title = isAniDup
+            ? `Đã có trong thư viện từ AniList: "${item.duplicateOf}" (khớp anilist_id — vẫn có thể thêm nếu muốn)`
+            : `Trong thư viện đã có "${item.duplicateOf}" (vẫn có thể thêm)`;
           right.append(warn);
         }
 
@@ -608,7 +648,8 @@ export function openAddWorkModal(opts: AddModalOptions): void {
       return;
     }
 
-    const srcName = selectedCategory === "game" ? "RAWG" : "AniList";
+    const srcCode = activeSourceCode();
+    const srcName = activeSourceTitle();
     const mySeq = ++searchSeq;
     searchBtn.disabled = true;
     searchBtn.textContent = "Đang tìm...";
@@ -617,8 +658,8 @@ export function openAddWorkModal(opts: AddModalOptions): void {
     try {
       const items =
         searchBySelect.value === "creator"
-          ? await api.searchSourceByCreator(selectedCategory, q)
-          : await api.searchSource(selectedCategory, q);
+          ? await api.searchSourceByCreator(selectedCategory, q, srcCode)
+          : await api.searchSource(selectedCategory, q, srcCode);
       if (mySeq !== searchSeq) return;
       renderSearchResults(items, q);
     } catch (err) {
@@ -646,6 +687,16 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   });
 
   searchBySelect.addEventListener("change", () => {
+    applyCategoryUI(selectedCategory);
+    if (searchInput.value.trim()) {
+      void runSearch();
+    } else {
+      searchInput.focus();
+    }
+  });
+
+  novelSourceSelect.addEventListener("change", () => {
+    novelSource = novelSourceSelect.value === "ranobedb" ? "ranobedb" : "anilist";
     applyCategoryUI(selectedCategory);
     if (searchInput.value.trim()) {
       void runSearch();
@@ -693,9 +744,13 @@ export function openAddWorkModal(opts: AddModalOptions): void {
 
     creatorLabelEl.textContent = creatorLabel(cat);
     byCreatorOpt.textContent = `Theo ${creatorLabel(cat)}`;
+    novelSourceSelect.hidden = cat !== "novel";
+    novelSourceSelect.value = novelSource;
+    searchBarForm.classList.toggle("has-provider", cat === "novel");
     platGroup.hidden = cat !== "game";
     descLabelEl.textContent = cfg.descLabel;
 
+    const srcName = activeSourceTitle();
     const updateSearchPlaceholder = () => {
       if (searchBySelect.value === "creator") {
         if (cat === "game") {
@@ -703,13 +758,13 @@ export function openAddWorkModal(opts: AddModalOptions): void {
         } else if (cat === "anime") {
           searchInput.placeholder = "Nhập tên Studio anime (vd: MAPPA, Madhouse, ufotable)...";
         } else {
-          searchInput.placeholder = "Nhập tên tác giả trên AniList...";
+          searchInput.placeholder = `Nhập tên tác giả trên ${srcName}...`;
         }
       } else {
         searchInput.placeholder =
           cat === "game"
             ? "Tìm game trên RAWG..."
-            : "Tìm trên AniList (Romaji, tiếng Anh hoặc tiếng Nhật)...";
+            : `Tìm trên ${srcName} (Romaji, tiếng Anh hoặc tiếng Nhật)...`;
       }
     };
     updateSearchPlaceholder();

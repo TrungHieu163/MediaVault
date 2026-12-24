@@ -18,8 +18,20 @@ export interface AttachSourceModalOptions {
 export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
   const { work } = opts;
   const isGame = work.category === "game";
-  const sourceTitle = isGame ? "RAWG" : "AniList";
+  const isNovel = work.category === "novel";
+
+  // Với Novel: mặc định là AniList (trừ khi tác phẩm đang gắn sẵn RanobeDB).
+  // Chỉ tìm trên RanobeDB khi người dùng chuyển sang.
+  let activeSource: string = isGame
+    ? "rawg"
+    : isNovel
+      ? work.source === "ranobedb"
+        ? "ranobedb"
+        : "anilist"
+      : "anilist";
   let searchSeq = 0;
+
+  const activeSourceTitle = () => sourceLabel(activeSource);
 
   const backdrop = el("div", "modal-backdrop");
   const modal = el("div", "modal modal-add mode-source");
@@ -30,7 +42,7 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
   const header = el("div", "modal-header");
   const titleText = work.source
     ? `Đổi nguồn · ${work.title}`
-    : `Gắn nguồn (${sourceTitle}) · ${work.title}`;
+    : `Gắn nguồn · ${work.title}`;
   header.append(el("h2", "modal-title modal-title-truncate", titleText));
   const closeBtn = el("button", "icon-btn");
   closeBtn.type = "button";
@@ -43,15 +55,25 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
   // =========================================================================
   const stepSearch = el("div", "source-panel");
 
-  const searchBar = el("form", "attach-search-bar");
+  const searchBar = el("form", isNovel ? "attach-search-bar has-provider" : "attach-search-bar");
+
+  const sourceSelect = el("select", "select source-provider-select");
+  sourceSelect.title = "Chọn nguồn cho Novel (mặc định: AniList)";
+  if (isNovel) {
+    const optAni = el("option", undefined, "AniList");
+    optAni.value = "anilist";
+    const optRdb = el("option", undefined, "RanobeDB");
+    optRdb.value = "ranobedb";
+    sourceSelect.append(optAni, optRdb);
+    sourceSelect.value = activeSource;
+    searchBar.append(sourceSelect);
+  }
+
   const searchWrap = el("div", "search-input-wrap");
   searchWrap.append(createIcon("search", 14));
   const searchInput = el("input", "search-input");
   searchInput.type = "text";
   searchInput.value = work.title;
-  searchInput.placeholder = isGame
-    ? "Tìm game trên RAWG..."
-    : `Tìm ${categoryLabel(work.category)} trên AniList (Romaji, Anh, Nhật)...`;
   searchWrap.append(searchInput);
 
   const searchBtn = el("button", "btn btn-primary", "Tìm");
@@ -65,14 +87,6 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
 
   const searchFooter = el("div", "modal-footer");
   const searchHint = el("span", "modal-footer-hint");
-  if (isGame) {
-    const attrLink = el("button", "source-origin-link", "Dữ liệu từ RAWG");
-    attrLink.type = "button";
-    attrLink.addEventListener("click", () => void api.openExternalURL("https://rawg.io"));
-    searchHint.append(attrLink, document.createTextNode(" · Chọn kết quả để xem trước thay đổi"));
-  } else {
-    searchHint.textContent = "Nguồn AniList · Chọn kết quả để xem trước thay đổi";
-  }
   const cancelBtn1 = el("button", "btn btn-ghost", "Đóng");
   cancelBtn1.type = "button";
   searchFooter.append(searchHint, cancelBtn1);
@@ -93,7 +107,7 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
   const backBtn = el("button", "btn btn-ghost");
   backBtn.type = "button";
   backBtn.append(createIcon("arrowLeft", 13), el("span", undefined, "Chọn lại"));
-  const confirmBtn = el("button", "btn btn-primary", "Xác nhận gắn nguồn");
+  const confirmBtn = el("button", "btn btn-primary", work.source ? "Xác nhận đổi nguồn" : "Xác nhận gắn nguồn");
   confirmBtn.type = "button";
   previewFooter.append(backBtn, confirmBtn);
 
@@ -104,6 +118,31 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
 
   let currentPreview: AttachPreviewResponse | null = null;
   const keepCheckboxes = new Map<string, HTMLInputElement>();
+  let unmatchedAction: "keep" | "drop" | "" = "";
+
+  const updateSearchUI = () => {
+    const srcName = activeSourceTitle();
+    searchInput.placeholder = isGame
+      ? "Tìm game trên RAWG..."
+      : `Tìm ${categoryLabel(work.category)} trên ${srcName} (Romaji, Anh, Nhật)...`;
+
+    if (activeSource === "rawg") {
+      const attrLink = el("button", "source-origin-link", "Dữ liệu từ RAWG");
+      attrLink.type = "button";
+      attrLink.addEventListener("click", () => void api.openExternalURL("https://rawg.io"));
+      searchHint.replaceChildren(attrLink, document.createTextNode(" · Chọn kết quả để xem trước thay đổi"));
+    } else if (activeSource === "ranobedb") {
+      const attrLink = el("button", "source-origin-link", "Dữ liệu từ RanobeDB");
+      attrLink.type = "button";
+      attrLink.addEventListener("click", () => void api.openExternalURL("https://ranobedb.org"));
+      searchHint.replaceChildren(
+        attrLink,
+        document.createTextNode(" (ODbL) · Tự tìm theo tên Nhật, Romaji, Anh · Chọn kết quả để xem trước")
+      );
+    } else {
+      searchHint.textContent = "Nguồn AniList · Chọn kết quả để xem trước thay đổi";
+    }
+  };
 
   const showStep = (step: "search" | "preview") => {
     stepSearch.hidden = step !== "search";
@@ -114,7 +153,10 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
     currentPreview = pv;
     keepCheckboxes.clear();
     previewErr.hidden = true;
+    const unmatched = pv.unmatchedDoneParts ?? [];
+    unmatchedAction = unmatched.length > 0 ? "keep" : "";
 
+    const srcName = sourceLabel(pv.source);
     const frag = document.createDocumentFragment();
 
     // Tóm tắt nguồn đang chọn
@@ -128,10 +170,10 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
     const sumInfo = el("div", "preview-summary-info");
     sumInfo.append(el("div", "preview-summary-title", pv.sourceName));
     const meta = el("div", "source-row-meta");
-    meta.append(document.createTextNode(`${sourceLabel(pv.source)} #${pv.sourceId}`));
+    meta.append(document.createTextNode(`${srcName} #${pv.sourceId}`));
     if (pv.siteUrl) {
       meta.append(document.createTextNode(" · "));
-      const link = el("button", "source-origin-link", "Mở trang gốc");
+      const link = el("button", "source-origin-link", `Mở trên ${srcName}`);
       link.type = "button";
       link.addEventListener("click", () => void api.openExternalURL(pv.siteUrl));
       meta.append(link);
@@ -140,6 +182,69 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
     summary.append(sumInfo);
     frag.append(summary);
 
+    // Cảnh báo trùng anilist_id với một tác phẩm AniList khác đang có trong thư viện
+    if (pv.duplicateAnilistTitle) {
+      const dupBox = el("div", "preview-warn-box");
+      dupBox.append(
+        createIcon("alert", 14),
+        el(
+          "span",
+          undefined,
+          `Lưu ý: bộ này có anilist_id trùng với "${pv.duplicateAnilistTitle}" (AniList) đang có sẵn trong thư viện.`
+        )
+      );
+      frag.append(dupBox);
+    }
+
+    // Thông tin đối chiếu tiến độ Vol đã đánh dấu (Yêu cầu 3)
+    if (pv.matchedDoneVols > 0 && unmatched.length === 0) {
+      const matchNote = el(
+        "div",
+        "preview-info-box",
+        `Đã khớp ${pv.matchedDoneVols} tập Vol đã đánh dấu theo số tập — toàn bộ tiến độ sẽ được giữ nguyên.`
+      );
+      frag.append(matchNote);
+    }
+
+    if (unmatched.length > 0) {
+      const warnBox = el("div", "preview-unmatched-box");
+      const titleMsg =
+        pv.matchedDoneVols > 0
+          ? `Đã khớp ${pv.matchedDoneVols} Vol, nhưng có ${unmatched.length} mục đã đánh dấu không khớp được với nguồn mới:`
+          : `Có ${unmatched.length} mục đã đánh dấu không khớp được với danh sách tập của nguồn mới:`;
+      warnBox.append(el("div", "preview-unmatched-title", titleMsg));
+
+      const ul = el("ul", "preview-unmatched-list");
+      for (const p of unmatched) {
+        ul.append(el("li", undefined, p.label));
+      }
+      warnBox.append(ul);
+
+      const choiceGroup = el("div", "preview-unmatched-choices");
+      const radioName = `mv-unmatched-${Date.now()}`;
+
+      const mkRadio = (val: "keep" | "drop", labelText: string, checked: boolean) => {
+        const lbl = el("label", "preview-radio-label");
+        const input = el("input");
+        input.type = "radio";
+        input.name = radioName;
+        input.value = val;
+        input.checked = checked;
+        input.addEventListener("change", () => {
+          if (input.checked) unmatchedAction = val;
+        });
+        lbl.append(input, el("span", undefined, labelText));
+        return lbl;
+      };
+
+      choiceGroup.append(
+        mkRadio("keep", "Giữ lại các mục này trong checklist (không làm mất tiến độ)", true),
+        mkRadio("drop", "Bỏ các mục không khớp này", false)
+      );
+      warnBox.append(choiceGroup);
+      frag.append(warnBox);
+    }
+
     // Bảng so sánh từng trường
     const table = el("table", "preview-table");
     const thead = el("thead");
@@ -147,7 +252,7 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
     hr.append(
       el("th", undefined, "Trường"),
       el("th", undefined, "Hiện tại"),
-      el("th", undefined, `Từ ${sourceTitle}`),
+      el("th", undefined, `Từ ${srcName}`),
       el("th", undefined, "Giữ bản cũ")
     );
     thead.append(hr);
@@ -184,7 +289,7 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
       el(
         "p",
         "preview-safe-note",
-        "Ghi chú cá nhân, link, tên phụ tự thêm, hệ máy đã chơi và tiến độ đã đánh dấu luôn được giữ nguyên."
+        "Tên phụ cũ, ghi chú cá nhân, link cá nhân, hệ máy đã chơi và tiến độ đã đánh dấu luôn được bảo vệ."
       )
     );
 
@@ -192,12 +297,19 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
     showStep("preview");
   };
 
-  const renderResults = (items: SearchSourceItem[], query: string) => {
+  const renderResults = (items: SearchSourceItem[], queryLabel: string) => {
+    const srcName = activeSourceTitle();
     if (items.length === 0) {
       const box = el("div", "source-state");
       box.append(
         el("p", "source-state-title", "Không tìm thấy kết quả"),
-        el("p", "source-state-desc", `Không có kết quả nào khớp "${query}" trên ${sourceTitle}.`)
+        el(
+          "p",
+          "source-state-desc",
+          queryLabel
+            ? `Không có kết quả nào khớp "${queryLabel}" trên ${srcName}.`
+            : `Không tìm thấy kết quả khớp trên ${srcName}. Hãy nhập từ khóa khác vào ô tìm kiếm.`
+        )
       );
       resultsEl.replaceChildren(box);
       return;
@@ -205,7 +317,7 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
 
     const frag = document.createDocumentFragment();
     for (const item of items) {
-      const row = el("div", "source-row");
+      const row = el("div", item.matchedAnilist ? "source-row is-recommended" : "source-row");
       const isWideThumb = item.source === "rawg";
       if (item.coverUrl) {
         const img = el("img", isWideThumb ? "source-thumb is-wide" : "source-thumb");
@@ -220,7 +332,15 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
       }
 
       const info = el("div", "source-row-info");
-      info.append(el("div", "source-row-title", item.title));
+      const titleRow = el("div", "source-row-title-wrap");
+      titleRow.append(el("span", "source-row-title", item.title));
+      if (item.matchedAnilist) {
+        const matchBadge = el("span", "source-badge-match", "Khớp AniList");
+        matchBadge.title = "Khớp chính xác anilist_id của tác phẩm hiện tại";
+        titleRow.append(matchBadge);
+      }
+      info.append(titleRow);
+
       if (item.nativeTitle && item.nativeTitle !== item.title) {
         const nat = el("div", "source-row-native", item.nativeTitle);
         nat.lang = "ja";
@@ -279,7 +399,7 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
       openSettingsModal({
         onSaved: (info) => {
           if (info.hasRawgKey) {
-            void runSearch();
+            void runSearch(true);
           }
         },
       });
@@ -288,10 +408,10 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
     resultsEl.replaceChildren(box);
   };
 
-  const runSearch = async () => {
+  const runSearch = async (autoMultiTitle: boolean) => {
     searchErr.hidden = true;
-    const q = searchInput.value.trim();
-    if (!q) return;
+    const manualQuery = autoMultiTitle ? "" : searchInput.value.trim();
+    if (!autoMultiTitle && !manualQuery) return;
 
     if (isGame) {
       const cfg = await api.getSettings().catch(() => null);
@@ -301,14 +421,23 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
       }
     }
 
+    const srcName = activeSourceTitle();
     const mySeq = ++searchSeq;
     searchBtn.disabled = true;
     searchBtn.textContent = "Đang tìm...";
-    resultsEl.replaceChildren(el("div", "source-state", `Đang tìm trên ${sourceTitle}...`));
+    resultsEl.replaceChildren(
+      el(
+        "div",
+        "source-state",
+        autoMultiTitle
+          ? `Đang tự tìm trên ${srcName} theo tên Nhật, Romaji, Anh có sẵn...`
+          : `Đang tìm trên ${srcName}...`
+      )
+    );
     try {
-      const items = await api.searchSource(work.category, q);
+      const items = await api.searchSourceForAttach(work.uuid, activeSource, manualQuery);
       if (mySeq !== searchSeq) return;
-      renderResults(items, q);
+      renderResults(items, manualQuery);
     } catch (err) {
       if (mySeq !== searchSeq) return;
       const msg = err instanceof Error ? err.message : "Tìm kiếm thất bại.";
@@ -329,8 +458,17 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
 
   searchBar.addEventListener("submit", (e) => {
     e.preventDefault();
-    void runSearch();
+    void runSearch(false);
   });
+
+  if (isNovel) {
+    sourceSelect.addEventListener("change", () => {
+      activeSource = sourceSelect.value === "ranobedb" ? "ranobedb" : "anilist";
+      updateSearchUI();
+      // Khi đổi nguồn (vd AniList -> RanobeDB): tự tìm theo tên Nhật, Romaji, Anh có sẵn, không tự đổi.
+      void runSearch(true);
+    });
+  }
 
   backBtn.addEventListener("click", () => showStep("search"));
 
@@ -352,6 +490,7 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
         source: currentPreview.source,
         sourceId: currentPreview.sourceId,
         keepFields,
+        unmatchedPartAction: unmatchedAction,
       });
       cleanup();
       opts.onAttached(updated);
@@ -360,7 +499,7 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
         err instanceof Error ? err.message : "Không thể gắn nguồn.";
       previewErr.hidden = false;
       confirmBtn.disabled = false;
-      confirmBtn.textContent = "Xác nhận gắn nguồn";
+      confirmBtn.textContent = work.source ? "Xác nhận đổi nguồn" : "Xác nhận gắn nguồn";
       backBtn.disabled = false;
     }
   });
@@ -386,8 +525,9 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
   });
 
   document.body.append(backdrop);
+  updateSearchUI();
   searchInput.focus();
   if (work.title.trim()) {
-    void runSearch();
+    void runSearch(true);
   }
 }

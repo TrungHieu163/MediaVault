@@ -358,7 +358,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
   body.append(rawgSec, appearanceSec, autoBackupSec, aboutSec);
 
   const footer = el("div", "modal-footer");
-  const hint = el("span", "modal-footer-hint", "AniList (Anime, Manga, Novel) không cần API key");
+  const hint = el("span", "modal-footer-hint", "AniList & RanobeDB không cần API key");
   const footerBtns = el("div", "modal-footer-actions");
   const cancelBtn = el("button", "btn btn-ghost", "Đóng");
   cancelBtn.type = "button";

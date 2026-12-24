@@ -63,13 +63,16 @@ func withZeroBatchGaps(t *testing.T) {
 	t.Helper()
 	origAni := batchAniListGap
 	origAniLow := batchAniListLowGap
+	origRDB := batchRanobeDBGap
 	origRAWG := batchRAWGGap
 	batchAniListGap = 0
 	batchAniListLowGap = 0
+	batchRanobeDBGap = 0
 	batchRAWGGap = 0
 	t.Cleanup(func() {
 		batchAniListGap = origAni
 		batchAniListLowGap = origAniLow
+		batchRanobeDBGap = origRDB
 		batchRAWGGap = origRAWG
 	})
 }
@@ -187,7 +190,7 @@ func TestBatchSearchNames_FindsMarksExistingAndIsolatesErrors(t *testing.T) {
 		t.Fatalf("seed existing work: %v", err)
 	}
 
-	res, err := app.BatchSearchNames("anime", []string{"Frieren", "BrokenTitle", "NonExistentXYZ"})
+	res, err := app.BatchSearchNames("anime", "", []string{"Frieren", "BrokenTitle", "NonExistentXYZ"})
 	if err != nil {
 		t.Fatalf("BatchSearchNames failed: %v", err)
 	}
@@ -235,7 +238,7 @@ func TestBatchSearchNames_FindsMarksExistingAndIsolatesErrors(t *testing.T) {
 func TestBatchSearchNames_MissingRAWGKeyFailsUpfront(t *testing.T) {
 	withZeroBatchGaps(t)
 	app := newBatchTestApp(t, "")
-	if _, err := app.BatchSearchNames("game", []string{"Persona 3 Reload"}); err == nil {
+	if _, err := app.BatchSearchNames("game", "", []string{"Persona 3 Reload"}); err == nil {
 		t.Fatalf("expected upfront error when RAWG API key is missing")
 	}
 }
@@ -272,7 +275,7 @@ func TestBatchSearchNames_CancelMidSearch(t *testing.T) {
 
 	app = newBatchTestApp(t, srv.URL)
 
-	res, err := app.BatchSearchNames("anime", []string{"First", "Second", "Third"})
+	res, err := app.BatchSearchNames("anime", "", []string{"First", "Second", "Third"})
 	if err != nil {
 		t.Fatalf("BatchSearchNames returned error on cancel: %v", err)
 	}
@@ -430,5 +433,57 @@ func TestBatchCommitAdd_MixedActionsAndErrorIsolation(t *testing.T) {
 	}
 	if len(d3.Platforms) != 2 {
 		t.Errorf("row 3 expected 2 played platforms, got %+v", d3.Platforms)
+	}
+}
+
+func TestBatchCommitAdd_MarkCompletedFull(t *testing.T) {
+	withZeroBatchGaps(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"Media": map[string]any{
+					"id":       153518,
+					"type":     "ANIME",
+					"format":   "TV",
+					"siteUrl":  "https://anilist.co/anime/153518",
+					"title":    map[string]any{"romaji": "Dungeon Meshi"},
+					"episodes": 24,
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	app := newBatchTestApp(t, srv.URL)
+
+	res, err := app.BatchCommitAdd(BatchCommitRequest{
+		Category:          "anime",
+		MarkCompletedFull: true,
+		Rows: []BatchCommitRow{
+			{
+				Index:    0,
+				Query:    "Dungeon Meshi",
+				Action:   "source",
+				Category: "anime",
+				Status:   "completed",
+				Source:   "anilist",
+				SourceID: "153518",
+				Title:    "Dungeon Meshi",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BatchCommitAdd(MarkCompletedFull): %v", err)
+	}
+	if res.Added != 1 {
+		t.Fatalf("got Added=%d, want 1", res.Added)
+	}
+	d, err := app.store.GetWorkDetail(res.Items[0].WorkUUID)
+	if err != nil {
+		t.Fatalf("GetWorkDetail: %v", err)
+	}
+	if d.Status != "completed" || d.Progress != 24 {
+		t.Errorf("expected status=completed progress=24, got %q/%d", d.Status, d.Progress)
 	}
 }

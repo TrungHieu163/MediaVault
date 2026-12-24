@@ -459,8 +459,8 @@ func TestChaptersExportRestoreMergeAndLegacyBackupCompatibility(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadJSONSnapshot failed: %v", err)
 	}
-	if snap.SchemaVersion != 3 {
-		t.Fatalf("expected snapshot schema_version=3, got %d", snap.SchemaVersion)
+	if snap.SchemaVersion != db.LatestSchemaVersion {
+		t.Fatalf("expected snapshot schema_version=%d, got %d", db.LatestSchemaVersion, snap.SchemaVersion)
 	}
 
 	dir2 := t.TempDir()

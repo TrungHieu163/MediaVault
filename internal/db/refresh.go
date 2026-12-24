@@ -523,8 +523,35 @@ func (s *Store) RefreshWorkSource(in RefreshSourceInput) (WorkDetail, []string, 
 	}
 	pRows.Close()
 
-	// Chỉ tự thêm Vol 1..N mới từ nguồn khi người dùng không khóa tay tổng số vol.
-	if (category == "manga" || category == "novel") && !workTotal.Valid && in.Unit == "volume" && in.Total != nil && *in.Total > 0 {
+	// Ưu tiên danh sách Parts tường minh từ nguồn (vd tập RanobeDB hoặc DLC RAWG);
+	// nếu nguồn chỉ có tổng số vol (vd AniList) thì sinh Vol 1..N khi người dùng chưa khóa tổng số vol.
+	if len(in.Parts) > 0 {
+		if !workTotal.Valid || category == "game" {
+			for _, p := range in.Parts {
+				label := strings.TrimSpace(p.Label)
+				spid := strings.TrimSpace(p.SourcePartID)
+				tooltip := strings.TrimSpace(p.Tooltip)
+				if label == "" {
+					continue
+				}
+				if spid != "" && existingPartIDs[spid] {
+					// Cập nhật nhãn & tooltip cho mục chưa bị ẩn để tên đầy đủ luôn mới nhất.
+					_, _ = tx.Exec(`
+						UPDATE parts SET label = ?, tooltip = ?
+						WHERE work_uuid = ? AND source_part_id = ? AND hidden = 0
+					`, label, tooltip, in.WorkUUID, spid)
+					continue
+				}
+				maxPos++
+				if _, err := tx.Exec(`
+					INSERT INTO parts (uuid, work_uuid, position, label, tooltip, source_part_id, done, hidden)
+					VALUES (?, ?, ?, ?, ?, ?, 0, 0)
+				`, uuid.NewString(), in.WorkUUID, maxPos, label, tooltip, spid); err != nil {
+					return WorkDetail{}, nil, err
+				}
+			}
+		}
+	} else if (category == "manga" || category == "novel") && !workTotal.Valid && in.Unit == "volume" && in.Total != nil && *in.Total > 0 {
 		for i := 1; i <= *in.Total; i++ {
 			spid := fmt.Sprintf("vol-%d", i)
 			if existingPartIDs[spid] {
@@ -532,24 +559,9 @@ func (s *Store) RefreshWorkSource(in RefreshSourceInput) (WorkDetail, []string, 
 			}
 			maxPos++
 			if _, err := tx.Exec(`
-				INSERT INTO parts (uuid, work_uuid, position, label, source_part_id, done, hidden)
-				VALUES (?, ?, ?, ?, ?, 0, 0)
+				INSERT INTO parts (uuid, work_uuid, position, label, tooltip, source_part_id, done, hidden)
+				VALUES (?, ?, ?, ?, '', ?, 0, 0)
 			`, uuid.NewString(), in.WorkUUID, maxPos, fmt.Sprintf("Vol %d", i), spid); err != nil {
-				return WorkDetail{}, nil, err
-			}
-		}
-	} else {
-		for _, p := range in.Parts {
-			label := strings.TrimSpace(p.Label)
-			spid := strings.TrimSpace(p.SourcePartID)
-			if label == "" || (spid != "" && existingPartIDs[spid]) {
-				continue
-			}
-			maxPos++
-			if _, err := tx.Exec(`
-				INSERT INTO parts (uuid, work_uuid, position, label, source_part_id, done, hidden)
-				VALUES (?, ?, ?, ?, ?, 0, 0)
-			`, uuid.NewString(), in.WorkUUID, maxPos, label, spid); err != nil {
 				return WorkDetail{}, nil, err
 			}
 		}

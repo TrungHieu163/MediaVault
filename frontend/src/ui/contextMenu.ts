@@ -161,3 +161,61 @@ export function openWorkContextMenu(
     window.removeEventListener("scroll", onDismiss, true);
   };
 }
+
+export function openVolPartContextMenu(
+  x: number,
+  y: number,
+  partLabel: string,
+  onMarkUpToHere: () => void
+): void {
+  closeContextMenu();
+
+  const menu = el("div", "ctx-menu");
+  menu.setAttribute("role", "menu");
+
+  const btn = el("button", "ctx-item");
+  btn.type = "button";
+  btn.setAttribute("role", "menuitem");
+  btn.title = `Đánh dấu tất cả tập chính đến ${partLabel}`;
+  btn.append(createIcon("check", 13), el("span", "ctx-item-label", "Đánh dấu đến đây"));
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    closeContextMenu();
+    onMarkUpToHere();
+  });
+  menu.append(btn);
+
+  menu.style.visibility = "hidden";
+  menu.style.left = "0px";
+  menu.style.top = "0px";
+  document.body.append(menu);
+
+  const rect = menu.getBoundingClientRect();
+  const pad = 8;
+  const maxX = Math.max(pad, window.innerWidth - rect.width - pad);
+  const maxY = Math.max(pad, window.innerHeight - rect.height - pad);
+  menu.style.left = `${Math.min(Math.max(pad, x), maxX)}px`;
+  menu.style.top = `${Math.min(Math.max(pad, y), maxY)}px`;
+  menu.style.visibility = "visible";
+
+  activeMenuEl = menu;
+
+  const onPointerDown = (e: MouseEvent) => {
+    if (activeMenuEl && !activeMenuEl.contains(e.target as Node)) {
+      closeContextMenu();
+    }
+  };
+  const onDismiss = () => closeContextMenu();
+
+  window.addEventListener("mousedown", onPointerDown, true);
+  window.addEventListener("resize", onDismiss);
+  window.addEventListener("blur", onDismiss);
+  window.addEventListener("scroll", onDismiss, true);
+
+  detachListeners = () => {
+    window.removeEventListener("mousedown", onPointerDown, true);
+    window.removeEventListener("resize", onDismiss);
+    window.removeEventListener("blur", onDismiss);
+    window.removeEventListener("scroll", onDismiss, true);
+  };
+}

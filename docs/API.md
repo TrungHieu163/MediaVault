@@ -1,10 +1,18 @@
 # Nguồn dữ liệu (Đã kiểm chứng bằng gọi thử thật)
 
-Tài liệu này được cập nhật sau khi gọi thử trực tiếp **AniList GraphQL API** và **RAWG API**, đồng thời rà lại điều khoản sử dụng hiện hành của cả hai nguồn.
+Tài liệu này được cập nhật sau khi gọi thử trực tiếp **AniList GraphQL API**, **RanobeDB API v0** và **RAWG API**, đồng thời rà lại điều khoản sử dụng hiện hành của các nguồn.
 
 ---
 
 ## 1. Điều khoản sử dụng (Đã rà lại)
+
+### RanobeDB (Tùy chọn cho mục Novel — mặc định vẫn là AniList)
+- **Dữ liệu công khai:** Không cần API key (`GET https://ranobedb.org/api/v0`, chỉ đọc, phiên bản `v0`).
+- **Giấy phép & điều khoản** (`https://ranobedb.org/about/terms-of-use`):
+  - Chỉ cho phép sử dụng **phi thương mại (non-commercial)**.
+  - Dữ liệu theo giấy phép **ODbL 1.0** và **DbCL 1.0** → **bắt buộc ghi nguồn kèm link bấm được về RanobeDB** (`https://ranobedb.org` / `https://ranobedb.org/series/{id}`).
+  - Không liên kết tới nguồn dịch lậu, không gây quá tải dịch vụ.
+- **Giới hạn gọi:** Không trả header rate-limit cứng; chính sách yêu cầu **tối đa 60 lượt/phút** → MediaVault tự giãn cách `>= 1,05–1,1 giây/lượt` cho mọi thao tác gọi RanobeDB.
 
 ### AniList
 - **Dữ liệu công khai:** Không cần API key (`POST https://graphql.anilist.co`).
@@ -153,7 +161,32 @@ query ($q: String, $type: MediaType, $format: MediaFormat, $formatNot: MediaForm
 
 ---
 
-## 4. Các điểm còn thiếu / hạn chế cần lưu ý khi thiết kế
+## 4. RanobeDB (Light Novel — tùy chọn bên cạnh AniList)
+
+- **Base URL:** `https://ranobedb.org/api/v0` (chỉ áp dụng cho mục `novel`; mặc định giao diện vẫn chọn **AniList**, chỉ gọi RanobeDB khi người dùng chuyển sang).
+- **Tìm kiếm series:** `GET /series?q=...&limit=20` (hỗ trợ tốt tiếng Anh, Romaji, tiếng Nhật).
+- **Tìm theo tác giả:** `GET /staff?q=...&limit=3` → `GET /series?staff={id}&limit=20`.
+- **Chi tiết series:** `GET /series/{id}` (thực tế bọc trong `{"series": {...}}`).
+
+### Ánh xạ dữ liệu
+| RanobeDB | App | Lưu ý thực tế |
+|---|---|---|
+| `id` | `source_id` | 1 series = 1 tác phẩm; `site_url = https://ranobedb.org/series/{id}` |
+| `romaji_orig` → `romaji` → `title` → `title_orig` | tên chính | Ưu tiên Romaji đồng bộ với AniList |
+| `title`, `title_orig`, `romaji`, `titles[]`, `aliases` | tên phụ (`aliases`) | Đủ cả Nhật, Romaji, Anh; khi đổi nguồn giữ nguyên tên phụ cũ |
+| `start_date` / `c_start_date` | năm | Dạng `YYYYMMDD`, bỏ qua `0` và `99999999` |
+| `description` → `book_description.description` → `description_ja` | mô tả | `series.description` thường rỗng; làm sạch link Markdown |
+| `books[0].image.filename` | ảnh bìa | `https://images.ranobedb.org/{filename}` (thực tế phục vụ bản ~240×343, không có kích thước lớn hơn) |
+| `books[]` (đã phát hành, `c_release_date <= hôm nay`) | checklist `parts` | `source_part_id = "rdb-book-<id>"`. Tập `"main"` đánh số liên tục `Vol 1`, `Vol 2`... (không dùng thẳng `sort_order`). Tập `"sub"` giữ tên riêng. Rê chuột hiện tên đầy đủ (`parts.tooltip`). Làm mới tự thêm tập mới phát hành |
+| `staff[]` (`role_type == "author"`) | Tác giả (`creators`) | Ưu tiên `romaji`, fallback `name` |
+| `tags[]` | thể loại / tag | Chuẩn hóa viết hoa chữ đầu |
+| `child_series[]` | gợi ý nối Series | Ánh xạ `prequel`, `sequel`, `side story`, `spin-off`, `parent story` |
+| `anilist_id` | đối chiếu trùng & đổi nguồn | Cảnh báo trùng khi bộ đã có từ AniList và đẩy đúng kết quả khớp lên #1 khi đổi nguồn |
+| *(không có)* | `chapters` | RanobeDB là CSDL tập xuất bản, không lưu tổng số chương |
+
+---
+
+## 5. Các điểm còn thiếu / hạn chế cần lưu ý khi thiết kế
 
 1. **Tổng số vol của Manga & Light Novel đang ra thường bị rỗng (`null`) trên AniList:**
    - Các bộ đã hoàn thành như *Mushoku Tensei* có đủ `volumes: 26`, nhưng bộ đang ra như *Re:Zero*, *Berserk* đều trả `null`.

@@ -77,6 +77,7 @@ export function renderFilterPanel(p: RenderFilterPanelParams): void {
   const srcChoices: [string, string][] = [
     ["", "Tất cả"],
     ["anilist", "AniList"],
+    ["ranobedb", "RanobeDB"],
     ["rawg", "RAWG"],
     ["manual", "Nhập tay"],
   ];

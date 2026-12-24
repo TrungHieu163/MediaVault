@@ -5,7 +5,7 @@ Cấu hình kết nối mỗi lần mở:
 - `PRAGMA foreign_keys = ON;`
 - `PRAGMA journal_mode = WAL;`
 - `PRAGMA busy_timeout = 5000;`
-- Quản lý phiên bản schema bằng `PRAGMA user_version` (hiện tại = `2`). Trước khi chạy migration luôn sao lưu `library.db` vào `data/backups/`.
+- Quản lý phiên bản schema bằng `PRAGMA user_version` (hiện tại = `4`). Trước khi chạy migration luôn sao lưu `library.db` vào `data/backups/`.
 - Toàn bộ mốc thời gian lưu dạng ISO 8601 UTC (ví dụ `2026-12-22T15:30:00Z`).
 
 ---
@@ -49,7 +49,7 @@ CREATE TABLE works (
 
 CREATE TABLE work_sources (
   work_uuid    TEXT PRIMARY KEY REFERENCES works(uuid) ON DELETE CASCADE,
-  source       TEXT NOT NULL,        -- 'anilist' | 'rawg' (không CHECK cứng để dễ thêm/đổi nguồn sau)
+  source       TEXT NOT NULL,        -- 'anilist' | 'ranobedb' | 'rawg' (không CHECK cứng để dễ thêm/đổi nguồn sau)
   source_type  TEXT NOT NULL CHECK (source_type IN ('game','anime','manga','novel')),
   source_id    TEXT NOT NULL,
   title        TEXT,
@@ -92,7 +92,8 @@ CREATE TABLE parts (                 -- checklist Vol (Manga/Novel) hoặc DLC (
   work_uuid      TEXT NOT NULL REFERENCES works(uuid) ON DELETE CASCADE,
   position       INTEGER NOT NULL,
   label          TEXT NOT NULL,
-  source_part_id TEXT,               -- ID DLC từ RAWG hoặc 'vol-1'...'vol-N'
+  tooltip        TEXT NOT NULL DEFAULT '', -- tên đầy đủ hiển thị khi rê chuột (schema v4, vd tên tập RanobeDB)
+  source_part_id TEXT,               -- ID DLC từ RAWG, 'rdb-book-<id>' từ RanobeDB, hoặc 'vol-1'...'vol-N'
   done           INTEGER NOT NULL DEFAULT 0,
   hidden         INTEGER NOT NULL DEFAULT 0 -- 1 = người dùng đã ẩn/xóa mục thừa (vd: bản GOTY từ RAWG) để làm mới không tự thêm lại
 );

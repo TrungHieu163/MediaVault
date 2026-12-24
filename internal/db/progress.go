@@ -3,6 +3,8 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,8 +16,158 @@ type PartItem struct {
 	UUID         string `json:"uuid"`
 	Position     int    `json:"position"`
 	Label        string `json:"label"`
+	Tooltip      string `json:"tooltip"`
 	SourcePartID string `json:"sourcePartId"`
 	Done         bool   `json:"done"`
+}
+
+// UnmatchedPartInfo mô tả 1 mục đã đánh dấu (done=1) không khớp được với danh sách tập của nguồn mới khi đổi nguồn.
+type UnmatchedPartInfo struct {
+	UUID         string `json:"uuid"`
+	Label        string `json:"label"`
+	SourcePartID string `json:"sourcePartId"`
+}
+
+// PartMigrationPlan tóm tắt kết quả đối chiếu tiến độ checklist Vol khi đổi nguồn.
+type PartMigrationPlan struct {
+	MatchedDoneCount int                 `json:"matchedDoneCount"`
+	UnmatchedDone    []UnmatchedPartInfo `json:"unmatchedDone"`
+	MatchedIncoming  map[int]bool        `json:"-"` // index của phần mới -> sẽ giữ trạng thái done=1
+}
+
+var reVolLabel = regexp.MustCompile(`(?i)^vol(?:\.|ume)?\s*(\d+)$`)
+
+// ExtractVolumeNumber trích số thứ tự tập từ source_part_id ("vol-3") hoặc nhãn ("Vol 3").
+// Trả về (0, false) đối với tập ngoại truyện ("sub") hoặc nhãn thủ công không phải số Vol.
+func ExtractVolumeNumber(sourcePartID, label string) (int, bool) {
+	spid := strings.ToLower(strings.TrimSpace(sourcePartID))
+	if strings.HasPrefix(spid, "vol-") {
+		if n, err := strconv.Atoi(strings.TrimPrefix(spid, "vol-")); err == nil && n > 0 {
+			return n, true
+		}
+	}
+	if m := reVolLabel.FindStringSubmatch(strings.TrimSpace(label)); len(m) == 2 {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+// NormalizeIncomingParts chuẩn hóa danh sách phần con từ nguồn mới (ưu tiên Parts tường minh, fallback Vol 1..N).
+func NormalizeIncomingParts(category string, incomingParts []SourcePartInput, total *int, unit string) []SourcePartInput {
+	if len(incomingParts) > 0 {
+		out := make([]SourcePartInput, 0, len(incomingParts))
+		for _, p := range incomingParts {
+			lbl := strings.TrimSpace(p.Label)
+			if lbl == "" {
+				continue
+			}
+			out = append(out, SourcePartInput{
+				SourcePartID: strings.TrimSpace(p.SourcePartID),
+				Label:        lbl,
+				Tooltip:      strings.TrimSpace(p.Tooltip),
+			})
+		}
+		return out
+	}
+	if (category == "manga" || category == "novel") && unit == "volume" && total != nil && *total > 0 {
+		out := make([]SourcePartInput, 0, *total)
+		for i := 1; i <= *total; i++ {
+			out = append(out, SourcePartInput{
+				SourcePartID: fmt.Sprintf("vol-%d", i),
+				Label:        fmt.Sprintf("Vol %d", i),
+			})
+		}
+		return out
+	}
+	return nil
+}
+
+// PlanPartMigration đối chiếu danh sách Vol đã đánh dấu hiện tại với danh sách tập của nguồn mới.
+// Khớp ưu tiên theo: (1) source_part_id giống nhau, (2) số tập Vol N, (3) nhãn trùng khớp chính xác.
+// Mọi mục đã đánh dấu (done=1) không khớp được sẽ nằm trong UnmatchedDone để hỏi người dùng, tuyệt đối không tự bỏ.
+func PlanPartMigration(
+	currentParts []PartItem,
+	category string,
+	incomingParts []SourcePartInput,
+	incomingTotal *int,
+	incomingUnit string,
+) PartMigrationPlan {
+	plan := PartMigrationPlan{
+		UnmatchedDone:   []UnmatchedPartInfo{},
+		MatchedIncoming: map[int]bool{},
+	}
+
+	if category != "manga" && category != "novel" {
+		return plan
+	}
+
+	normalized := NormalizeIncomingParts(category, incomingParts, incomingTotal, incomingUnit)
+	if len(normalized) == 0 {
+		// Nguồn mới không có danh sách tập -> giữ nguyên checklist hiện có, không làm mất tiến độ.
+		return plan
+	}
+
+	bySourceID := map[string]int{}
+	byVolNum := map[int]int{}
+	byLabel := map[string]int{}
+	for idx, np := range normalized {
+		if np.SourcePartID != "" {
+			bySourceID[np.SourcePartID] = idx
+		}
+		if vn, ok := ExtractVolumeNumber(np.SourcePartID, np.Label); ok {
+			if _, exists := byVolNum[vn]; !exists {
+				byVolNum[vn] = idx
+			}
+		}
+		lk := strings.ToLower(strings.TrimSpace(np.Label))
+		if lk != "" {
+			if _, exists := byLabel[lk]; !exists {
+				byLabel[lk] = idx
+			}
+		}
+	}
+
+	for _, ep := range currentParts {
+		if !ep.Done {
+			continue
+		}
+		matchedIdx := -1
+		if ep.SourcePartID != "" {
+			if idx, ok := bySourceID[ep.SourcePartID]; ok {
+				matchedIdx = idx
+			}
+		}
+		if matchedIdx < 0 {
+			if vn, ok := ExtractVolumeNumber(ep.SourcePartID, ep.Label); ok {
+				if idx, ok := byVolNum[vn]; ok {
+					matchedIdx = idx
+				}
+			}
+		}
+		if matchedIdx < 0 {
+			lk := strings.ToLower(strings.TrimSpace(ep.Label))
+			if idx, ok := byLabel[lk]; ok {
+				matchedIdx = idx
+			}
+		}
+
+		if matchedIdx >= 0 {
+			if !plan.MatchedIncoming[matchedIdx] {
+				plan.MatchedIncoming[matchedIdx] = true
+				plan.MatchedDoneCount++
+			}
+		} else {
+			plan.UnmatchedDone = append(plan.UnmatchedDone, UnmatchedPartInfo{
+				UUID:         ep.UUID,
+				Label:        ep.Label,
+				SourcePartID: ep.SourcePartID,
+			})
+		}
+	}
+
+	return plan
 }
 
 // ProgressActionResult trả về chi tiết mới và cờ gợi ý chuyển sang Đã hoàn thành (KHÔNG tự chuyển).
@@ -27,7 +179,7 @@ type ProgressActionResult struct {
 // listVisibleParts đọc danh sách Vol/DLC chưa bị ẩn của tác phẩm.
 func (s *Store) listVisibleParts(workUUID string) ([]PartItem, error) {
 	rows, err := s.sqlDB.Query(`
-		SELECT uuid, position, label, COALESCE(source_part_id, ''), done
+		SELECT uuid, position, label, COALESCE(tooltip, ''), COALESCE(source_part_id, ''), done
 		FROM parts
 		WHERE work_uuid = ? AND hidden = 0
 		ORDER BY position ASC, uuid ASC
@@ -41,7 +193,7 @@ func (s *Store) listVisibleParts(workUUID string) ([]PartItem, error) {
 	for rows.Next() {
 		var p PartItem
 		var done int
-		if err := rows.Scan(&p.UUID, &p.Position, &p.Label, &p.SourcePartID, &done); err != nil {
+		if err := rows.Scan(&p.UUID, &p.Position, &p.Label, &p.Tooltip, &p.SourcePartID, &done); err != nil {
 			return nil, err
 		}
 		p.Done = done == 1
@@ -399,18 +551,275 @@ func (s *Store) IncrementWorkProgress(workUUID string) (ProgressActionResult, er
 	return s.SetWorkProgress(workUUID, detail.Progress+1, nextUnit)
 }
 
+// IsMainVolumePart kiểm tra một mục trong checklist có phải tập chính (Vol N) của Manga/Novel hay không.
+// Ngoại truyện ("sub" của RanobeDB), nhãn thủ công không phải Vol N và DLC của Game đều trả về false.
+func IsMainVolumePart(category, sourcePartID, label string) bool {
+	if category != "manga" && category != "novel" {
+		return false
+	}
+	_, ok := ExtractVolumeNumber(sourcePartID, label)
+	return ok
+}
+
+// SetAllMainVolumesDone đánh dấu toàn bộ tập chính (done=true, bỏ qua ngoại truyện và DLC)
+// hoặc bỏ đánh dấu toàn bộ checklist Vol (done=false) của Manga/Novel.
+func (s *Store) SetAllMainVolumesDone(workUUID string, done bool) (ProgressActionResult, error) {
+	detail, err := s.GetWorkDetail(workUUID)
+	if err != nil {
+		return ProgressActionResult{}, err
+	}
+	if detail.Category != "manga" && detail.Category != "novel" {
+		return ProgressActionResult{}, fmt.Errorf("chỉ hỗ trợ Tick tất cả / Bỏ tick tất cả cho checklist Vol của Manga và Novel")
+	}
+	if len(detail.Parts) == 0 {
+		return ProgressActionResult{}, fmt.Errorf("tác phẩm này chưa có checklist Vol")
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	tx, err := s.sqlDB.Begin()
+	if err != nil {
+		return ProgressActionResult{}, err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	changed := false
+	if done {
+		for _, p := range detail.Parts {
+			if !IsMainVolumePart(detail.Category, p.SourcePartID, p.Label) {
+				continue
+			}
+			if !p.Done {
+				if _, err := tx.Exec(`UPDATE parts SET done = 1 WHERE uuid = ? AND work_uuid = ? AND hidden = 0`, p.UUID, workUUID); err != nil {
+					return ProgressActionResult{}, fmt.Errorf("không thể đánh dấu %s: %w", p.Label, err)
+				}
+				changed = true
+			}
+		}
+	} else {
+		res, err := tx.Exec(`UPDATE parts SET done = 0 WHERE work_uuid = ? AND hidden = 0 AND done = 1`, workUUID)
+		if err != nil {
+			return ProgressActionResult{}, fmt.Errorf("không thể bỏ đánh dấu checklist Vol: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			changed = true
+		}
+	}
+
+	if changed {
+		if _, err := tx.Exec(`UPDATE works SET updated_at = ? WHERE uuid = ?`, now, workUUID); err != nil {
+			return ProgressActionResult{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return ProgressActionResult{}, err
+	}
+
+	updated, err := s.GetWorkDetail(workUUID)
+	if err != nil {
+		return ProgressActionResult{}, err
+	}
+	return ProgressActionResult{
+		Detail:          updated,
+		SuggestComplete: done && shouldSuggestComplete(updated),
+	}, nil
+}
+
+// MarkVolumesUpTo đánh dấu mục Vol được chọn và toàn bộ các tập chính đứng trước nó trong checklist (không bỏ tick mục sau).
+func (s *Store) MarkVolumesUpTo(workUUID, targetPartUUID string) (ProgressActionResult, error) {
+	detail, err := s.GetWorkDetail(workUUID)
+	if err != nil {
+		return ProgressActionResult{}, err
+	}
+	if detail.Category != "manga" && detail.Category != "novel" {
+		return ProgressActionResult{}, fmt.Errorf("chỉ hỗ trợ Đánh dấu đến đây cho checklist Vol của Manga và Novel")
+	}
+
+	targetIdx := -1
+	for i, p := range detail.Parts {
+		if p.UUID == targetPartUUID {
+			targetIdx = i
+			break
+		}
+	}
+	if targetIdx < 0 {
+		return ProgressActionResult{}, fmt.Errorf("không tìm thấy Vol được chọn trong checklist")
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	tx, err := s.sqlDB.Begin()
+	if err != nil {
+		return ProgressActionResult{}, err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	changed := false
+	for i := 0; i <= targetIdx; i++ {
+		p := detail.Parts[i]
+		if i < targetIdx && !IsMainVolumePart(detail.Category, p.SourcePartID, p.Label) {
+			continue
+		}
+		if !p.Done {
+			if _, err := tx.Exec(`UPDATE parts SET done = 1 WHERE uuid = ? AND work_uuid = ? AND hidden = 0`, p.UUID, workUUID); err != nil {
+				return ProgressActionResult{}, fmt.Errorf("không thể đánh dấu %s: %w", p.Label, err)
+			}
+			changed = true
+		}
+	}
+
+	if changed {
+		if _, err := tx.Exec(`UPDATE works SET updated_at = ? WHERE uuid = ?`, now, workUUID); err != nil {
+			return ProgressActionResult{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return ProgressActionResult{}, err
+	}
+
+	updated, err := s.GetWorkDetail(workUUID)
+	if err != nil {
+		return ProgressActionResult{}, err
+	}
+	return ProgressActionResult{
+		Detail:          updated,
+		SuggestComplete: shouldSuggestComplete(updated),
+	}, nil
+}
+
+// MarkWorkProgressComplete đánh dấu hết tiến độ chính hiện có của tác phẩm (Anime: tổng số tập;
+// Manga/Novel: toàn bộ tập chính Vol + tổng số chương nếu có). Không đụng ngoại truyện và DLC Game.
+func (s *Store) MarkWorkProgressComplete(workUUID string) (WorkDetail, error) {
+	detail, err := s.GetWorkDetail(workUUID)
+	if err != nil {
+		return WorkDetail{}, err
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	tx, err := s.sqlDB.Begin()
+	if err != nil {
+		return WorkDetail{}, err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	changed, err := markMainProgressCompleteTx(tx, detail, now)
+	if err != nil {
+		return WorkDetail{}, err
+	}
+	if changed {
+		if _, err := tx.Exec(`UPDATE works SET updated_at = ? WHERE uuid = ?`, now, workUUID); err != nil {
+			return WorkDetail{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return WorkDetail{}, err
+	}
+	return s.GetWorkDetail(workUUID)
+}
+
+// CompleteWorkWithOption chuyển trạng thái tác phẩm sang Đã hoàn thành ("completed"),
+// kèm tùy chọn đánh dấu đã xem/đọc hết (markAllProgress=true) hoặc giữ nguyên tiến độ hiện có (false).
+func (s *Store) CompleteWorkWithOption(workUUID string, markAllProgress bool) (WorkDetail, error) {
+	detail, err := s.GetWorkDetail(workUUID)
+	if err != nil {
+		return WorkDetail{}, err
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	tx, err := s.sqlDB.Begin()
+	if err != nil {
+		return WorkDetail{}, err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if _, err := tx.Exec(`UPDATE works SET status = 'completed', updated_at = ? WHERE uuid = ?`, now, workUUID); err != nil {
+		return WorkDetail{}, fmt.Errorf("không thể chuyển trạng thái sang Đã hoàn thành: %w", err)
+	}
+	if markAllProgress {
+		if _, err := markMainProgressCompleteTx(tx, detail, now); err != nil {
+			return WorkDetail{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return WorkDetail{}, err
+	}
+	return s.GetWorkDetail(workUUID)
+}
+
+func markMainProgressCompleteTx(tx *sql.Tx, detail WorkDetail, now string) (bool, error) {
+	changed := false
+	switch detail.Category {
+	case "game":
+		// Không tự đánh dấu DLC của Game.
+		return false, nil
+
+	case "anime":
+		if detail.Total != nil && *detail.Total > 0 && detail.Progress < *detail.Total {
+			if _, err := tx.Exec(`UPDATE works SET progress = ?, unit = 'episode', updated_at = ? WHERE uuid = ?`, *detail.Total, now, detail.UUID); err != nil {
+				return false, fmt.Errorf("không thể đánh dấu đã xem hết tập: %w", err)
+			}
+			changed = true
+		}
+
+	case "manga", "novel":
+		for _, p := range detail.Parts {
+			if !IsMainVolumePart(detail.Category, p.SourcePartID, p.Label) {
+				continue
+			}
+			if !p.Done {
+				if _, err := tx.Exec(`UPDATE parts SET done = 1 WHERE uuid = ? AND work_uuid = ? AND hidden = 0`, p.UUID, detail.UUID); err != nil {
+					return false, fmt.Errorf("không thể đánh dấu %s: %w", p.Label, err)
+				}
+				changed = true
+			}
+		}
+		if detail.Chapters != nil && *detail.Chapters > 0 && detail.Progress < *detail.Chapters {
+			if _, err := tx.Exec(`UPDATE works SET progress = ?, updated_at = ? WHERE uuid = ?`, *detail.Chapters, now, detail.UUID); err != nil {
+				return false, fmt.Errorf("không thể đánh dấu đã đọc hết chương: %w", err)
+			}
+			changed = true
+		}
+	}
+	return changed, nil
+}
+
 func shouldSuggestComplete(d WorkDetail) bool {
 	if d.Status == "completed" {
 		return false
 	}
 	if len(d.Parts) > 0 {
+		if d.Category == "manga" || d.Category == "novel" {
+			hasMain := false
+			for _, p := range d.Parts {
+				if IsMainVolumePart(d.Category, p.SourcePartID, p.Label) {
+					hasMain = true
+					if !p.Done {
+						return false
+					}
+				}
+			}
+			if !hasMain {
+				for _, p := range d.Parts {
+					if !p.Done {
+						return false
+					}
+				}
+			}
+			if d.Chapters != nil && *d.Chapters > 0 && d.Progress < *d.Chapters {
+				return false
+			}
+			return true
+		}
 		for _, p := range d.Parts {
 			if !p.Done {
 				return false
 			}
-		}
-		if (d.Category == "manga" || d.Category == "novel") && d.Chapters != nil && *d.Chapters > 0 && d.Progress < *d.Chapters {
-			return false
 		}
 		return true
 	}

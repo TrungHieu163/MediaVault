@@ -47,8 +47,15 @@ export interface PartItem {
   uuid: string;
   position: number;
   label: string;
+  tooltip?: string;
   sourcePartId: string;
   done: boolean;
+}
+
+export interface UnmatchedPartInfo {
+  uuid: string;
+  label: string;
+  sourcePartId: string;
 }
 
 export interface ProgressActionResult {
@@ -194,8 +201,11 @@ export interface SearchSourceItem {
   unit: string;
   format: string;
   platforms: string[];
+  anilistId?: string;
   alreadyInDb: boolean;
   duplicateOf: string;
+  duplicateSource?: string;
+  matchedAnilist?: boolean;
 }
 
 export interface AddFromSourceRequest {
@@ -227,6 +237,7 @@ export interface BatchSearchRow {
 
 export interface BatchSearchResponse {
   category: Category;
+  source: string;
   total: number;
   canceled: boolean;
   rows: BatchSearchRow[];
@@ -248,6 +259,7 @@ export interface BatchCommitRow {
 
 export interface BatchCommitRequest {
   category: Category;
+  markCompletedFull?: boolean;
   rows: BatchCommitRow[];
 }
 
@@ -325,6 +337,9 @@ export interface AttachPreviewResponse {
   siteUrl: string;
   coverUrl: string;
   fields: AttachFieldPreview[];
+  matchedDoneVols: number;
+  unmatchedDoneParts: UnmatchedPartInfo[];
+  duplicateAnilistTitle?: string;
 }
 
 export interface AttachSourceRequest {
@@ -332,6 +347,7 @@ export interface AttachSourceRequest {
   source: string;
   sourceId: string;
   keepFields: string[];
+  unmatchedPartAction?: "keep" | "drop" | "";
 }
 
 export interface BackupExportResult {
@@ -658,8 +674,35 @@ export function getSummaryIncrementAction(item: WorkSummary): { allowed: boolean
   };
 }
 
+const RE_MAIN_VOL_LABEL = /^vol(?:\.|ume)?\s*(\d+)$/i;
+
+export function isMainVolumePart(category: Category, part: PartItem): boolean {
+  if (category !== "manga" && category !== "novel") return false;
+  const spid = (part.sourcePartId || "").trim().toLowerCase();
+  if (spid.startsWith("vol-")) {
+    const n = Number.parseInt(spid.slice(4), 10);
+    if (!Number.isNaN(n) && n > 0) return true;
+  }
+  return RE_MAIN_VOL_LABEL.test((part.label || "").trim());
+}
+
+export function hasIncompleteTrackableProgress(work: WorkDetail): boolean {
+  if (work.category === "game") return false;
+  if (work.category === "anime") {
+    return Boolean(work.total && work.total > 0 && work.progress < work.total);
+  }
+  const hasUncheckedMainVol = work.parts.some(
+    (p) => isMainVolumePart(work.category, p) && !p.done
+  );
+  const hasRemainingChapters = Boolean(
+    work.chapters && work.chapters > 0 && work.progress < work.chapters
+  );
+  return hasUncheckedMainVol || hasRemainingChapters;
+}
+
 export function sourceLabel(source: string): string {
   if (source === "anilist") return "AniList";
+  if (source === "ranobedb") return "RanobeDB";
   if (source === "rawg") return "RAWG";
   return "Nhập tay";
 }
@@ -734,6 +777,10 @@ interface WailsAppAPI {
     partUUID: string,
     done: boolean
   ) => Promise<ProgressActionResult>;
+  SetAllMainVolumesDone: (workUUID: string, done: boolean) => Promise<ProgressActionResult>;
+  MarkVolumesUpTo: (workUUID: string, targetPartUUID: string) => Promise<ProgressActionResult>;
+  MarkWorkProgressComplete: (workUUID: string) => Promise<WorkDetail>;
+  CompleteWorkWithOption: (workUUID: string, markAllProgress: boolean) => Promise<WorkDetail>;
   AddWorkPart: (workUUID: string, label: string) => Promise<WorkDetail>;
   RemoveWorkPart: (workUUID: string, partUUID: string) => Promise<WorkDetail>;
   ListSeries: () => Promise<SeriesInfo[]>;
@@ -761,10 +808,11 @@ interface WailsAppAPI {
   DeleteWork: (workUUID: string) => Promise<void>;
   CreatePreDeleteBackup: () => Promise<string>;
   OpenExternalURL: (rawURL: string) => Promise<void>;
-  SearchSource: (category: string, query: string) => Promise<SearchSourceItem[]>;
-  SearchSourceByCreator: (category: string, creator: string) => Promise<SearchSourceItem[]>;
+  SearchSource: (category: string, query: string, sourceName: string) => Promise<SearchSourceItem[]>;
+  SearchSourceByCreator: (category: string, creator: string, sourceName: string) => Promise<SearchSourceItem[]>;
+  SearchSourceForAttach: (workUUID: string, sourceName: string, manualQuery: string) => Promise<SearchSourceItem[]>;
   AddWorkFromSource: (req: AddFromSourceRequest) => Promise<WorkDetail>;
-  BatchSearchNames: (category: string, lines: string[]) => Promise<BatchSearchResponse>;
+  BatchSearchNames: (category: string, sourceName: string, lines: string[]) => Promise<BatchSearchResponse>;
   BatchCommitAdd: (req: BatchCommitRequest) => Promise<BatchCommitResult>;
   CancelBatchAdd: () => Promise<void>;
   GetSettings: () => Promise<SettingsInfo>;
@@ -856,6 +904,14 @@ export const api = {
     getBackend().SetWorkTotalChapters(uuid, totalChapters),
   toggleWorkPart: (uuid: string, partUUID: string, done: boolean) =>
     getBackend().ToggleWorkPart(uuid, partUUID, done),
+  setAllMainVolumesDone: (uuid: string, done: boolean) =>
+    getBackend().SetAllMainVolumesDone(uuid, done),
+  markVolumesUpTo: (uuid: string, targetPartUUID: string) =>
+    getBackend().MarkVolumesUpTo(uuid, targetPartUUID),
+  markWorkProgressComplete: (uuid: string) =>
+    getBackend().MarkWorkProgressComplete(uuid),
+  completeWorkWithOption: (uuid: string, markAllProgress: boolean) =>
+    getBackend().CompleteWorkWithOption(uuid, markAllProgress),
   addWorkPart: (uuid: string, label: string) => getBackend().AddWorkPart(uuid, label),
   removeWorkPart: (uuid: string, partUUID: string) => getBackend().RemoveWorkPart(uuid, partUUID),
   listSeries: () => getBackend().ListSeries(),
@@ -885,13 +941,15 @@ export const api = {
   deleteWork: (uuid: string) => getBackend().DeleteWork(uuid),
   createPreDeleteBackup: () => getBackend().CreatePreDeleteBackup(),
   openExternalURL: (rawURL: string) => getBackend().OpenExternalURL(rawURL),
-  searchSource: (category: Category, query: string) =>
-    getBackend().SearchSource(category, query),
-  searchSourceByCreator: (category: Category, creator: string) =>
-    getBackend().SearchSourceByCreator(category, creator),
+  searchSource: (category: Category, query: string, sourceName = "") =>
+    getBackend().SearchSource(category, query, sourceName),
+  searchSourceByCreator: (category: Category, creator: string, sourceName = "") =>
+    getBackend().SearchSourceByCreator(category, creator, sourceName),
+  searchSourceForAttach: (workUUID: string, sourceName: string, manualQuery = "") =>
+    getBackend().SearchSourceForAttach(workUUID, sourceName, manualQuery),
   addWorkFromSource: (req: AddFromSourceRequest) => getBackend().AddWorkFromSource(req),
-  batchSearchNames: (category: Category, lines: string[]) =>
-    getBackend().BatchSearchNames(category, lines),
+  batchSearchNames: (category: Category, lines: string[], sourceName = "") =>
+    getBackend().BatchSearchNames(category, sourceName, lines),
   batchCommitAdd: (req: BatchCommitRequest) => getBackend().BatchCommitAdd(req),
   cancelBatchAdd: () => getBackend().CancelBatchAdd(),
   onBatchProgress: (cb: (ev: BatchProgressEvent) => void): (() => void) => {

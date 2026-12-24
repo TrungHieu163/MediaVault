@@ -14,6 +14,7 @@ import {
   WorkStatus,
 } from "../api/client";
 import { createIcon, el } from "./dom";
+import { askYesNoChoice } from "./confirmModal";
 import { openSettingsModal } from "./settingsModal";
 
 export interface BatchAddModalOptions {
@@ -81,6 +82,8 @@ function collectGamePlatformOptions(cand: SearchSourceItem | null): string[] {
 
 export function openBatchAddModal(opts: BatchAddModalOptions): void {
   let selectedCategory: Category = opts.defaultCategory;
+  let novelSource: "anilist" | "ranobedb" = "anilist";
+  let lastSearchSource = "anilist";
   let defaultStatus: WorkStatus = opts.defaultStatus;
   let stage: Stage = "input";
   let hasRawgKey: boolean | null = null;
@@ -158,8 +161,25 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
   });
   statusField.append(statusLbl, defaultStatusSelect);
 
+  const novelSourceField = el("div", "batch-status-field");
+  const novelSourceLbl = el("label", "field-label", "Nguồn Novel:");
+  novelSourceLbl.htmlFor = "mv-batch-novel-source";
+  const novelSourceSelect = el("select", "select batch-novel-source");
+  novelSourceSelect.id = "mv-batch-novel-source";
+  const optBatchAni = el("option", undefined, "AniList (mặc định)");
+  optBatchAni.value = "anilist";
+  const optBatchRdb = el("option", undefined, "RanobeDB");
+  optBatchRdb.value = "ranobedb";
+  novelSourceSelect.append(optBatchAni, optBatchRdb);
+  novelSourceSelect.addEventListener("change", () => {
+    novelSource = novelSourceSelect.value === "ranobedb" ? "ranobedb" : "anilist";
+    syncInputStageControls();
+  });
+  novelSourceField.append(novelSourceLbl, novelSourceSelect);
+  novelSourceField.hidden = selectedCategory !== "novel";
+
   const lineCounterEl = el("span", "batch-line-counter mono", `0 / ${MAX_BATCH_LINES} dòng`);
-  inputTopRow.append(statusField, lineCounterEl);
+  inputTopRow.append(statusField, novelSourceField, lineCounterEl);
 
   const missingKeyBox = el("div", "batch-missing-key");
   missingKeyBox.hidden = true;
@@ -313,10 +333,22 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
     const needKey = selectedCategory === "game" && hasRawgKey === false;
     missingKeyBox.hidden = !needKey;
 
+    novelSourceField.hidden = selectedCategory !== "novel";
+    novelSourceSelect.value = novelSource;
+
     if (selectedCategory === "game") {
       rateNoteEl.textContent =
         "Nguồn RAWG · Giãn cách nhẹ giữa từng lượt gọi để tránh vượt giới hạn API.";
       textarea.placeholder = "Ví dụ:\nPersona 3 Reload\nHollow Knight\nElden Ring";
+    } else if (selectedCategory === "novel" && novelSource === "ranobedb") {
+      const rdbLink = el("button", "source-origin-link", "Dữ liệu từ RanobeDB");
+      rdbLink.type = "button";
+      rdbLink.addEventListener("click", () => void api.openExternalURL("https://ranobedb.org"));
+      rateNoteEl.replaceChildren(
+        rdbLink,
+        document.createTextNode(" (ODbL) · Tự động giãn cách ~1,1 giây/tên (≤ 60 lượt/phút) để tuân thủ giới hạn API.")
+      );
+      textarea.placeholder = "Ví dụ:\nMushoku Tensei\nRe:Zero\n86 -Eighty Six-";
     } else {
       rateNoteEl.textContent =
         "Nguồn AniList · Tự động giãn cách ~2,2 giây/tên (30 lượt/phút) để tránh lỗi giới hạn API.";
@@ -515,8 +547,15 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
             el("span", "batch-badge batch-badge-err", `Trùng với dòng #${firstIdx + 1}`)
           );
         } else if (cand.duplicateOf) {
-          const b = el("span", "batch-badge batch-badge-warn", "Trùng tên");
-          b.title = `Trong thư viện đã có "${cand.duplicateOf}" (vẫn có thể thêm)`;
+          const isAniDup = cand.duplicateSource === "anilist";
+          const b = el(
+            "span",
+            "batch-badge batch-badge-warn",
+            isAniDup ? "Đã có (AniList)" : "Trùng tên"
+          );
+          b.title = isAniDup
+            ? `Đã có trong thư viện từ AniList: "${cand.duplicateOf}" (khớp anilist_id — vẫn có thể thêm nếu muốn)`
+            : `Trong thư viện đã có "${cand.duplicateOf}" (vẫn có thể thêm)`;
           badges.append(b);
         }
       }
@@ -806,6 +845,14 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
           rawgLink,
           document.createTextNode(" · Chỉ thêm khi bạn bấm Xác nhận")
         );
+      } else if (selectedCategory === "novel" && lastSearchSource === "ranobedb") {
+        const rdbLink = el("button", "source-origin-link", "Dữ liệu từ RanobeDB");
+        rdbLink.type = "button";
+        rdbLink.addEventListener("click", () => void api.openExternalURL("https://ranobedb.org"));
+        footerHintEl.replaceChildren(
+          rdbLink,
+          document.createTextNode(" (ODbL) · Chỉ thêm khi bạn bấm Xác nhận")
+        );
       } else {
         footerHintEl.textContent = "Nguồn AniList · Chỉ thêm vào thư viện khi bạn bấm Xác nhận";
       }
@@ -938,7 +985,9 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
     setStage("searching");
 
     try {
-      const resp = await api.batchSearchNames(selectedCategory, lines);
+      const targetSource = selectedCategory === "novel" ? novelSource : "";
+      const resp = await api.batchSearchNames(selectedCategory, lines, targetSource);
+      lastSearchSource = resp.source || targetSource || "anilist";
       searchWasCanceled = Boolean(resp.canceled);
       bulkGamePlatforms = new Set<string>();
       removedCount = 0;
@@ -958,13 +1007,43 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
     }
   };
 
+  const executeBatchCommit = async (commitRows: BatchCommitRow[], markCompletedFull: boolean) => {
+    progFill.style.width = "0%";
+    progTitleEl.textContent = "Đang bắt đầu thêm vào thư viện...";
+    progCountEl.textContent = `0 / ${commitRows.length}`;
+    progMsgEl.textContent = "Đang chuẩn bị...";
+    progStatsEl.textContent = "Thành công: 0 · Bỏ qua: 0 · Lỗi: 0";
+    progHintEl.textContent =
+      "Nếu một dòng gặp lỗi mạng hoặc trùng dữ liệu, các dòng khác vẫn tiếp tục được thêm bình thường.";
+    setStage("committing");
+
+    try {
+      const res = await api.batchCommitAdd({
+        category: selectedCategory,
+        markCompletedFull,
+        rows: commitRows,
+      });
+      commitResult = res;
+      addedTotal = res.added;
+      renderDoneStage(res);
+      setStage("done");
+    } catch (err) {
+      reviewErrorEl.textContent =
+        err instanceof Error ? err.message : "Không thể thực hiện thêm hàng loạt.";
+      reviewErrorEl.hidden = false;
+      setStage("review");
+    }
+  };
+
   const runBatchCommit = async () => {
     reviewErrorEl.hidden = true;
 
     const commitRows: BatchCommitRow[] = [];
+    let completedCount = 0;
     for (const r of reviewRows) {
       if (r.action === "manual") {
         const title = r.manualTitle.trim() || r.query;
+        if (r.status === "completed") completedCount++;
         commitRows.push({
           index: r.index,
           query: r.query,
@@ -992,6 +1071,7 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
           });
           continue;
         }
+        if (r.status === "completed") completedCount++;
         commitRows.push({
           index: r.index,
           query: r.query,
@@ -1019,30 +1099,27 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
       }
     }
 
-    progFill.style.width = "0%";
-    progTitleEl.textContent = "Đang bắt đầu thêm vào thư viện...";
-    progCountEl.textContent = `0 / ${commitRows.length}`;
-    progMsgEl.textContent = "Đang chuẩn bị...";
-    progStatsEl.textContent = "Thành công: 0 · Bỏ qua: 0 · Lỗi: 0";
-    progHintEl.textContent =
-      "Nếu một dòng gặp lỗi mạng hoặc trùng dữ liệu, các dòng khác vẫn tiếp tục được thêm bình thường.";
-    setStage("committing");
-
-    try {
-      const res = await api.batchCommitAdd({
-        category: selectedCategory,
-        rows: commitRows,
+    // Thêm hàng loạt với trạng thái Đã hoàn thành (Anime/Manga/Novel): hỏi một lần cho cả đợt.
+    let markCompletedFull = false;
+    if (selectedCategory !== "game" && completedCount > 0) {
+      const verb = selectedCategory === "anime" ? "xem" : "đọc";
+      const sub =
+        selectedCategory === "anime"
+          ? `Có ${completedCount} bộ được chọn trạng thái "${statusLabel("completed", selectedCategory)}". Nếu chọn Có, các bộ có tổng số tập sẽ tự đánh dấu xem hết.`
+          : `Có ${completedCount} bộ được chọn trạng thái "${statusLabel("completed", selectedCategory)}". Nếu chọn Có, các bộ có danh sách Vol / tổng số chương sẽ tự đánh dấu hết tập chính (không gồm ngoại truyện).`;
+      const choice = await askYesNoChoice({
+        title: "Đánh dấu tiến độ cho cả đợt",
+        message: `Đánh dấu đã ${verb} hết cho ${completedCount} bộ Đã hoàn thành?`,
+        subtext: sub,
+        yesLabel: "Có",
+        noLabel: "Không",
+        showCancel: true,
       });
-      commitResult = res;
-      addedTotal = res.added;
-      renderDoneStage(res);
-      setStage("done");
-    } catch (err) {
-      reviewErrorEl.textContent =
-        err instanceof Error ? err.message : "Không thể thực hiện thêm hàng loạt.";
-      reviewErrorEl.hidden = false;
-      setStage("review");
+      if (choice === "cancel") return;
+      markCompletedFull = choice === "yes";
     }
+
+    await executeBatchCommit(commitRows, markCompletedFull);
   };
 
   // Wiring các nút tương tác

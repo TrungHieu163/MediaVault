@@ -39,7 +39,7 @@ export function openRefreshGroupModal(opts: RefreshModalOptions): void {
     el(
       "p",
       "muted-text",
-      "Chỉ cập nhật dữ liệu gốc từ AniList / RAWG theo hàng đợi giãn cách. Các trường đã khóa, ghi chú, tiến độ, hệ máy đã chơi và ngày cập nhật đều giữ nguyên."
+      "Chỉ cập nhật dữ liệu gốc từ AniList / RanobeDB / RAWG theo hàng đợi giãn cách. Các trường đã khóa, ghi chú, tiến độ, hệ máy đã chơi và ngày cập nhật đều giữ nguyên."
     )
   );
 
@@ -78,7 +78,7 @@ export function openRefreshGroupModal(opts: RefreshModalOptions): void {
 
   // Footer
   const footer = el("div", "modal-footer");
-  const footerHint = el("span", "modal-footer-hint", "AniList giãn cách ~2,2 giây/mục để tránh giới hạn API");
+  const footerHint = el("span", "modal-footer-hint", "Tự giãn cách theo từng nguồn (AniList ~2,2s, RanobeDB ~1,1s) để tránh giới hạn API");
   const footerActions = el("div", "modal-footer-actions");
 
   const cancelBtn = el("button", "btn btn-ghost", "Đóng");
@@ -140,7 +140,7 @@ export function openRefreshGroupModal(opts: RefreshModalOptions): void {
     options.push({
       id: "all",
       title: "Toàn bộ tác phẩm có nguồn trong thư viện",
-      desc: "Bao gồm tất cả các mục và trạng thái đã gắn AniList hoặc RAWG.",
+      desc: "Bao gồm tất cả các mục và trạng thái đã gắn AniList, RanobeDB hoặc RAWG.",
       count: counts.all,
     });
 
@@ -336,7 +336,7 @@ export function openRefreshGroupModal(opts: RefreshModalOptions): void {
           el(
             "div",
             "muted-text",
-            "Chưa có tác phẩm nào gắn nguồn (AniList hoặc RAWG) để làm mới."
+            "Chưa có tác phẩm nào gắn nguồn (AniList, RanobeDB hoặc RAWG) để làm mới."
           )
         );
         syncStartState();

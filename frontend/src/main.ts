@@ -17,6 +17,8 @@ import {
   formatLocalDate,
   formatProgressSummary,
   getIncrementAction,
+  hasIncompleteTrackableProgress,
+  isMainVolumePart,
   lockedFieldLabel,
   MANUAL_GAME_PLATFORMS,
   sameCreatorHeading,
@@ -38,10 +40,15 @@ import { applyAccentTokens, DEFAULT_ACCENT_HEX, normalizeAccentHex } from "./ui/
 import { openAttachSourceModal } from "./ui/attachSourceModal";
 import { openBackupModal } from "./ui/backupModal";
 import { openBatchDeleteModal } from "./ui/batchDeleteModal";
-import { openConfirmDeleteModal } from "./ui/confirmModal";
+import {
+  askYesNoChoice,
+  openConfirmActionModal,
+  openConfirmDeleteModal,
+} from "./ui/confirmModal";
 import {
   closeContextMenu,
   isContextMenuOpen,
+  openVolPartContextMenu,
   openWorkContextMenu,
 } from "./ui/contextMenu";
 import { createIcon, el, IconName } from "./ui/dom";
@@ -1049,6 +1056,70 @@ function buildWorksEmptyState(): HTMLElement | null {
   return empty;
 }
 
+async function promptCompleteProgressDetail(work: WorkDetail): Promise<"yes" | "no" | "cancel"> {
+  const isAnime = work.category === "anime";
+  const verb = isAnime ? "xem" : "đọc";
+  const details: string[] = [];
+  if (isAnime && work.total && work.total > 0) {
+    details.push(`đặt tiến độ thành ${work.total}/${work.total} tập`);
+  } else {
+    const uncheckedMain = work.parts.filter(
+      (p) => isMainVolumePart(work.category, p) && !p.done
+    ).length;
+    if (uncheckedMain > 0) {
+      details.push(`đánh dấu hết các tập chính (không gồm ngoại truyện)`);
+    }
+    if (work.chapters && work.chapters > 0 && work.progress < work.chapters) {
+      details.push(`đặt số chương thành ${work.chapters}/${work.chapters}`);
+    }
+  }
+  const subtext =
+    details.length > 0
+      ? `Chọn Có để ${details.join(" và ")}. Chọn Không để chỉ đổi trạng thái và giữ nguyên tiến độ hiện tại.`
+      : undefined;
+
+  return askYesNoChoice({
+    title: "Cập nhật tiến độ",
+    message: `Đánh dấu đã ${verb} hết?`,
+    subtext,
+    yesLabel: "Có",
+    noLabel: "Không",
+  });
+}
+
+async function changeWorkStatusWithPrompt(
+  work: WorkDetail,
+  nextStatus: WorkStatus
+): Promise<WorkDetail | null> {
+  if (
+    nextStatus === "completed" &&
+    work.status !== "completed" &&
+    hasIncompleteTrackableProgress(work)
+  ) {
+    const choice = await promptCompleteProgressDetail(work);
+    if (choice === "cancel") return null;
+    return api.completeWorkWithOption(work.uuid, choice === "yes");
+  }
+  return api.updateWorkStatus(work.uuid, nextStatus);
+}
+
+async function maybePromptMarkProgressAfterEdit(
+  prevStatus: WorkStatus,
+  updated: WorkDetail
+): Promise<WorkDetail> {
+  if (
+    prevStatus !== "completed" &&
+    updated.status === "completed" &&
+    hasIncompleteTrackableProgress(updated)
+  ) {
+    const choice = await promptCompleteProgressDetail(updated);
+    if (choice === "yes") {
+      return api.markWorkProgressComplete(updated.uuid);
+    }
+  }
+  return updated;
+}
+
 function handleWorkContextMenu(e: MouseEvent, item: WorkSummary): void {
   if (state.selectedUUID !== item.uuid) {
     state.selectedUUID = item.uuid;
@@ -1065,7 +1136,18 @@ function handleWorkContextMenu(e: MouseEvent, item: WorkSummary): void {
     onChangeStatus: async (w, st) => {
       try {
         await flushPendingNotes();
-        const updated = await api.updateWorkStatus(w.uuid, st);
+        let updated: WorkDetail | null;
+        if (st === "completed" && w.status !== "completed" && w.category !== "game") {
+          const detail =
+            state.selectedDetail && state.selectedDetail.uuid === w.uuid
+              ? state.selectedDetail
+              : await api.getWorkDetail(w.uuid);
+          updated = await changeWorkStatusWithPrompt(detail, st);
+        } else {
+          updated = await api.updateWorkStatus(w.uuid, st);
+        }
+        if (!updated) return;
+        state.suggestCompleteUUID = null;
         if (state.selectedUUID === updated.uuid) state.selectedDetail = updated;
         await refreshLibrary(w.uuid);
       } catch (err) {
@@ -1127,11 +1209,13 @@ function handleWorkContextMenu(e: MouseEvent, item: WorkSummary): void {
       try {
         await flushPendingNotes();
         const detail = await api.getWorkDetail(w.uuid);
+        const prevStatus = detail.status;
         openEditModal({
           work: detail,
           onUpdated: async (updated) => {
-            if (state.selectedUUID === updated.uuid) state.selectedDetail = updated;
-            await refreshLibrary(updated.uuid);
+            const finalWork = await maybePromptMarkProgressAfterEdit(prevStatus, updated);
+            if (state.selectedUUID === finalWork.uuid) state.selectedDetail = finalWork;
+            await refreshLibrary(finalWork.uuid);
           },
         });
       } catch (err) {
@@ -1409,7 +1493,13 @@ function renderDetailPane(): void {
     statusSelect.disabled = true;
     try {
       await flushPendingNotes();
-      const updated = await api.updateWorkStatus(work.uuid, nextStatus);
+      const updated = await changeWorkStatusWithPrompt(work, nextStatus);
+      if (!updated) {
+        statusSelect.value = work.status;
+        statusSelect.disabled = false;
+        return;
+      }
+      state.suggestCompleteUUID = null;
       state.selectedDetail = updated;
       await refreshLibrary(updated.uuid);
     } catch (err) {
@@ -1515,11 +1605,14 @@ function renderDetailPane(): void {
   editBtn.append(createIcon("edit", 13), el("span", undefined, "Chỉnh sửa"));
   editBtn.addEventListener("click", async () => {
     await flushPendingNotes();
+    const targetWork = state.selectedDetail ?? work;
+    const prevStatus = targetWork.status;
     openEditModal({
-      work: state.selectedDetail ?? work,
+      work: targetWork,
       onUpdated: async (updated) => {
-        state.selectedDetail = updated;
-        await refreshLibrary(updated.uuid);
+        const finalWork = await maybePromptMarkProgressAfterEdit(prevStatus, updated);
+        state.selectedDetail = finalWork;
+        await refreshLibrary(finalWork.uuid);
       },
     });
   });
@@ -1574,7 +1667,18 @@ function renderDetailPane(): void {
     addKV("Số vol", work.total ? `${work.total} vol` : "Chưa rõ", true);
     addKV("Số chap", work.chapters ? `${work.chapters} chap` : "Chưa rõ", true);
   }
-  addKV("Nguồn", sourceLabel(work.source));
+  if (work.siteUrl && work.source) {
+    kv.append(el("dt", undefined, "Nguồn"));
+    const srcDd = el("dd");
+    const srcBtn = el("button", "source-origin-link", sourceLabel(work.source));
+    srcBtn.type = "button";
+    srcBtn.title = work.siteUrl;
+    srcBtn.addEventListener("click", () => void api.openExternalURL(work.siteUrl));
+    srcDd.append(srcBtn);
+    kv.append(srcDd);
+  } else {
+    addKV("Nguồn", sourceLabel(work.source));
+  }
   infoBlock.append(kv);
   side.append(infoBlock);
 
@@ -2346,6 +2450,14 @@ function buildProgressSection(work: WorkDetail): HTMLElement {
       plusBtn.addEventListener("click", () => void applyChapter(work.progress + 1));
       chapControls.append(plusBtn);
     }
+    if (maxChap) {
+      const readAllBtn = el("button", "btn btn-ghost btn-sm", "Đọc hết");
+      readAllBtn.type = "button";
+      readAllBtn.disabled = work.progress >= maxChap;
+      readAllBtn.title = `Đặt số chương đã đọc thành ${maxChap}/${maxChap}`;
+      readAllBtn.addEventListener("click", () => void applyChapter(maxChap));
+      chapControls.append(readAllBtn);
+    }
     chapSec.append(chapControls);
     box.append(chapSec);
 
@@ -2354,12 +2466,57 @@ function buildProgressSection(work: WorkDetail): HTMLElement {
     if (work.parts.length > 0) {
       const totalVol = work.parts.length;
       const doneVol = work.parts.filter((p) => p.done).length;
+      const mainParts = work.parts.filter((p) => isMainVolumePart(work.category, p));
+      const allMainDone = mainParts.length === 0 || mainParts.every((p) => p.done);
       const pct = Math.round((doneVol / totalVol) * 100);
       const head = el("div", "progress-head-row");
-      head.append(
-        el("span", "progress-summary-text", `Vol: ${doneVol} / ${totalVol} vol`),
-        el("span", "progress-summary-text muted-text", `${pct}%`)
-      );
+      head.append(el("span", "progress-summary-text", `Vol: ${doneVol} / ${totalVol} vol`));
+
+      const headRight = el("div", "vol-head-right");
+      const volActions = el("div", "vol-head-actions");
+
+      const tickAllBtn = el("button", "btn btn-ghost btn-xs", "Tick tất cả");
+      tickAllBtn.type = "button";
+      tickAllBtn.disabled = allMainDone;
+      tickAllBtn.title = "Đánh dấu tất cả tập chính (không gồm ngoại truyện)";
+      tickAllBtn.addEventListener("click", async () => {
+        tickAllBtn.disabled = true;
+        try {
+          await flushPendingNotes();
+          const res = await api.setAllMainVolumesDone(work.uuid, true);
+          state.suggestCompleteUUID = res.suggestComplete ? work.uuid : null;
+          state.selectedDetail = res.detail;
+          await refreshLibrary(work.uuid);
+        } catch (err) {
+          tickAllBtn.disabled = false;
+          alert(err instanceof Error ? err.message : "Không thể đánh dấu tất cả Vol.");
+        }
+      });
+
+      const untickAllBtn = el("button", "btn btn-ghost btn-xs", "Bỏ tick tất cả");
+      untickAllBtn.type = "button";
+      untickAllBtn.disabled = doneVol === 0;
+      untickAllBtn.title = "Bỏ đánh dấu toàn bộ checklist Vol";
+      untickAllBtn.addEventListener("click", () => {
+        openConfirmActionModal({
+          title: "Xác nhận bỏ tick tất cả",
+          message: `Bạn có chắc muốn bỏ đánh dấu toàn bộ ${doneVol} tập Vol đã tick của "${work.title}"?`,
+          confirmLabel: "Bỏ tick tất cả",
+          confirmDanger: true,
+          onConfirm: async () => {
+            await flushPendingNotes();
+            const res = await api.setAllMainVolumesDone(work.uuid, false);
+            state.suggestCompleteUUID = null;
+            state.selectedDetail = res.detail;
+            await refreshLibrary(work.uuid);
+          },
+        });
+      });
+
+      volActions.append(tickAllBtn, untickAllBtn);
+      headRight.append(volActions, el("span", "progress-summary-text muted-text", `${pct}%`));
+      head.append(headRight);
+
       const track = el("div", "progress-bar-track");
       const fill = el("div", "progress-bar-fill");
       fill.style.width = `${pct}%`;
@@ -2369,6 +2526,24 @@ function buildProgressSection(work: WorkDetail): HTMLElement {
       const grid = el("div", "vol-grid");
       for (const part of work.parts) {
         const lbl = el("label", part.done ? "vol-item done" : "vol-item");
+        lbl.title = part.tooltip
+          ? `${part.tooltip} (Chuột phải: Đánh dấu đến đây)`
+          : `${part.label} (Chuột phải: Đánh dấu đến đây)`;
+        lbl.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openVolPartContextMenu(e.clientX, e.clientY, part.label, async () => {
+            try {
+              await flushPendingNotes();
+              const res = await api.markVolumesUpTo(work.uuid, part.uuid);
+              state.suggestCompleteUUID = res.suggestComplete ? work.uuid : null;
+              state.selectedDetail = res.detail;
+              await refreshLibrary(work.uuid);
+            } catch (err) {
+              alert(err instanceof Error ? err.message : "Không thể đánh dấu đến Vol này.");
+            }
+          });
+        });
         const cb = el("input");
         cb.type = "checkbox";
         cb.checked = part.done;
@@ -2386,7 +2561,7 @@ function buildProgressSection(work: WorkDetail): HTMLElement {
             alert(err instanceof Error ? err.message : "Không cập nhật được Vol.");
           }
         });
-        lbl.append(cb, el("span", undefined, part.label));
+        lbl.append(cb, el("span", "vol-item-label", part.label));
         grid.append(lbl);
       }
       volSec.append(grid);

@@ -17,15 +17,16 @@ type LockedFieldInfo struct {
 
 // SourceRefInfo chứa thông tin tối thiểu để gọi API làm mới lại tác phẩm từ nguồn.
 type SourceRefInfo struct {
-	WorkUUID   string `json:"workUuid"`
-	Category   string `json:"category"`
-	Status     string `json:"status"`
-	Title      string `json:"title"`
-	Source     string `json:"source"`
-	SourceType string `json:"sourceType"`
-	SourceID   string `json:"sourceId"`
-	CoverFile  string `json:"coverFile"`
-	CoverURL   string `json:"coverUrl"`
+	WorkUUID    string `json:"workUuid"`
+	Category    string `json:"category"`
+	Status      string `json:"status"`
+	Title       string `json:"title"`
+	Source      string `json:"source"`
+	SourceType  string `json:"sourceType"`
+	SourceID    string `json:"sourceId"`
+	CoverFile   string `json:"coverFile"`
+	CoverURL    string `json:"coverUrl"`
+	CoverLocked bool   `json:"coverLocked"`
 }
 
 // RefreshSourceInput là dữ liệu mới tải về từ nguồn ngoài để cập nhật phần gốc (work_sources).
@@ -92,6 +93,7 @@ func (s *Store) listLockedFields(workUUID, category string) ([]LockedFieldInfo, 
 		wYear, wTotal                sql.NullInt64
 		tagsLocked, creatorsLocked   int
 		wsTitle, wsDesc, wsCover     sql.NullString
+		wsCoverURL                   sql.NullString
 		wsYear, wsTotal              sql.NullInt64
 		wsUnit                       sql.NullString
 	)
@@ -100,14 +102,14 @@ func (s *Store) listLockedFields(workUUID, category string) ([]LockedFieldInfo, 
 		SELECT
 			w.title, w.year, w.description, w.cover_file, w.total,
 			w.tags_locked, w.creators_locked,
-			ws.title, ws.year, ws.description, ws.cover_file, ws.total, ws.unit
+			ws.title, ws.year, ws.description, ws.cover_file, ws.cover_url, ws.total, ws.unit
 		FROM works w
 		JOIN work_sources ws ON ws.work_uuid = w.uuid
 		WHERE w.uuid = ?
 	`, workUUID).Scan(
 		&wTitle, &wYear, &wDesc, &wCover, &wTotal,
 		&tagsLocked, &creatorsLocked,
-		&wsTitle, &wsYear, &wsDesc, &wsCover, &wsTotal, &wsUnit,
+		&wsTitle, &wsYear, &wsDesc, &wsCover, &wsCoverURL, &wsTotal, &wsUnit,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -163,7 +165,8 @@ func (s *Store) listLockedFields(workUUID, category string) ([]LockedFieldInfo, 
 	}
 	if wCover.Valid {
 		prev := "Ảnh bìa từ nguồn"
-		if !wsCover.Valid || strings.TrimSpace(wsCover.String) == "" {
+		if (!wsCover.Valid || strings.TrimSpace(wsCover.String) == "") &&
+			(!wsCoverURL.Valid || strings.TrimSpace(wsCoverURL.String) == "") {
 			prev = "Không có ảnh từ nguồn"
 		}
 		out = append(out, LockedFieldInfo{
@@ -213,6 +216,7 @@ func (s *Store) listLockedFields(workUUID, category string) ([]LockedFieldInfo, 
 // GetWorkSourceRef đọc thông tin liên kết nguồn của 1 tác phẩm để phục vụ làm mới.
 func (s *Store) GetWorkSourceRef(workUUID string) (SourceRefInfo, error) {
 	var ref SourceRefInfo
+	var coverLocked int
 	err := s.sqlDB.QueryRow(`
 		SELECT
 			w.uuid,
@@ -223,7 +227,8 @@ func (s *Store) GetWorkSourceRef(workUUID string) (SourceRefInfo, error) {
 			ws.source_type,
 			ws.source_id,
 			COALESCE(ws.cover_file, ''),
-			COALESCE(ws.cover_url, '')
+			COALESCE(ws.cover_url, ''),
+			CASE WHEN COALESCE(w.cover_file, '') != '' THEN 1 ELSE 0 END
 		FROM works w
 		JOIN work_sources ws ON ws.work_uuid = w.uuid
 		WHERE w.uuid = ?
@@ -237,6 +242,7 @@ func (s *Store) GetWorkSourceRef(workUUID string) (SourceRefInfo, error) {
 		&ref.SourceID,
 		&ref.CoverFile,
 		&ref.CoverURL,
+		&coverLocked,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -244,6 +250,7 @@ func (s *Store) GetWorkSourceRef(workUUID string) (SourceRefInfo, error) {
 		}
 		return SourceRefInfo{}, fmt.Errorf("không đọc được thông tin nguồn của tác phẩm: %w", err)
 	}
+	ref.CoverLocked = coverLocked == 1
 	return ref, nil
 }
 
@@ -277,7 +284,8 @@ func (s *Store) ListSourceRefs(category, status string) ([]SourceRefInfo, error)
 			ws.source_type,
 			ws.source_id,
 			COALESCE(ws.cover_file, ''),
-			COALESCE(ws.cover_url, '')
+			COALESCE(ws.cover_url, ''),
+			CASE WHEN COALESCE(w.cover_file, '') != '' THEN 1 ELSE 0 END
 		FROM works w
 		JOIN work_sources ws ON ws.work_uuid = w.uuid
 	`
@@ -295,6 +303,7 @@ func (s *Store) ListSourceRefs(category, status string) ([]SourceRefInfo, error)
 	list := []SourceRefInfo{}
 	for rows.Next() {
 		var ref SourceRefInfo
+		var coverLocked int
 		if err := rows.Scan(
 			&ref.WorkUUID,
 			&ref.Category,
@@ -305,9 +314,11 @@ func (s *Store) ListSourceRefs(category, status string) ([]SourceRefInfo, error)
 			&ref.SourceID,
 			&ref.CoverFile,
 			&ref.CoverURL,
+			&coverLocked,
 		); err != nil {
 			return nil, err
 		}
+		ref.CoverLocked = coverLocked == 1
 		list = append(list, ref)
 	}
 	return list, rows.Err()
@@ -363,18 +374,27 @@ func (s *Store) RefreshWorkSource(in RefreshSourceInput) (WorkDetail, []string, 
 		srcUnit = u
 	}
 
-	// Nếu lần làm mới tải được file bìa mới thì dùng file mới, còn không thì giữ file bìa nguồn cũ.
-	newCover := strings.TrimSpace(in.CoverFile)
-	if newCover != "" {
-		srcCoverFile = newCover
-	} else if oldSourceCover.Valid && oldSourceCover.String != "" {
-		srcCoverFile = oldSourceCover.String
-	}
-
+	// Nếu người dùng đã thay ảnh bìa riêng (works.cover_file có giá trị), không giữ file ảnh nguồn thừa trên ổ đĩa.
 	var oldCoversToRemove []string
-	if newCover != "" && oldSourceCover.Valid && oldSourceCover.String != "" &&
-		oldSourceCover.String != newCover && oldSourceCover.String != oldUserCover.String {
-		oldCoversToRemove = append(oldCoversToRemove, oldSourceCover.String)
+	newCover := strings.TrimSpace(in.CoverFile)
+	if oldUserCover.Valid && strings.TrimSpace(oldUserCover.String) != "" {
+		srcCoverFile = nil
+		if oldSourceCover.Valid && oldSourceCover.String != "" && oldSourceCover.String != oldUserCover.String {
+			oldCoversToRemove = append(oldCoversToRemove, oldSourceCover.String)
+		}
+		if newCover != "" && newCover != oldUserCover.String {
+			oldCoversToRemove = append(oldCoversToRemove, newCover)
+		}
+	} else {
+		if newCover != "" {
+			srcCoverFile = newCover
+		} else if oldSourceCover.Valid && oldSourceCover.String != "" {
+			srcCoverFile = oldSourceCover.String
+		}
+		if newCover != "" && oldSourceCover.Valid && oldSourceCover.String != "" &&
+			oldSourceCover.String != newCover {
+			oldCoversToRemove = append(oldCoversToRemove, oldSourceCover.String)
+		}
 	}
 
 	tx, err := s.sqlDB.Begin()
@@ -501,67 +521,175 @@ func (s *Store) RefreshWorkSource(in RefreshSourceInput) (WorkDetail, []string, 
 		_, _ = tx.Exec(`DELETE FROM work_platforms WHERE work_uuid = ? AND from_source = 0 AND played = 0`, in.WorkUUID)
 	}
 
-	// 6. Checklist Vol / DLC: chỉ bổ sung phần mới (bỏ qua mọi source_part_id đã có kể cả hidden=1),
-	// không bao giờ xóa mục đã đánh dấu done=1.
-	existingPartIDs := map[string]bool{}
-	var maxPos int
-	pRows, err := tx.Query(`SELECT COALESCE(source_part_id, ''), position FROM parts WHERE work_uuid = ?`, in.WorkUUID)
+	// 6. Checklist Vol / DLC: bổ sung phần mới, bỏ qua source_part_id đã có (kể cả hidden=1),
+	// và khớp lại các mục có source_part_id = NULL theo số Vol (tập chính) hoặc nhãn (ngoại truyện)
+	// để gán lại source_part_id và giữ nguyên done thay vì tạo trùng.
+	type existingPartRow struct {
+		uuid   string
+		label  string
+		spid   string
+		pos    int
+		done   int
+		hidden int
+	}
+	existingOrdered := []existingPartRow{}
+	existingBySPID := map[string]existingPartRow{}
+	unclaimedByVol := map[int]existingPartRow{}
+	unclaimedByLabel := map[string]existingPartRow{}
+	claimedUUIDs := map[string]bool{}
+
+	pRows, err := tx.Query(`
+		SELECT uuid, label, COALESCE(source_part_id, ''), position, done, hidden
+		FROM parts
+		WHERE work_uuid = ?
+		ORDER BY position ASC, uuid ASC
+	`, in.WorkUUID)
 	if err != nil {
 		return WorkDetail{}, nil, err
 	}
 	for pRows.Next() {
-		var spid string
-		var pos int
-		if pRows.Scan(&spid, &pos) == nil {
-			if spid != "" {
-				existingPartIDs[spid] = true
-			}
-			if pos > maxPos {
-				maxPos = pos
+		var row existingPartRow
+		if pRows.Scan(&row.uuid, &row.label, &row.spid, &row.pos, &row.done, &row.hidden) == nil {
+			existingOrdered = append(existingOrdered, row)
+			if row.spid != "" {
+				existingBySPID[row.spid] = row
+			} else if category == "manga" || category == "novel" {
+				// Cho cả dòng đã ẩn (hidden=1) tham gia khớp để tránh làm mới tạo lại Vol trùng;
+				// ưu tiên dòng chưa ẩn (hidden=0) nếu cùng số Vol / nhãn.
+				if volNum, ok := ExtractVolumeNumber("", row.label); ok {
+					prev, exists := unclaimedByVol[volNum]
+					if !exists || (prev.hidden == 1 && row.hidden == 0) {
+						unclaimedByVol[volNum] = row
+					}
+				} else if lk := strings.ToLower(strings.TrimSpace(row.label)); lk != "" {
+					prev, exists := unclaimedByLabel[lk]
+					if !exists || (prev.hidden == 1 && row.hidden == 0) {
+						unclaimedByLabel[lk] = row
+					}
+				}
 			}
 		}
 	}
 	pRows.Close()
 
-	// Ưu tiên danh sách Parts tường minh từ nguồn (vd tập RanobeDB hoặc DLC RAWG);
-	// nếu nguồn chỉ có tổng số vol (vd AniList) thì sinh Vol 1..N khi người dùng chưa khóa tổng số vol.
-	if len(in.Parts) > 0 {
-		if !workTotal.Valid || category == "game" {
-			for _, p := range in.Parts {
-				label := strings.TrimSpace(p.Label)
-				spid := strings.TrimSpace(p.SourcePartID)
-				tooltip := strings.TrimSpace(p.Tooltip)
-				if label == "" {
-					continue
-				}
-				if spid != "" && existingPartIDs[spid] {
-					// Cập nhật nhãn & tooltip cho mục chưa bị ẩn để tên đầy đủ luôn mới nhất.
-					_, _ = tx.Exec(`
-						UPDATE parts SET label = ?, tooltip = ?
-						WHERE work_uuid = ? AND source_part_id = ? AND hidden = 0
-					`, label, tooltip, in.WorkUUID, spid)
-					continue
-				}
-				maxPos++
-				if _, err := tx.Exec(`
-					INSERT INTO parts (uuid, work_uuid, position, label, tooltip, source_part_id, done, hidden)
-					VALUES (?, ?, ?, ?, ?, ?, 0, 0)
-				`, uuid.NewString(), in.WorkUUID, maxPos, label, tooltip, spid); err != nil {
-					return WorkDetail{}, nil, err
-				}
+	// Helper tìm mục cũ (source_part_id = NULL) khớp theo số Vol hoặc theo nhãn ngoại truyện.
+	findUnclaimedPart := func(spid, label string) (existingPartRow, bool) {
+		if category != "manga" && category != "novel" {
+			return existingPartRow{}, false
+		}
+		if volNum, ok := ExtractVolumeNumber(spid, label); ok {
+			if row, exists := unclaimedByVol[volNum]; exists && !claimedUUIDs[row.uuid] {
+				return row, true
+			}
+			return existingPartRow{}, false
+		}
+		if lk := strings.ToLower(strings.TrimSpace(label)); lk != "" {
+			if row, exists := unclaimedByLabel[lk]; exists && !claimedUUIDs[row.uuid] {
+				return row, true
 			}
 		}
+		return existingPartRow{}, false
+	}
+
+	// Ưu tiên danh sách Parts tường minh từ nguồn (vd tập RanobeDB hoặc DLC RAWG);
+	// nếu nguồn chỉ có tổng số vol (vd AniList) thì sinh Vol 1..N khi người dùng chưa khóa tổng số vol.
+	var incomingParts []SourcePartInput
+	if len(in.Parts) > 0 {
+		if !workTotal.Valid || category == "game" {
+			incomingParts = in.Parts
+		}
 	} else if (category == "manga" || category == "novel") && !workTotal.Valid && in.Unit == "volume" && in.Total != nil && *in.Total > 0 {
-		for i := 1; i <= *in.Total; i++ {
-			spid := fmt.Sprintf("vol-%d", i)
-			if existingPartIDs[spid] {
+		incomingParts = NormalizeIncomingParts(category, nil, in.Total, in.Unit)
+	}
+
+	if len(incomingParts) > 0 {
+		placedUUIDs := map[string]bool{}
+		nextPos := 0
+
+		for _, p := range incomingParts {
+			label := strings.TrimSpace(p.Label)
+			spid := strings.TrimSpace(p.SourcePartID)
+			tooltip := strings.TrimSpace(p.Tooltip)
+			if label == "" {
 				continue
 			}
-			maxPos++
+			nextPos++
+
+			if spid != "" {
+				if old, exists := existingBySPID[spid]; exists {
+					placedUUIDs[old.uuid] = true
+					if old.hidden == 0 {
+						if _, err := tx.Exec(`
+							UPDATE parts SET position = ?, label = ?, tooltip = ?
+							WHERE uuid = ? AND work_uuid = ?
+						`, nextPos, label, tooltip, old.uuid, in.WorkUUID); err != nil {
+							return WorkDetail{}, nil, err
+						}
+					} else {
+						if _, err := tx.Exec(`
+							UPDATE parts SET position = ?
+							WHERE uuid = ? AND work_uuid = ?
+						`, nextPos, old.uuid, in.WorkUUID); err != nil {
+							return WorkDetail{}, nil, err
+						}
+					}
+					continue
+				}
+			}
+			if old, matched := findUnclaimedPart(spid, label); matched {
+				claimedUUIDs[old.uuid] = true
+				placedUUIDs[old.uuid] = true
+				if spid != "" {
+					old.spid = spid
+					existingBySPID[spid] = old
+				}
+				var spidVal any
+				if spid != "" {
+					spidVal = spid
+				}
+				if old.hidden == 1 {
+					// Khớp lại dòng đã ẩn: chỉ gán lại source_part_id và cập nhật position, giữ nguyên hidden=1 và label cũ.
+					if _, err := tx.Exec(`
+						UPDATE parts SET position = ?, source_part_id = ?
+						WHERE uuid = ? AND work_uuid = ?
+					`, nextPos, spidVal, old.uuid, in.WorkUUID); err != nil {
+						return WorkDetail{}, nil, err
+					}
+				} else {
+					if _, err := tx.Exec(`
+						UPDATE parts SET position = ?, source_part_id = ?, label = ?, tooltip = ?
+						WHERE uuid = ? AND work_uuid = ?
+					`, nextPos, spidVal, label, tooltip, old.uuid, in.WorkUUID); err != nil {
+						return WorkDetail{}, nil, err
+					}
+				}
+				continue
+			}
+
+			newUUID := uuid.NewString()
+			placedUUIDs[newUUID] = true
+			var spidVal any
+			if spid != "" {
+				spidVal = spid
+			}
 			if _, err := tx.Exec(`
 				INSERT INTO parts (uuid, work_uuid, position, label, tooltip, source_part_id, done, hidden)
-				VALUES (?, ?, ?, ?, '', ?, 0, 0)
-			`, uuid.NewString(), in.WorkUUID, maxPos, fmt.Sprintf("Vol %d", i), spid); err != nil {
+				VALUES (?, ?, ?, ?, ?, ?, 0, 0)
+			`, newUUID, in.WorkUUID, nextPos, label, tooltip, spidVal); err != nil {
+				return WorkDetail{}, nil, err
+			}
+		}
+
+		// Mục người dùng giữ lại (hoặc mục cũ không còn trong nguồn) xếp ở cuối theo thứ tự cũ.
+		for _, old := range existingOrdered {
+			if placedUUIDs[old.uuid] {
+				continue
+			}
+			nextPos++
+			if _, err := tx.Exec(`
+				UPDATE parts SET position = ?
+				WHERE uuid = ? AND work_uuid = ?
+			`, nextPos, old.uuid, in.WorkUUID); err != nil {
 				return WorkDetail{}, nil, err
 			}
 		}
@@ -600,23 +728,25 @@ func (s *Store) UnlockWorkField(workUUID, field string) (WorkDetail, []string, e
 	f := strings.ToLower(strings.TrimSpace(field))
 
 	var (
-		category       string
-		oldUserCover   sql.NullString
-		srcCover       sql.NullString
-		srcTotal       sql.NullInt64
-		srcUnit        sql.NullString
+		category     string
+		oldUserCover sql.NullString
+		srcCover     sql.NullString
+		srcCoverURL  sql.NullString
+		srcTotal     sql.NullInt64
+		srcUnit      sql.NullString
 	)
 	err := s.sqlDB.QueryRow(`
 		SELECT
 			w.category,
 			w.cover_file,
 			ws.cover_file,
+			ws.cover_url,
 			ws.total,
 			ws.unit
 		FROM works w
 		JOIN work_sources ws ON ws.work_uuid = w.uuid
 		WHERE w.uuid = ?
-	`, workUUID).Scan(&category, &oldUserCover, &srcCover, &srcTotal, &srcUnit)
+	`, workUUID).Scan(&category, &oldUserCover, &srcCover, &srcCoverURL, &srcTotal, &srcUnit)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return WorkDetail{}, nil, fmt.Errorf("chỉ có thể hoàn tác về nguồn cho tác phẩm đã gắn nguồn")
@@ -648,6 +778,11 @@ func (s *Store) UnlockWorkField(workUUID, field string) (WorkDetail, []string, e
 			err = syncVolumeChecklistTx(tx, workUUID, int(srcTotal.Int64))
 		}
 	case "cover":
+		// Không bao giờ xóa ảnh riêng của người dùng nếu nguồn có ảnh (cover_url) nhưng chưa có file cục bộ thay thế.
+		if (!srcCover.Valid || strings.TrimSpace(srcCover.String) == "") &&
+			srcCoverURL.Valid && strings.TrimSpace(srcCoverURL.String) != "" {
+			return WorkDetail{}, nil, fmt.Errorf("chưa có file ảnh bìa gốc từ nguồn để hoàn tác (hãy kết nối mạng rồi thử lại)")
+		}
 		_, err = tx.Exec(`UPDATE works SET cover_file = NULL, updated_at = ? WHERE uuid = ?`, now, workUUID)
 		if oldUserCover.Valid && oldUserCover.String != "" && oldUserCover.String != srcCover.String {
 			oldCoversToRemove = append(oldCoversToRemove, oldUserCover.String)
@@ -679,4 +814,82 @@ func (s *Store) UnlockWorkField(workUUID, field string) (WorkDetail, []string, e
 		return WorkDetail{}, oldCoversToRemove, err
 	}
 	return detail, oldCoversToRemove, nil
+}
+
+// SetSourceCoverFile cập nhật tên file ảnh bìa nguồn trong work_sources (dùng khi hoàn tác bìa và tải lại từ cover_url).
+func (s *Store) SetSourceCoverFile(workUUID, coverFile string) error {
+	var val any
+	if c := strings.TrimSpace(coverFile); c != "" {
+		val = c
+	}
+	_, err := s.sqlDB.Exec(`UPDATE work_sources SET cover_file = ? WHERE work_uuid = ?`, val, workUUID)
+	return err
+}
+
+// CountShadowedSourceCovers đếm số tác phẩm đang có file ảnh nguồn bị che bởi ảnh bìa riêng của người dùng.
+func (s *Store) CountShadowedSourceCovers() (int, error) {
+	var count int
+	err := s.sqlDB.QueryRow(`
+		SELECT COUNT(*)
+		FROM work_sources ws
+		JOIN works w ON w.uuid = ws.work_uuid
+		WHERE COALESCE(w.cover_file, '') != ''
+		  AND COALESCE(ws.cover_file, '') != ''
+		  AND w.cover_file != ws.cover_file
+	`).Scan(&count)
+	return count, err
+}
+
+// CleanupShadowedSourceCovers dọn tham chiếu work_sources.cover_file của các tác phẩm đã được người dùng
+// thay ảnh bìa riêng (works.cover_file khác rỗng và khác ws.cover_file), trả về danh sách file cũ để xóa khỏi đĩa.
+func (s *Store) CleanupShadowedSourceCovers() ([]string, error) {
+	rows, err := s.sqlDB.Query(`
+		SELECT ws.work_uuid, ws.cover_file
+		FROM work_sources ws
+		JOIN works w ON w.uuid = ws.work_uuid
+		WHERE COALESCE(w.cover_file, '') != ''
+		  AND COALESCE(ws.cover_file, '') != ''
+		  AND w.cover_file != ws.cover_file
+	`)
+	if err != nil {
+		return nil, err
+	}
+	type pair struct {
+		workUUID string
+		file     string
+	}
+	var targets []pair
+	for rows.Next() {
+		var p pair
+		if rows.Scan(&p.workUUID, &p.file) == nil {
+			targets = append(targets, p)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(targets) == 0 {
+		return nil, nil
+	}
+
+	tx, err := s.sqlDB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	files := make([]string, 0, len(targets))
+	for _, t := range targets {
+		if _, err := tx.Exec(`UPDATE work_sources SET cover_file = NULL WHERE work_uuid = ?`, t.workUUID); err != nil {
+			return nil, err
+		}
+		files = append(files, t.file)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return files, nil
 }

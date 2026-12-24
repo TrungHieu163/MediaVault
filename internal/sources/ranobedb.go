@@ -724,18 +724,22 @@ func derefStr(p *string) string {
 }
 
 var (
-	reMDLink = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
-	reFromMD = regexp.MustCompile(`(?m)^\s*\[From\s+([^\]]+)\]\s*$`)
+	reMDLink          = regexp.MustCompile(`\[([^\[\]]+)\]\([^)]+\)`)
+	reFromBracketLine = regexp.MustCompile(`(?im)^[ \t]*\[From\s+\[[^\]]+\](?:\([^)]+\))?\][ \t]*$`)
+	reFromPlainLine   = regexp.MustCompile(`(?im)^[ \t]*From\s+\[[^\]]+\](?:\([^)]+\))?[ \t]*\.?[ \t]*$`)
 )
 
-// CleanRanobeDBDescription chuyển link Markdown trong mô tả RanobeDB thành chữ thuần gọn gàng.
+// CleanRanobeDBDescription bỏ dòng ghi nguồn mô tả ("From [...]") và chuyển link Markdown thành chữ thuần gọn gàng.
 func CleanRanobeDBDescription(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
 	}
 	s = strings.ReplaceAll(s, "\r\n", "\n")
-	// Thay link Markdown lồng nhau (vd [From [Seven Seas](https://...)]) nhiều lượt nếu cần.
+	// Bỏ dòng ghi nguồn kiểu "[From [Seven Seas Entertainment](...)]", "From [Seven Seas Entertainment](...)", hoặc "From [Seven Seas Entertainment]".
+	s = reFromBracketLine.ReplaceAllString(s, "")
+	s = reFromPlainLine.ReplaceAllString(s, "")
+	// Thay các link Markdown còn lại trong nội dung mô tả thành chữ thuần.
 	for i := 0; i < 3; i++ {
 		next := reMDLink.ReplaceAllString(s, "$1")
 		if next == s {
@@ -743,7 +747,6 @@ func CleanRanobeDBDescription(raw string) string {
 		}
 		s = next
 	}
-	s = reFromMD.ReplaceAllString(s, "(Nguồn mô tả: $1)")
 	return StripHTML(s)
 }
 

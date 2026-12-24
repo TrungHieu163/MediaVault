@@ -265,3 +265,51 @@ func TestRanobeDBAdapter_SearchAndRateLimitError(t *testing.T) {
 		t.Errorf("RetryAfter = %v, want 5s", rlErr.RetryAfter)
 	}
 }
+
+func TestCleanRanobeDBDescription_StripsFromAttributionLine(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "bracketed_from_with_markdown_link",
+			raw:  "Rudeus is reborn.\n\n[From [Seven Seas Entertainment](https://sevenseasentertainment.com/books/mt-1/)]",
+			want: "Rudeus is reborn.",
+		},
+		{
+			name: "unbracketed_from_with_markdown_link",
+			raw:  "Rudeus is reborn.\n\nFrom [Seven Seas Entertainment](https://sevenseasentertainment.com/books/mt-1/)",
+			want: "Rudeus is reborn.",
+		},
+		{
+			name: "from_with_bracketed_publisher_no_link",
+			raw:  "Rudeus is reborn.\n\nFrom [Seven Seas Entertainment]",
+			want: "Rudeus is reborn.",
+		},
+		{
+			name: "bracketed_from_with_bracketed_publisher_no_link",
+			raw:  "Rudeus is reborn.\n\n[From [BookWalker]]",
+			want: "Rudeus is reborn.",
+		},
+		{
+			name: "preserves_bracketed_story_line_starting_with_from",
+			raw:  "[From the creator of Sword Art Online comes a new story]\n\nA brand new adventure begins.",
+			want: "[From the creator of Sword Art Online comes a new story]\n\nA brand new adventure begins.",
+		},
+		{
+			name: "preserves_normal_sentence_starting_with_from",
+			raw:  "From that day on, he trained hard.\n\n[From [BookWalker](https://bookwalker.jp/abc)]",
+			want: "From that day on, he trained hard.",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := CleanRanobeDBDescription(tc.raw)
+			if got != tc.want {
+				t.Errorf("CleanRanobeDBDescription() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

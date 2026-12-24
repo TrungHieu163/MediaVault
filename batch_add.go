@@ -429,19 +429,26 @@ func (a *App) BatchCommitAdd(req BatchCommitRequest) (BatchCommitResult, error) 
 					Error:   addErr.Error(),
 				})
 			} else {
+				var markErr error
 				if req.MarkCompletedFull && row.Status == "completed" && cat != "game" {
-					if marked, markErr := a.store.MarkWorkProgressComplete(detail.UUID); markErr == nil {
+					var marked db.WorkDetail
+					marked, markErr = a.store.MarkWorkProgressComplete(detail.UUID)
+					if markErr == nil {
 						detail = marked
 					}
 				}
 				res.Added++
-				res.Items = append(res.Items, BatchCommitItemResult{
+				itemRes := BatchCommitItemResult{
 					Index:    row.Index,
 					Query:    row.Query,
 					Title:    detail.Title,
 					Outcome:  "added",
 					WorkUUID: detail.UUID,
-				})
+				}
+				if markErr != nil {
+					itemRes.Error = fmt.Sprintf("Đã thêm nhưng không đánh dấu tiến độ hết được: %v", markErr)
+				}
+				res.Items = append(res.Items, itemRes)
 			}
 
 		case "source":
@@ -524,19 +531,26 @@ func (a *App) BatchCommitAdd(req BatchCommitRequest) (BatchCommitResult, error) 
 					Error:   addErr.Error(),
 				})
 			} else {
+				var markErr error
 				if req.MarkCompletedFull && row.Status == "completed" && cat != "game" {
-					if marked, markErr := a.store.MarkWorkProgressComplete(detail.UUID); markErr == nil {
+					var marked db.WorkDetail
+					marked, markErr = a.store.MarkWorkProgressComplete(detail.UUID)
+					if markErr == nil {
 						detail = marked
 					}
 				}
 				res.Added++
-				res.Items = append(res.Items, BatchCommitItemResult{
+				itemRes := BatchCommitItemResult{
 					Index:    row.Index,
 					Query:    row.Query,
 					Title:    detail.Title,
 					Outcome:  "added",
 					WorkUUID: detail.UUID,
-				})
+				}
+				if markErr != nil {
+					itemRes.Error = fmt.Sprintf("Đã thêm nhưng không đánh dấu tiến độ hết được: %v", markErr)
+				}
+				res.Items = append(res.Items, itemRes)
 			}
 
 		default:

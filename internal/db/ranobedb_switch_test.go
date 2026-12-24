@@ -291,3 +291,307 @@ func TestRefreshRanobeDB_AddsNewlyReleasedVolAndPreservesProgress(t *testing.T) 
 		t.Errorf("part[2] = %+v, want newly added Vol 3 done=false", refreshed.Parts[2])
 	}
 }
+
+// TestRefreshWorkSource_DeduplicatesNullSourcePartIDByVolAndSubLabel tái hiện Lỗi 1:
+// - Trường hợp A: Giữ lại mục không khớp (Vol 3 done=1 và ngoại truyện "Side Story 1" done=1, source_part_id=NULL)
+//   khi đổi nguồn sang RanobeDB; sau đó làm mới có Vol 3 và "Side Story 1" -> phải khớp lại vào mục cũ,
+//   gán lại source_part_id, giữ nguyên done=1, không tạo bản trùng.
+// - Trường hợp B: Đổi từ RanobeDB sang AniList đang ra (volumes=null -> source_part_id bị đặt NULL);
+//   sau đó làm mới AniList có tổng 3 vol -> phải khớp lại Vol 1 (done=1), Vol 2 (done=0), gán lại vol-1/vol-2, không tạo trùng.
+func TestRefreshWorkSource_DeduplicatesNullSourcePartIDByVolAndSubLabel(t *testing.T) {
+	t.Run("keep_unmatched_then_refresh_ranobedb", func(t *testing.T) {
+		store := openTestStore(t)
+
+		created, err := store.CreateWorkFromSource(CreateFromSourceInput{
+			Category:   "novel",
+			Status:     "active",
+			Source:     "anilist",
+			SourceType: "novel",
+			SourceID:   "20001",
+			Title:      "Test Novel A",
+			Total:      intPtrVal(3),
+			Unit:       "volume",
+		})
+		if err != nil {
+			t.Fatalf("CreateWorkFromSource: %v", err)
+		}
+		// Tick Vol 1 và Vol 3, thêm 1 ngoại truyện thủ công đã tick.
+		if _, err := store.ToggleWorkPart(created.UUID, created.Parts[0].UUID, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.ToggleWorkPart(created.UUID, created.Parts[2].UUID, true); err != nil {
+			t.Fatal(err)
+		}
+		withSub, err := store.AddWorkPart(created.UUID, "Side Story 1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		subUUID := withSub.Parts[len(withSub.Parts)-1].UUID
+		if _, err := store.ToggleWorkPart(created.UUID, subUUID, true); err != nil {
+			t.Fatal(err)
+		}
+
+		// Đổi sang RanobeDB khi mới có Vol 1, Vol 2 -> chọn "keep" giữ lại Vol 3 và Side Story 1 (source_part_id = NULL).
+		_, _, err = store.AttachSourceToWork(AttachSourceInput{
+			WorkUUID:   created.UUID,
+			Source:     "ranobedb",
+			SourceType: "novel",
+			SourceID:   "5001",
+			Title:      "Test Novel A",
+			Total:      intPtrVal(2),
+			Unit:       "volume",
+			Parts: []SourcePartInput{
+				{SourcePartID: "rdb-1", Label: "Vol 1", Tooltip: "Test A 1"},
+				{SourcePartID: "rdb-2", Label: "Vol 2", Tooltip: "Test A 2"},
+			},
+			UnmatchedPartAction: "keep",
+		})
+		if err != nil {
+			t.Fatalf("AttachSourceToWork: %v", err)
+		}
+
+		// Làm mới khi RanobeDB đã có đủ Vol 1, Vol 2, Vol 3 và Side Story 1.
+		refreshed, _, err := store.RefreshWorkSource(RefreshSourceInput{
+			WorkUUID: created.UUID,
+			Title:    "Test Novel A",
+			Total:    intPtrVal(4),
+			Unit:     "volume",
+			Parts: []SourcePartInput{
+				{SourcePartID: "rdb-1", Label: "Vol 1", Tooltip: "Test A 1"},
+				{SourcePartID: "rdb-2", Label: "Vol 2", Tooltip: "Test A 2"},
+				{SourcePartID: "rdb-3", Label: "Vol 3", Tooltip: "Test A 3"},
+				{SourcePartID: "rdb-sub-1", Label: "Side Story 1", Tooltip: "Test A Side Story 1"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("RefreshWorkSource: %v", err)
+		}
+
+		if len(refreshed.Parts) != 4 {
+			t.Fatalf("got %d parts (duplicates created!), want 4: %+v", len(refreshed.Parts), refreshed.Parts)
+		}
+
+		bySPID := map[string]PartItem{}
+		for _, p := range refreshed.Parts {
+			bySPID[p.SourcePartID] = p
+		}
+		if p, ok := bySPID["rdb-3"]; !ok || !p.Done || p.Tooltip != "Test A 3" {
+			t.Errorf("expected Vol 3 reclaimed with source_part_id=rdb-3 and done=true, got %+v (ok=%v)", p, ok)
+		}
+		if p, ok := bySPID["rdb-sub-1"]; !ok || !p.Done || p.Tooltip != "Test A Side Story 1" {
+			t.Errorf("expected Side Story 1 reclaimed with source_part_id=rdb-sub-1 and done=true, got %+v (ok=%v)", p, ok)
+		}
+	})
+
+	t.Run("switch_to_source_without_parts_then_refresh_anilist", func(t *testing.T) {
+		store := openTestStore(t)
+
+		created, err := store.CreateWorkFromSource(CreateFromSourceInput{
+			Category:   "novel",
+			Status:     "active",
+			Source:     "ranobedb",
+			SourceType: "novel",
+			SourceID:   "6001",
+			Title:      "Test Novel B",
+			Total:      intPtrVal(2),
+			Unit:       "volume",
+			Parts: []SourcePartInput{
+				{SourcePartID: "rdb-11", Label: "Vol 1"},
+				{SourcePartID: "rdb-12", Label: "Vol 2"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("CreateWorkFromSource: %v", err)
+		}
+		if _, err := store.ToggleWorkPart(created.UUID, created.Parts[0].UUID, true); err != nil {
+			t.Fatal(err)
+		}
+
+		// Đổi sang AniList đang ra (Total=nil, Parts rỗng) -> source_part_id của Vol 1 & Vol 2 bị đặt NULL.
+		_, _, err = store.AttachSourceToWork(AttachSourceInput{
+			WorkUUID:   created.UUID,
+			Source:     "anilist",
+			SourceType: "novel",
+			SourceID:   "30001",
+			Title:      "Test Novel B",
+		})
+		if err != nil {
+			t.Fatalf("AttachSourceToWork anilist: %v", err)
+		}
+
+		// Sau này AniList cập nhật đủ 3 vol -> làm mới không được tạo trùng Vol 1 & Vol 2.
+		refreshed, _, err := store.RefreshWorkSource(RefreshSourceInput{
+			WorkUUID: created.UUID,
+			Title:    "Test Novel B",
+			Total:    intPtrVal(3),
+			Unit:     "volume",
+		})
+		if err != nil {
+			t.Fatalf("RefreshWorkSource anilist: %v", err)
+		}
+
+		if len(refreshed.Parts) != 3 {
+			t.Fatalf("got %d parts (duplicates created!), want 3: %+v", len(refreshed.Parts), refreshed.Parts)
+		}
+		bySPID := map[string]PartItem{}
+		for _, p := range refreshed.Parts {
+			bySPID[p.SourcePartID] = p
+		}
+		if p, ok := bySPID["vol-1"]; !ok || !p.Done {
+			t.Errorf("expected Vol 1 reclaimed as vol-1 with done=true, got %+v (ok=%v)", p, ok)
+		}
+		if p, ok := bySPID["vol-2"]; !ok || p.Done {
+			t.Errorf("expected Vol 2 reclaimed as vol-2 with done=false, got %+v (ok=%v)", p, ok)
+		}
+		if p, ok := bySPID["vol-3"]; !ok || p.Done {
+			t.Errorf("expected Vol 3 added as vol-3 with done=false, got %+v (ok=%v)", p, ok)
+		}
+	})
+}
+
+// TestRefreshWorkSource_OrdersPartsBySourceAndKeepsExtraAtEnd tái hiện Lỗi 2:
+// Khi làm mới chèn thêm tập vào giữa (vd ngoại truyện giữa Vol 1 và Vol 2), position phải khớp đúng thứ tự
+// của nguồn chứ không đẩy xuống cuối; mục người dùng giữ lại mà nguồn không có thì nằm ở cuối.
+func TestRefreshWorkSource_OrdersPartsBySourceAndKeepsExtraAtEnd(t *testing.T) {
+	store := openTestStore(t)
+
+	created, err := store.CreateWorkFromSource(CreateFromSourceInput{
+		Category:   "novel",
+		Status:     "active",
+		Source:     "ranobedb",
+		SourceType: "novel",
+		SourceID:   "7001",
+		Title:      "Order Test LN",
+		Total:      intPtrVal(2),
+		Unit:       "volume",
+		Parts: []SourcePartInput{
+			{SourcePartID: "rdb-1", Label: "Vol 1", Tooltip: "Order Test 1"},
+			{SourcePartID: "rdb-2", Label: "Vol 2", Tooltip: "Order Test 2"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkFromSource: %v", err)
+	}
+	if _, err := store.ToggleWorkPart(created.UUID, created.Parts[0].UUID, true); err != nil {
+		t.Fatal(err)
+	}
+	// Thêm 1 mục người dùng tự giữ mà nguồn không có (done=1).
+	withExtra, err := store.AddWorkPart(created.UUID, "Ngoại truyện tự thêm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	extraUUID := withExtra.Parts[len(withExtra.Parts)-1].UUID
+	if _, err := store.ToggleWorkPart(created.UUID, extraUUID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Làm mới: nguồn chèn "Side Story 1.5" vào giữa Vol 1 và Vol 2, đồng thời thêm Vol 3 ở sau Vol 2.
+	refreshed, _, err := store.RefreshWorkSource(RefreshSourceInput{
+		WorkUUID: created.UUID,
+		Title:    "Order Test LN",
+		Total:    intPtrVal(4),
+		Unit:     "volume",
+		Parts: []SourcePartInput{
+			{SourcePartID: "rdb-1", Label: "Vol 1", Tooltip: "Order Test 1"},
+			{SourcePartID: "rdb-sub-15", Label: "Side Story 1.5", Tooltip: "Order Test 1.5"},
+			{SourcePartID: "rdb-2", Label: "Vol 2", Tooltip: "Order Test 2"},
+			{SourcePartID: "rdb-3", Label: "Vol 3", Tooltip: "Order Test 3"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RefreshWorkSource: %v", err)
+	}
+
+	wantLabels := []string{"Vol 1", "Side Story 1.5", "Vol 2", "Vol 3", "Ngoại truyện tự thêm"}
+	if len(refreshed.Parts) != len(wantLabels) {
+		t.Fatalf("got %d parts, want %d: %+v", len(refreshed.Parts), len(wantLabels), refreshed.Parts)
+	}
+	for i, want := range wantLabels {
+		if refreshed.Parts[i].Label != want {
+			t.Errorf("part[%d].Label = %q (pos=%d), want %q (full list: %+v)",
+				i, refreshed.Parts[i].Label, refreshed.Parts[i].Position, want, refreshed.Parts)
+		}
+	}
+	if !refreshed.Parts[0].Done || !refreshed.Parts[4].Done {
+		t.Errorf("expected Vol 1 and user extra part to stay done=true, got %+v", refreshed.Parts)
+	}
+}
+
+// TestRefreshWorkSource_DoesNotReaddHiddenVolAfterNullSourcePartID kiểm tra Mục 5:
+// Khi người dùng đã ẩn 1 Vol (hidden=1), sau đó đổi sang nguồn không có danh sách tập (source_part_id=NULL),
+// rồi Làm mới có lại danh sách tập -> dòng đã ẩn phải được khớp lại, giữ hidden=1 và không tạo bản trùng hiện ra.
+func TestRefreshWorkSource_DoesNotReaddHiddenVolAfterNullSourcePartID(t *testing.T) {
+	store := openTestStore(t)
+
+	created, err := store.CreateWorkFromSource(CreateFromSourceInput{
+		Category:   "novel",
+		Status:     "active",
+		Source:     "ranobedb",
+		SourceType: "novel",
+		SourceID:   "8001",
+		Title:      "Hidden Vol Test LN",
+		Total:      intPtrVal(3),
+		Unit:       "volume",
+		Parts: []SourcePartInput{
+			{SourcePartID: "rdb-1", Label: "Vol 1"},
+			{SourcePartID: "rdb-2", Label: "Vol 2"},
+			{SourcePartID: "rdb-3", Label: "Vol 3"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkFromSource: %v", err)
+	}
+
+	// Ẩn Vol 2 (hidden = 1).
+	if _, err := store.RemoveWorkPart(created.UUID, created.Parts[1].UUID); err != nil {
+		t.Fatalf("RemoveWorkPart(Vol 2): %v", err)
+	}
+
+	// Đổi sang AniList đang ra (Total=nil, Parts rỗng) -> đặt source_part_id=NULL trên mọi dòng kể cả Vol 2 đang ẩn.
+	if _, _, err := store.AttachSourceToWork(AttachSourceInput{
+		WorkUUID:   created.UUID,
+		Source:     "anilist",
+		SourceType: "novel",
+		SourceID:   "40001",
+		Title:      "Hidden Vol Test LN",
+	}); err != nil {
+		t.Fatalf("AttachSourceToWork anilist: %v", err)
+	}
+
+	// Làm mới khi AniList có tổng 3 vol -> Vol 2 vẫn phải ẩn, chỉ hiện Vol 1 và Vol 3 (không tạo trùng Vol 2).
+	refreshed, _, err := store.RefreshWorkSource(RefreshSourceInput{
+		WorkUUID: created.UUID,
+		Title:    "Hidden Vol Test LN",
+		Total:    intPtrVal(3),
+		Unit:     "volume",
+	})
+	if err != nil {
+		t.Fatalf("RefreshWorkSource: %v", err)
+	}
+
+	if len(refreshed.Parts) != 2 {
+		t.Fatalf("expected only 2 visible parts (Vol 1, Vol 3), got %d: %+v", len(refreshed.Parts), refreshed.Parts)
+	}
+	if refreshed.Parts[0].Label != "Vol 1" || refreshed.Parts[1].Label != "Vol 3" {
+		t.Errorf("unexpected visible parts: %+v", refreshed.Parts)
+	}
+
+	// Xác minh trong DB chỉ có đúng 3 dòng parts, và dòng Vol 2 giữ hidden=1 kèm source_part_id="vol-2" + position=2.
+	var totalRows, hiddenCount, pos2 int
+	var spid2, label2 string
+	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM parts WHERE work_uuid = ?`, created.UUID).Scan(&totalRows); err != nil {
+		t.Fatal(err)
+	}
+	if totalRows != 3 {
+		t.Fatalf("expected exactly 3 total rows in parts (no duplicate), got %d", totalRows)
+	}
+	if err := store.DB().QueryRow(`
+		SELECT position, label, COALESCE(source_part_id, ''), hidden
+		FROM parts WHERE work_uuid = ? AND hidden = 1
+	`, created.UUID).Scan(&pos2, &label2, &spid2, &hiddenCount); err != nil {
+		t.Fatalf("expected hidden Vol 2 row preserved: %v", err)
+	}
+	if spid2 != "vol-2" || label2 != "Vol 2" || pos2 != 2 || hiddenCount != 1 {
+		t.Errorf("unexpected hidden row state: pos=%d label=%q spid=%q hidden=%d", pos2, label2, spid2, hiddenCount)
+	}
+}

@@ -734,25 +734,43 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
   };
 
   const renderDoneStage = (res: BatchCommitResult) => {
+    const warnCount = res.items.filter((it) => it.outcome === "added" && Boolean(it.error)).length;
     const prefix = res.canceled ? "Đã dừng giữa chừng" : "Hoàn tất thêm hàng loạt";
-    doneSummaryEl.textContent = `${prefix} · Thành công: ${res.added} · Bỏ qua: ${res.skipped} · Lỗi: ${res.failed}`;
-    doneSummaryEl.classList.toggle("has-errors", res.failed > 0 || res.canceled);
+    const summaryParts = [
+      prefix,
+      `Thành công: ${res.added}`,
+      `Bỏ qua: ${res.skipped}`,
+      `Lỗi: ${res.failed}`,
+    ];
+    if (warnCount > 0) {
+      summaryParts.push(`Cảnh báo: ${warnCount}`);
+    }
+    doneSummaryEl.textContent = summaryParts.join(" · ");
+    doneSummaryEl.classList.toggle("has-errors", res.failed > 0 || warnCount > 0 || res.canceled);
 
-    // Đưa các dòng lỗi lên đầu để người dùng dễ kiểm tra ngay.
+    // Đưa các dòng lỗi, rồi dòng có cảnh báo lên đầu để người dùng dễ kiểm tra ngay.
     const sorted = [...res.items].sort((a, b) => {
-      const rank = (o: string) => (o === "failed" ? 0 : o === "added" ? 1 : 2);
-      const diff = rank(a.outcome) - rank(b.outcome);
+      const rank = (it: typeof a) => {
+        if (it.outcome === "failed") return 0;
+        if (it.outcome === "added" && it.error) return 1;
+        if (it.outcome === "added") return 2;
+        return 3;
+      };
+      const diff = rank(a) - rank(b);
       return diff !== 0 ? diff : a.index - b.index;
     });
 
     const frag = document.createDocumentFragment();
     for (const item of sorted) {
+      const hasWarn = item.outcome === "added" && Boolean(item.error);
       const rowCls =
         item.outcome === "failed"
           ? "refresh-result-row fail"
-          : item.outcome === "added"
-            ? "refresh-result-row ok"
-            : "refresh-result-row skipped";
+          : hasWarn
+            ? "refresh-result-row ok has-warning"
+            : item.outcome === "added"
+              ? "refresh-result-row ok"
+              : "refresh-result-row skipped";
       const row = el("div", rowCls);
       const head = el("div", "refresh-result-head");
       const label = item.title && item.title !== item.query
@@ -772,7 +790,9 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
       );
       row.append(head);
       if (item.error) {
-        row.append(el("div", "refresh-result-err", item.error));
+        row.append(
+          el("div", hasWarn ? "refresh-result-warn" : "refresh-result-err", item.error)
+        );
       }
       frag.append(row);
     }

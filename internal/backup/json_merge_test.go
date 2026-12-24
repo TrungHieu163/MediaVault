@@ -1,9 +1,14 @@
 package backup
 
 import (
+	"context"
+	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -599,5 +604,88 @@ func TestChaptersExportRestoreMergeAndLegacyBackupCompatibility(t *testing.T) {
 	}
 	if afterManual.Chapters == nil || *afterManual.Chapters != 263 {
 		t.Fatalf("legacy v2 merge MUST NOT wipe existing works.chapters (263), got %v", afterManual.Chapters)
+	}
+}
+
+func TestRedownloadMissingCovers_SkipsWorksWithUserCover(t *testing.T) {
+	// 1x1 PNG hợp lệ.
+	pngBytes, err := base64.StdEncoding.DecodeString(
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	requested := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requested[r.URL.Path]++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngBytes)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	coversDir := filepath.Join(dir, "covers")
+	if err := os.MkdirAll(coversDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store, err := db.Open(filepath.Join(dir, "library.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Tác phẩm A: đã có ảnh riêng (works.cover_file != ''), ws.cover_file = NULL -> KHÔNG được tải lại ảnh nguồn thừa!
+	wA, err := store.CreateWorkFromSource(db.CreateFromSourceInput{
+		Category: "anime",
+		Status:   "active",
+		Source:   "anilist",
+		SourceID: "7001",
+		Title:    "Has User Cover",
+		CoverURL: srv.URL + "/a.png",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`UPDATE works SET cover_file = 'a_user.jpg' WHERE uuid = ?`, wA.UUID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Tác phẩm B: không có ảnh riêng (works.cover_file = NULL), ws.cover_file = NULL -> PHẢI được tải lại!
+	wB, err := store.CreateWorkFromSource(db.CreateFromSourceInput{
+		Category: "anime",
+		Status:   "active",
+		Source:   "anilist",
+		SourceID: "7002",
+		Title:    "Needs Source Cover",
+		CoverURL: srv.URL + "/b.png",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dl, failed := RedownloadMissingCovers(context.Background(), store, coversDir)
+	if dl != 1 || failed != 0 {
+		t.Fatalf("got downloaded=%d failed=%d, want 1/0", dl, failed)
+	}
+
+	mu.Lock()
+	reqA := requested["/a.png"]
+	reqB := requested["/b.png"]
+	mu.Unlock()
+
+	if reqA != 0 {
+		t.Errorf("expected /a.png NOT to be requested (work already has user cover), got %d requests", reqA)
+	}
+	if reqB != 1 {
+		t.Errorf("expected /b.png requested once, got %d requests", reqB)
+	}
+
+	gotB, err := store.GetWorkDetail(wB.UUID)
+	if err != nil || gotB.CoverFile == "" {
+		t.Fatalf("expected work B cover restored, got %q (err=%v)", gotB.CoverFile, err)
 	}
 }

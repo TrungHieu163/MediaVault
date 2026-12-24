@@ -68,8 +68,8 @@ func TestSmartLockingAndUnlockOffline(t *testing.T) {
 		t.Fatalf("expected HasLockedFields filter to match work, got %+v (err=%v)", lockedList, err)
 	}
 
-	// Đổi thêm bìa và Studio -> khóa thêm cover và creators.
-	updated, _, err = store.UpdateWork(UpdateWorkInput{
+	// Đổi thêm bìa và Studio -> khóa thêm cover và creators, đồng thời trả về ảnh nguồn cũ để xóa khỏi ổ đĩa.
+	updated, removedOnReplace, err := store.UpdateWork(UpdateWorkInput{
 		UUID:        created.UUID,
 		Status:      "active",
 		Title:       "Tên Việt tự đặt",
@@ -87,8 +87,23 @@ func TestSmartLockingAndUnlockOffline(t *testing.T) {
 	if len(updated.LockedFields) != 3 {
 		t.Fatalf("expected 3 locked fields (title, cover, creators), got %+v", updated.LockedFields)
 	}
+	if len(removedOnReplace) != 1 || removedOnReplace[0] != "w1_source.jpg" {
+		t.Fatalf("expected old source cover w1_source.jpg returned for deletion, got %v", removedOnReplace)
+	}
 
-	// Hoàn tác từng trường offline: cover -> trả về file ảnh user để xóa, quay về ảnh nguồn.
+	// Khi ws.cover_file đã bị xóa (NULL) mà vẫn có ws.cover_url: UnlockWorkField PHẢI từ chối và giữ nguyên ảnh riêng của người dùng.
+	if _, _, err := store.UnlockWorkField(created.UUID, "cover"); err == nil {
+		t.Fatalf("expected UnlockWorkField(cover) to fail when source cover file is missing while cover_url exists")
+	}
+	stillUser, err := store.GetWorkDetail(created.UUID)
+	if err != nil || stillUser.CoverFile != "w1_user_1.png" {
+		t.Fatalf("expected user cover w1_user_1.png preserved on failed unlock, got %q (err=%v)", stillUser.CoverFile, err)
+	}
+
+	// Khi đã tải lại được file ảnh nguồn và gán qua SetSourceCoverFile -> hoàn tác thành công, trả file user cũ để xóa và hiện ảnh nguồn.
+	if err := store.SetSourceCoverFile(created.UUID, "w1_source_restored.jpg"); err != nil {
+		t.Fatalf("SetSourceCoverFile failed: %v", err)
+	}
 	reverted, oldCovers, err := store.UnlockWorkField(created.UUID, "cover")
 	if err != nil {
 		t.Fatalf("UnlockWorkField cover failed: %v", err)
@@ -96,8 +111,8 @@ func TestSmartLockingAndUnlockOffline(t *testing.T) {
 	if len(oldCovers) != 1 || oldCovers[0] != "w1_user_1.png" {
 		t.Fatalf("expected old user cover returned for cleanup, got %v", oldCovers)
 	}
-	if reverted.CoverFile != "w1_source.jpg" {
-		t.Fatalf("expected source cover restored, got %q", reverted.CoverFile)
+	if reverted.CoverFile != "w1_source_restored.jpg" {
+		t.Fatalf("expected restored source cover, got %q", reverted.CoverFile)
 	}
 
 	// Hoàn tác title và creators -> trở về dữ liệu nguồn và không còn trường khóa nào.

@@ -80,7 +80,7 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 	var oldWYear, oldWTotal, oldWChapters sql.NullInt64
 	var oldCreatorsLocked int
 	var hasSource int
-	var srcTitle, srcDesc, srcUnit sql.NullString
+	var srcTitle, srcDesc, srcCover, srcUnit sql.NullString
 	var srcYear, srcTotal, srcChapters sql.NullInt64
 
 	err := s.sqlDB.QueryRow(`
@@ -98,6 +98,7 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 			ws.title,
 			ws.year,
 			ws.description,
+			ws.cover_file,
 			ws.total,
 			ws.chapters,
 			ws.unit
@@ -118,6 +119,7 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 		&srcTitle,
 		&srcYear,
 		&srcDesc,
+		&srcCover,
 		&srcTotal,
 		&srcChapters,
 		&srcUnit,
@@ -218,8 +220,10 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 	}
 
 	// Xử lý ảnh bìa sửa tay (giữ nguyên, thay mới, hoặc xóa bản sửa tay).
+	// Khi người dùng chủ động thay ảnh bìa mới: xóa luôn file ảnh cũ từ nguồn để không giữ ảnh thừa trên ổ đĩa.
 	var coverVal any
 	var oldCoversToRemove []string
+	clearSourceCoverFile := false
 	switch in.CoverAction {
 	case "replace":
 		if c := strings.TrimSpace(in.CoverFile); c != "" {
@@ -227,6 +231,10 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 		}
 		if oldUserCover.Valid && oldUserCover.String != "" && oldUserCover.String != in.CoverFile {
 			oldCoversToRemove = append(oldCoversToRemove, oldUserCover.String)
+		}
+		if hasSource == 1 && srcCover.Valid && srcCover.String != "" && srcCover.String != in.CoverFile {
+			oldCoversToRemove = append(oldCoversToRemove, srcCover.String)
+			clearSourceCoverFile = true
 		}
 	case "clear":
 		coverVal = nil
@@ -274,6 +282,11 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 	`, in.Status, titleVal, titleSearchVal, yearVal, descVal, coverVal, totalVal, chaptersVal, unitVal, creatorsLocked, now, in.UUID)
 	if err != nil {
 		return WorkDetail{}, nil, fmt.Errorf("không thể cập nhật tác phẩm: %w", err)
+	}
+	if clearSourceCoverFile {
+		if _, err := tx.Exec(`UPDATE work_sources SET cover_file = NULL WHERE work_uuid = ?`, in.UUID); err != nil {
+			return WorkDetail{}, nil, fmt.Errorf("không thể dọn tham chiếu ảnh nguồn cũ: %w", err)
+		}
 	}
 
 	// Cập nhật tên phụ do người dùng tự thêm (giữ nguyên tên phụ từ nguồn nếu có).

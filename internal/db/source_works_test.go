@@ -167,3 +167,68 @@ func TestAttachSourceToManualWorkPreservesPlayedPlatformsAndKeepFields(t *testin
 		t.Fatalf("expected 2 aliases (1 user + 1 source), got %+v", attached.Aliases)
 	}
 }
+
+func TestAttachSourceToWork_PreservesOldCoverWhenNewCoverEmpty(t *testing.T) {
+	store := openTestStore(t)
+
+	// 1. Tác phẩm nhập tay đã có ảnh riêng -> gắn nguồn mà tải ảnh mới thất bại (CoverFile="") và không tick KeepFields=["cover"].
+	manual, err := store.CreateManualWork(CreateManualWorkInput{
+		Category:  "novel",
+		Status:    "active",
+		Title:     "Manual LN",
+		CoverFile: "manual_old.jpg",
+	})
+	if err != nil {
+		t.Fatalf("CreateManualWork: %v", err)
+	}
+
+	attached, oldCovers, err := store.AttachSourceToWork(AttachSourceInput{
+		WorkUUID:  manual.UUID,
+		Source:    "anilist",
+		SourceID:  "99001",
+		Title:     "Manual LN",
+		CoverFile: "", // tải ảnh mới lỗi
+		CoverURL:  "https://example.com/failed.jpg",
+	})
+	if err != nil {
+		t.Fatalf("AttachSourceToWork failed: %v", err)
+	}
+	if attached.CoverFile != "manual_old.jpg" {
+		t.Errorf("expected old cover manual_old.jpg preserved when new cover download failed, got %q", attached.CoverFile)
+	}
+	if len(oldCovers) != 0 {
+		t.Errorf("expected no old covers marked for deletion when preserving old cover, got %v", oldCovers)
+	}
+
+	// 2. Tác phẩm có nguồn cũ với ảnh nguồn -> đổi sang nguồn mới mà tải ảnh mới thất bại -> vẫn phải giữ ảnh cũ.
+	fromSrc, err := store.CreateWorkFromSource(CreateFromSourceInput{
+		Category:  "novel",
+		Status:    "active",
+		Source:    "anilist",
+		SourceID:  "99002",
+		Title:     "Source LN",
+		CoverFile: "old_source_cover.jpg",
+		CoverURL:  "https://example.com/old.jpg",
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkFromSource: %v", err)
+	}
+
+	switched, oldCovers2, err := store.AttachSourceToWork(AttachSourceInput{
+		WorkUUID:  fromSrc.UUID,
+		Source:    "ranobedb",
+		SourceID:  "55002",
+		Title:     "Source LN",
+		CoverFile: "", // tải ảnh mới lỗi
+		CoverURL:  "https://example.com/new-failed.jpg",
+	})
+	if err != nil {
+		t.Fatalf("AttachSourceToWork switch failed: %v", err)
+	}
+	if switched.CoverFile != "old_source_cover.jpg" {
+		t.Errorf("expected old source cover old_source_cover.jpg preserved on failed download, got %q", switched.CoverFile)
+	}
+	if len(oldCovers2) != 0 {
+		t.Errorf("expected old source cover NOT marked for deletion, got %v", oldCovers2)
+	}
+}

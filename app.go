@@ -130,6 +130,9 @@ func (a *App) startup(ctx context.Context) {
 	// Nén ảnh bìa cũ một lần duy nhất (tự sao lưu ZIP trước; sao lưu lỗi thì dừng không nén).
 	a.runOneTimeCoverOptimization()
 
+	// Dọn một lần duy nhất các file ảnh nguồn cũ còn sót ở những tác phẩm đã có ảnh riêng (sao lưu ZIP an toàn trước).
+	a.runOneTimeShadowedCoverCleanup()
+
 	// Sau khi bản mới đã khởi động ổn định (DB + cửa sổ sẵn sàng), dọn file MediaVault.old.exe ở nền.
 	if a.paths.BaseDir != "" {
 		go func(dir string) {
@@ -176,6 +179,38 @@ func (a *App) runOneTimeCoverOptimization() {
 		return
 	}
 	cfg.CoversOptimized = true
+	_ = config.Save(a.paths.ConfigPath, cfg)
+}
+
+// runOneTimeShadowedCoverCleanup dọn 1 lần duy nhất các file ảnh nguồn cũ bị ảnh riêng của người dùng che.
+// Luôn tạo bản sao lưu ZIP an toàn trước khi sửa DB và xóa file; nếu sao lưu lỗi sẽ dừng ngay, không xóa gì.
+func (a *App) runOneTimeShadowedCoverCleanup() {
+	if a.store == nil || strings.TrimSpace(a.paths.ConfigPath) == "" {
+		return
+	}
+	cfg, err := config.Load(a.paths.ConfigPath)
+	if err != nil || cfg.ShadowedCoversCleaned {
+		return
+	}
+	count, err := a.store.CountShadowedSourceCovers()
+	if err != nil {
+		return
+	}
+	if count == 0 {
+		cfg.ShadowedCoversCleaned = true
+		_ = config.Save(a.paths.ConfigPath, cfg)
+		return
+	}
+	if _, err := backup.CreatePreOptimizeBackup(a.store, a.paths.CoversDir, a.paths.BackupsDir, appVersion); err != nil {
+		// Sao lưu thất bại -> giữ nguyên toàn bộ ảnh và thử lại ở lần mở sau.
+		return
+	}
+	shadowed, err := a.store.CleanupShadowedSourceCovers()
+	if err != nil {
+		return
+	}
+	removeCoverFiles(a.paths.CoversDir, shadowed)
+	cfg.ShadowedCoversCleaned = true
 	_ = config.Save(a.paths.ConfigPath, cfg)
 }
 
@@ -284,10 +319,44 @@ func (a *App) CreateManualWork(req CreateManualRequest) (db.WorkDetail, error) {
 	return detail, nil
 }
 
+// ensureSourceCoverAvailable kiểm tra tác phẩm có nguồn đã có file ảnh nguồn hợp lệ trên đĩa chưa.
+// Nếu ws.cover_file trống hoặc thiếu file trên đĩa mà có cover_url, tải lại ảnh nguồn trước khi sửa DB/xóa ảnh riêng.
+func (a *App) ensureSourceCoverAvailable(workUUID string) (bool, error) {
+	ref, err := a.store.GetWorkSourceRef(workUUID)
+	if err != nil {
+		// Tác phẩm nhập tay (chưa gắn nguồn) -> không cần tải ảnh nguồn.
+		return false, nil
+	}
+	if ref.CoverFile != "" {
+		if _, statErr := os.Stat(filepath.Join(a.paths.CoversDir, ref.CoverFile)); statErr == nil {
+			return true, nil
+		}
+	}
+	if strings.TrimSpace(ref.CoverURL) == "" {
+		return false, nil
+	}
+
+	ctx, cancel := context.WithTimeout(a.requestContext(), 15*time.Second)
+	saved, dlErr := sources.DownloadCover(ctx, nil, ref.CoverURL, a.paths.CoversDir, workUUID, fmt.Sprintf("source_%d", time.Now().UnixMilli()))
+	cancel()
+	if dlErr != nil || saved == "" {
+		if dlErr == nil {
+			dlErr = fmt.Errorf("không lưu được file ảnh bìa từ nguồn")
+		}
+		return false, dlErr
+	}
+	if err := a.store.SetSourceCoverFile(workUUID, saved); err != nil {
+		_ = os.Remove(filepath.Join(a.paths.CoversDir, saved))
+		return false, err
+	}
+	return true, nil
+}
+
 // UpdateWork cập nhật thông tin tác phẩm và quản lý file ảnh bìa mới/cũ.
 func (a *App) UpdateWork(req UpdateWorkRequest) (db.WorkDetail, error) {
 	var newCoverFile string
-	if req.CoverAction == "replace" {
+	switch req.CoverAction {
+	case "replace":
 		// Thêm dấu thời gian ngắn vào tên file để tránh trình duyệt/WebView giữ ảnh cũ trong cache.
 		suffix := fmt.Sprintf("user_%d", time.Now().UnixMilli())
 		saved, err := saveBase64Cover(a.paths.CoversDir, req.UUID, suffix, req.CoverDataURL)
@@ -295,6 +364,10 @@ func (a *App) UpdateWork(req UpdateWorkRequest) (db.WorkDetail, error) {
 			return db.WorkDetail{}, err
 		}
 		newCoverFile = saved
+	case "clear":
+		// Với tác phẩm có nguồn đã bị xóa file nguồn trước đó: thử tải lại ảnh nguồn trước để hiện ngay ảnh nguồn.
+		// Nếu tải lỗi (vd đang offline), vẫn cho phép clear; ảnh nguồn sẽ tự được tải lại ở lần Làm mới sau.
+		_, _ = a.ensureSourceCoverAvailable(req.UUID)
 	}
 
 	detail, oldCovers, err := a.store.UpdateWork(db.UpdateWorkInput{
@@ -999,8 +1072,15 @@ func (a *App) AttachSourceToWork(req AttachSourceRequest) (db.WorkDetail, error)
 		return db.WorkDetail{}, err
 	}
 
+	keepCover := false
+	for _, f := range req.KeepFields {
+		if strings.EqualFold(strings.TrimSpace(f), "cover") {
+			keepCover = true
+			break
+		}
+	}
 	coverFile := ""
-	if data.CoverURL != "" {
+	if data.CoverURL != "" && !(keepCover && current.CoverFile != "") {
 		suffix := fmt.Sprintf("source_%d", time.Now().UnixMilli())
 		if saved, err := sources.DownloadCover(ctx, nil, data.CoverURL, a.paths.CoversDir, current.UUID, suffix); err == nil {
 			coverFile = saved
@@ -1109,8 +1189,16 @@ func (a *App) RefreshWorkFromSource(workUUID string) (db.WorkDetail, error) {
 	return a.refreshSingleRef(ctx, ref)
 }
 
-// UnlockWorkField mở khóa và hoàn tác một trường đã sửa tay về lại dữ liệu gốc từ nguồn (chạy offline).
+// UnlockWorkField mở khóa và hoàn tác một trường đã sửa tay về lại dữ liệu gốc từ nguồn.
+// Với trường ảnh bìa ("cover"): nếu file ảnh nguồn đã bị xóa hoặc thiếu trên đĩa mà có cover_url,
+// phải tải lại được ảnh nguồn TRƯỚC rồi mới mở khóa và xóa ảnh riêng; nếu tải lỗi sẽ báo lỗi và giữ nguyên ảnh riêng.
 func (a *App) UnlockWorkField(workUUID, field string) (db.WorkDetail, error) {
+	if strings.EqualFold(strings.TrimSpace(field), "cover") {
+		if _, err := a.ensureSourceCoverAvailable(workUUID); err != nil {
+			return db.WorkDetail{}, fmt.Errorf("không tải lại được ảnh bìa gốc từ nguồn (đã giữ nguyên ảnh bìa hiện tại): %w", err)
+		}
+	}
+
 	detail, oldCovers, err := a.store.UnlockWorkField(workUUID, field)
 	if err != nil {
 		return db.WorkDetail{}, err
@@ -1372,9 +1460,9 @@ func (a *App) refreshSingleRef(ctx context.Context, ref db.SourceRefInfo) (db.Wo
 		return db.WorkDetail{}, err
 	}
 
-	// Chỉ tải lại ảnh bìa khi URL thay đổi hoặc file bìa nguồn cục bộ không còn tồn tại.
+	// Chỉ tải lại ảnh bìa khi người dùng chưa khóa ảnh bìa riêng, và URL thay đổi hoặc file nguồn bị thiếu.
 	coverFile := ""
-	needDownloadCover := data.CoverURL != ""
+	needDownloadCover := data.CoverURL != "" && !ref.CoverLocked
 	if needDownloadCover && data.CoverURL == ref.CoverURL && ref.CoverFile != "" {
 		if _, statErr := os.Stat(filepath.Join(a.paths.CoversDir, ref.CoverFile)); statErr == nil {
 			needDownloadCover = false

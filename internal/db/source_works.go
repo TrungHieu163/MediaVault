@@ -504,13 +504,31 @@ func (s *Store) AttachSourceToWork(in AttachSourceInput) (WorkDetail, []string, 
 		wDesc = current.Description
 	}
 	var oldCoversToRemove []string
+	newCoverFile := strings.TrimSpace(in.CoverFile)
 	if keep["cover"] && current.CoverFile != "" {
 		wCover = current.CoverFile
-	} else if oldUserCover.Valid && oldUserCover.String != "" && oldUserCover.String != in.CoverFile {
-		oldCoversToRemove = append(oldCoversToRemove, oldUserCover.String)
-	}
-	if oldSourceCover.Valid && oldSourceCover.String != "" && oldSourceCover.String != in.CoverFile && (!keep["cover"] || oldSourceCover.String != current.CoverFile) {
-		oldCoversToRemove = append(oldCoversToRemove, oldSourceCover.String)
+		// Người dùng giữ ảnh riêng -> không lưu file ảnh nguồn thừa trên ổ đĩa (vẫn giữ cover_url).
+		srcCoverFile = nil
+		if oldSourceCover.Valid && oldSourceCover.String != "" && oldSourceCover.String != current.CoverFile {
+			oldCoversToRemove = append(oldCoversToRemove, oldSourceCover.String)
+		}
+	} else if newCoverFile == "" && current.CoverFile != "" {
+		// Tải ảnh mới từ nguồn thất bại (hoặc nguồn không có ảnh): giữ nguyên ảnh cũ trong works.cover_file để không mất ảnh.
+		wCover = current.CoverFile
+		srcCoverFile = nil
+		if oldUserCover.Valid && oldUserCover.String != "" && oldUserCover.String != current.CoverFile {
+			oldCoversToRemove = append(oldCoversToRemove, oldUserCover.String)
+		}
+		if oldSourceCover.Valid && oldSourceCover.String != "" && oldSourceCover.String != current.CoverFile {
+			oldCoversToRemove = append(oldCoversToRemove, oldSourceCover.String)
+		}
+	} else {
+		if oldUserCover.Valid && oldUserCover.String != "" && oldUserCover.String != newCoverFile {
+			oldCoversToRemove = append(oldCoversToRemove, oldUserCover.String)
+		}
+		if oldSourceCover.Valid && oldSourceCover.String != "" && oldSourceCover.String != newCoverFile {
+			oldCoversToRemove = append(oldCoversToRemove, oldSourceCover.String)
+		}
 	}
 	if keep["total"] && current.Total != nil {
 		wTotal = *current.Total

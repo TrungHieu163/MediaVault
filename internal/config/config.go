@@ -16,8 +16,9 @@ type Config struct {
 	AutoBackupEnabled bool   `json:"auto_backup_enabled"`            // tự sao lưu ZIP mỗi lần đóng app (ghi đè file ngày hôm nay)
 	AutoBackupDir     string `json:"auto_backup_dir,omitempty"`      // rỗng = mặc định data/backups/
 	LastAutoBackupDay string `json:"last_auto_backup_day,omitempty"` // YYYY-MM-DD (tương thích bản cũ)
-	LastAutoBackupAt  string `json:"last_auto_backup_at,omitempty"`  // RFC3339 UTC của lần tự sao lưu gần nhất
-	CoversOptimized   bool   `json:"covers_optimized,omitempty"`     // đã tự nén ảnh bìa cũ 1 lần khi mở app
+	LastAutoBackupAt      string `json:"last_auto_backup_at,omitempty"`     // RFC3339 UTC của lần tự sao lưu gần nhất
+	CoversOptimized       bool   `json:"covers_optimized,omitempty"`        // đã tự nén ảnh bìa cũ 1 lần khi mở app
+	ShadowedCoversCleaned bool   `json:"shadowed_covers_cleaned,omitempty"` // đã dọn 1 lần các file ảnh nguồn cũ bị ảnh riêng che (có sao lưu ZIP trước)
 }
 
 // NormalizeAccent chuẩn hóa giá trị màu nhấn ("blue", "orange", hoặc mã hex "#RRGGBB").

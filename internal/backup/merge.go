@@ -442,9 +442,11 @@ func RedownloadMissingCovers(ctx context.Context, store *db.Store, coversDir str
 		coverURL  string
 	}
 	rows, err := store.DB().Query(`
-		SELECT work_uuid, COALESCE(cover_file, ''), COALESCE(cover_url, '')
-		FROM work_sources
-		WHERE COALESCE(cover_url, '') != ''
+		SELECT ws.work_uuid, COALESCE(ws.cover_file, ''), COALESCE(ws.cover_url, '')
+		FROM work_sources ws
+		JOIN works w ON w.uuid = ws.work_uuid
+		WHERE COALESCE(ws.cover_url, '') != ''
+		  AND COALESCE(w.cover_file, '') = ''
 	`)
 	if err != nil {
 		return 0, 0

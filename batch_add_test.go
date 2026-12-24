@@ -487,3 +487,66 @@ func TestBatchCommitAdd_MarkCompletedFull(t *testing.T) {
 		t.Errorf("expected status=completed progress=24, got %q/%d", d.Status, d.Progress)
 	}
 }
+
+func TestBatchCommitAdd_ReportsMarkWorkProgressCompleteError(t *testing.T) {
+	withZeroBatchGaps(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"Media": map[string]any{
+					"id":       153518,
+					"type":     "ANIME",
+					"format":   "TV",
+					"siteUrl":  "https://anilist.co/anime/153518",
+					"title":    map[string]any{"romaji": "Dungeon Meshi"},
+					"episodes": 24,
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	app := newBatchTestApp(t, srv.URL)
+
+	// Gây lỗi có chủ đích khi MarkWorkProgressComplete cập nhật works.progress.
+	if _, err := app.store.DB().Exec(`
+		CREATE TRIGGER fail_mark_progress
+		BEFORE UPDATE OF progress ON works
+		BEGIN
+			SELECT RAISE(ABORT, 'simulated progress update error');
+		END;
+	`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	res, err := app.BatchCommitAdd(BatchCommitRequest{
+		Category:          "anime",
+		MarkCompletedFull: true,
+		Rows: []BatchCommitRow{
+			{
+				Index:    0,
+				Query:    "Dungeon Meshi",
+				Action:   "source",
+				Category: "anime",
+				Status:   "completed",
+				Source:   "anilist",
+				SourceID: "153518",
+				Title:    "Dungeon Meshi",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BatchCommitAdd returned top-level error: %v", err)
+	}
+	// Tác phẩm ĐÃ được thêm vào DB -> phải tính là Added=1, Failed=0, kèm cảnh báo trong Error để không khiến người dùng thêm trùng.
+	if res.Added != 1 || res.Failed != 0 {
+		t.Fatalf("expected Added=1 Failed=0 with warning when MarkWorkProgressComplete fails, got Added=%d Failed=%d (items=%+v)",
+			res.Added, res.Failed, res.Items)
+	}
+	if len(res.Items) != 1 || res.Items[0].Outcome != "added" || res.Items[0].WorkUUID == "" ||
+		!strings.Contains(res.Items[0].Error, "Đã thêm nhưng không đánh dấu tiến độ hết được") ||
+		!strings.Contains(res.Items[0].Error, "simulated progress update error") {
+		t.Fatalf("expected added item with warning message, got %+v", res.Items)
+	}
+}

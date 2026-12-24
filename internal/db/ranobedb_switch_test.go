@@ -595,3 +595,73 @@ func TestRefreshWorkSource_DoesNotReaddHiddenVolAfterNullSourcePartID(t *testing
 		t.Errorf("unexpected hidden row state: pos=%d label=%q spid=%q hidden=%d", pos2, label2, spid2, hiddenCount)
 	}
 }
+
+// TestUpdateWork_DoesNotDuplicateRanobeDBVol1 tái hiện lỗi người dùng gặp trên Your Story:
+// Sau khi gắn nguồn RanobeDB (có rdb-book-45300 = Vol 1), vào Chỉnh sửa và lưu lại (in.Total = 1)
+// trước đây gọi syncVolumeChecklistTx chỉ kiểm tra source_part_id = 'vol-1' nên chèn thêm một Vol 1 trùng.
+func TestUpdateWork_DoesNotDuplicateRanobeDBVol1(t *testing.T) {
+	store := openTestStore(t)
+
+	created, err := store.CreateWorkFromSource(CreateFromSourceInput{
+		Category:   "novel",
+		Status:     "completed",
+		Source:     "ranobedb",
+		SourceType: "novel",
+		SourceID:   "9999",
+		Title:      "Your Story",
+		Total:      intPtrVal(1),
+		Unit:       "volume",
+		Parts: []SourcePartInput{
+			{SourcePartID: "rdb-book-45300", Label: "Vol 1", Tooltip: "Kimi no Hanashi"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkFromSource: %v", err)
+	}
+	if _, err := store.ToggleWorkPart(created.UUID, created.Parts[0].UUID, true); err != nil {
+		t.Fatalf("tick Vol 1: %v", err)
+	}
+
+	// Lưu Chỉnh sửa với Total=1 (không đổi số vol, chỉ sửa tên/số chương/mô tả).
+	updated, _, err := store.UpdateWork(UpdateWorkInput{
+		UUID:        created.UUID,
+		Status:      "completed",
+		Title:       "Your Story",
+		Total:       intPtrVal(1),
+		Chapters:    intPtrVal(12),
+		Description: "Edited description",
+		CoverAction: "keep",
+	})
+	if err != nil {
+		t.Fatalf("UpdateWork(total=1): %v", err)
+	}
+	if len(updated.Parts) != 1 {
+		t.Fatalf("expected 1 part (no duplicate Vol 1!), got %d: %+v", len(updated.Parts), updated.Parts)
+	}
+	if updated.Parts[0].SourcePartID != "rdb-book-45300" || !updated.Parts[0].Done || updated.Parts[0].Tooltip != "Kimi no Hanashi" {
+		t.Errorf("unexpected part[0]: %+v", updated.Parts[0])
+	}
+
+	// Nếu người dùng tăng Total lên 2 -> giữ nguyên Vol 1 của RanobeDB (done=1) và chỉ thêm Vol 2 mới.
+	updated2, _, err := store.UpdateWork(UpdateWorkInput{
+		UUID:        created.UUID,
+		Status:      "completed",
+		Title:       "Your Story",
+		Total:       intPtrVal(2),
+		Chapters:    intPtrVal(12),
+		Description: "Edited description",
+		CoverAction: "keep",
+	})
+	if err != nil {
+		t.Fatalf("UpdateWork(total=2): %v", err)
+	}
+	if len(updated2.Parts) != 2 {
+		t.Fatalf("expected 2 parts (Vol 1 + Vol 2), got %d: %+v", len(updated2.Parts), updated2.Parts)
+	}
+	if updated2.Parts[0].SourcePartID != "rdb-book-45300" || !updated2.Parts[0].Done {
+		t.Errorf("expected Vol 1 kept from RanobeDB with done=true, got %+v", updated2.Parts[0])
+	}
+	if updated2.Parts[1].Label != "Vol 2" || updated2.Parts[1].SourcePartID != "vol-2" || updated2.Parts[1].Done {
+		t.Errorf("expected Vol 2 added as vol-2 with done=false, got %+v", updated2.Parts[1])
+	}
+}

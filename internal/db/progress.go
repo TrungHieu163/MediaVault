@@ -203,38 +203,80 @@ func (s *Store) listVisibleParts(workUUID string) ([]PartItem, error) {
 }
 
 // syncVolumeChecklistTx bảo đảm các mục Vol 1..totalVol tồn tại trong bảng parts
-// và KHÔNG BAO GIỜ xóa bất kỳ Vol nào đã đánh dấu hoàn thành (done = 1).
+// và KHÔNG BAO GIỜ tạo trùng với Vol đã có từ nguồn khác (vd RanobeDB dùng 'rdb-book-<id>')
+// hoặc xóa bất kỳ Vol nào đã đánh dấu hoàn thành (done = 1).
 func syncVolumeChecklistTx(tx *sql.Tx, workUUID string, totalVol int) error {
 	if totalVol <= 0 {
 		return nil
 	}
 
-	existing := map[string]bool{}
-	rows, err := tx.Query(`SELECT COALESCE(source_part_id, '') FROM parts WHERE work_uuid = ?`, workUUID)
+	type existingVolRow struct {
+		uuid   string
+		spid   string
+		pos    int
+		hidden int
+	}
+	existingBySPID := map[string]existingVolRow{}
+	existingByVolNum := map[int]existingVolRow{}
+	maxPos := 0
+
+	rows, err := tx.Query(`
+		SELECT uuid, label, COALESCE(source_part_id, ''), position, hidden
+		FROM parts
+		WHERE work_uuid = ?
+		ORDER BY position ASC, uuid ASC
+	`, workUUID)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
-		var spid string
-		if err := rows.Scan(&spid); err == nil && spid != "" {
-			existing[spid] = true
+		var u, lbl, spid string
+		var pos, hidden int
+		if err := rows.Scan(&u, &lbl, &spid, &pos, &hidden); err == nil {
+			row := existingVolRow{uuid: u, spid: spid, pos: pos, hidden: hidden}
+			if spid != "" {
+				existingBySPID[spid] = row
+			}
+			if vn, ok := ExtractVolumeNumber(spid, lbl); ok {
+				prev, exists := existingByVolNum[vn]
+				if !exists || (prev.hidden == 1 && hidden == 0) {
+					existingByVolNum[vn] = row
+				}
+			}
+			if pos > maxPos {
+				maxPos = pos
+			}
 		}
 	}
 	rows.Close()
 
 	for i := 1; i <= totalVol; i++ {
 		spid := fmt.Sprintf("vol-%d", i)
-		if existing[spid] {
+		if old, ok := existingBySPID[spid]; ok {
 			// Bỏ ẩn nếu trước đó từng bị ẩn.
-			if _, err := tx.Exec(`UPDATE parts SET hidden = 0, position = ? WHERE work_uuid = ? AND source_part_id = ?`, i, workUUID, spid); err != nil {
+			if _, err := tx.Exec(`UPDATE parts SET hidden = 0, position = ? WHERE uuid = ? AND work_uuid = ?`, i, old.uuid, workUUID); err != nil {
 				return err
 			}
 			continue
 		}
+		// Nếu đã có tập số i từ nguồn khác (vd RanobeDB 'rdb-book-<id>') hoặc nhập tay, giữ nguyên và không chèn bản trùng.
+		if old, ok := existingByVolNum[i]; ok {
+			if old.hidden == 1 {
+				if _, err := tx.Exec(`UPDATE parts SET hidden = 0 WHERE uuid = ? AND work_uuid = ?`, old.uuid, workUUID); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		nextPos := i
+		if maxPos >= nextPos {
+			nextPos = maxPos + 1
+		}
+		maxPos = nextPos
 		if _, err := tx.Exec(`
 			INSERT INTO parts (uuid, work_uuid, position, label, source_part_id, done, hidden)
 			VALUES (?, ?, ?, ?, ?, 0, 0)
-		`, uuid.NewString(), workUUID, i, fmt.Sprintf("Vol %d", i), spid); err != nil {
+		`, uuid.NewString(), workUUID, nextPos, fmt.Sprintf("Vol %d", i), spid); err != nil {
 			return err
 		}
 	}

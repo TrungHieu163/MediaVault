@@ -111,8 +111,8 @@ MediaVault/
      - **Gộp (Merge)** với kho hiện tại: nhận diện trùng qua `UUID` hoặc `(nguồn + ID)`; khi xung đột cho chọn cách xử lý (*Giữ bản đang có*, *Lấy bản mới hơn*, hoặc *Ưu tiên file nhập*).
 
    - Ghi nhận tác phẩm đã xóa (`UUID`, `deleted_at`). Khi Gộp, mặc định không khôi phục mục đã xóa, có tùy chọn khôi phục.
-   - Từ chối file tạo bởi phiên bản mới hơn app. `data/backups/` giữ 10 bản gần nhất.
-   - **Tự sao lưu khi đóng app:** Nếu bật (và thư viện không trống), mỗi lần đóng app tự động sao lưu ZIP và ghi đè an toàn file của ngày hôm nay (`MediaVault-auto-YYYYMMDD.zip`, không gồm `config.json`), cho phép chọn thư mục lưu trong *Cài đặt* (mặc định `data/backups/`), giữ tối đa 10 ngày gần nhất (không xóa các file khác trong thư mục). Nếu ghi file mới thất bại thì file cũ phải còn nguyên và không được chặn đóng app.
+   - Từ chối file tạo bởi phiên bản mới hơn app. Nhóm bản sao lưu an toàn (`pre-restore`, `pre-delete`, `pre-migrate`, `pre-optimize`) giữ tối đa **5 bản mới nhất** (tính chung cả nhóm, không xóa file của nhóm tự sao lưu hay file người dùng tự đặt tên).
+   - **Tự sao lưu khi đóng app:** Nếu bật (và thư viện không trống), mỗi lần đóng app tự động sao lưu ZIP và ghi đè an toàn file của ngày hôm nay (`MediaVault-auto-YYYYMMDD.zip`, không gồm `config.json`), cho phép chọn thư mục lưu trong *Cài đặt* (mặc định `data/backups/`), giữ tối đa **5 ngày gần nhất** (không xóa bản an toàn hay các file khác trong thư mục). Nếu ghi file mới thất bại thì file cũ phải còn nguyên và không được chặn đóng app.
 
 8. **Quản lý phụ trợ gọn nhẹ:**
    - `created_at`, `updated_at` tự động (chỉ để sắp xếp và gộp dữ liệu); `updated_at` chỉ đổi khi người dùng sửa.

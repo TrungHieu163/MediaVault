@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"mediavault/internal/covers"
 )
 
 const (
@@ -95,6 +97,9 @@ func saveBase64Cover(coversDir, workUUID, suffix, dataURL string) (string, error
 	if !ok {
 		return "", fmt.Errorf("chỉ hỗ trợ ảnh PNG, JPEG, WebP hoặc GIF (nhận được: %s)", mime)
 	}
+
+	// Thu nhỏ cạnh dài tối đa 600px, nén JPEG chất lượng 85 (chỉ dùng nếu nhỏ hơn file gốc; GIF giữ nguyên).
+	raw, ext, _ = covers.OptimizeImage(raw, ext)
 
 	if err := os.MkdirAll(coversDir, 0o755); err != nil {
 		return "", fmt.Errorf("không thể tạo thư mục ảnh bìa: %w", err)

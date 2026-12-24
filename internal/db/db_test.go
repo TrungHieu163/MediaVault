@@ -246,18 +246,47 @@ func TestRefusesNewerDatabaseVersion(t *testing.T) {
 	}
 }
 
-func TestPruneBackupsKeepsTenNewest(t *testing.T) {
+func TestPruneBackupsKeepsFiveSafetyAndIsolatesOtherGroups(t *testing.T) {
 	dir := t.TempDir()
 	baseTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-	for i := 1; i <= 14; i++ {
-		name := fmt.Sprintf("library-backup-%02d.db", i)
+	// 8 file thuộc nhóm bản an toàn (trộn lẫn pre-restore, pre-delete, pre-migrate, pre-optimize).
+	safetyNames := []string{
+		"pre-restore-20260101-000100.000.zip",           // #1 cũ nhất -> phải bị xóa
+		"library-pre-migrate-v1-to-v2-20260101.db",      // #2 -> phải bị xóa
+		"pre-delete-20260101-000300.000.zip",            // #3 -> phải bị xóa
+		"pre-migrate-20260101-000400.000.db",            // #4 -> giữ
+		"pre-optimize-20260101-000500.000.zip",          // #5 -> giữ
+		"pre-restore-20260101-000600.000.zip",           // #6 -> giữ
+		"pre-delete-20260101-000700.000.zip",            // #7 -> giữ
+		"library-pre-migrate-v2-to-v3-20260101.db",      // #8 mới nhất -> giữ
+	}
+	for i, name := range safetyNames {
 		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+		if err := os.WriteFile(p, []byte("safety"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		ts := baseTime.Add(time.Duration(i) * time.Minute)
+		ts := baseTime.Add(time.Duration(i+1) * time.Minute)
 		if err := os.Chtimes(p, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Các file thuộc nhóm MediaVault-auto-* và file do người dùng tự đặt tên (cũ hơn cả bản an toàn)
+	// -> tuyệt đối KHÔNG được bị PruneBackups xóa!
+	protectedNames := []string{
+		"MediaVault-auto-20251201.zip",
+		"MediaVault-auto-20251202.zip",
+		"MyManualBackup.zip",
+		"custom-library-copy.db",
+	}
+	for _, name := range protectedNames {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		oldTs := baseTime.Add(-24 * time.Hour)
+		if err := os.Chtimes(p, oldTs, oldTs); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -266,21 +295,23 @@ func TestPruneBackupsKeepsTenNewest(t *testing.T) {
 		t.Fatalf("PruneBackups failed: %v", err)
 	}
 
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 10 {
-		t.Fatalf("remaining backups = %d, want 10", len(entries))
-	}
-	// 4 bản cũ nhất (01..04) phải đã bị xóa; 05..14 còn lại.
-	for _, oldName := range []string{"library-backup-01.db", "library-backup-04.db"} {
-		if _, err := os.Stat(filepath.Join(dir, oldName)); !os.IsNotExist(err) {
-			t.Fatalf("expected old backup %s to be deleted", oldName)
+	// 3 bản an toàn cũ nhất phải bị xóa.
+	for _, removed := range safetyNames[:3] {
+		if _, err := os.Stat(filepath.Join(dir, removed)); !os.IsNotExist(err) {
+			t.Fatalf("expected old safety backup %s to be deleted", removed)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(dir, "library-backup-14.db")); err != nil {
-		t.Fatalf("expected newest backup to remain: %v", err)
+	// 5 bản an toàn mới nhất phải còn nguyên.
+	for _, kept := range safetyNames[3:] {
+		if _, err := os.Stat(filepath.Join(dir, kept)); err != nil {
+			t.Fatalf("expected recent safety backup %s to remain: %v", kept, err)
+		}
+	}
+	// Toàn bộ MediaVault-auto-* và file người dùng tự đặt tên phải còn nguyên.
+	for _, kept := range protectedNames {
+		if _, err := os.Stat(filepath.Join(dir, kept)); err != nil {
+			t.Fatalf("expected protected file %s to remain untouched: %v", kept, err)
+		}
 	}
 }
 

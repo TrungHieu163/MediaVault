@@ -17,6 +17,7 @@ type Config struct {
 	AutoBackupDir     string `json:"auto_backup_dir,omitempty"`      // rỗng = mặc định data/backups/
 	LastAutoBackupDay string `json:"last_auto_backup_day,omitempty"` // YYYY-MM-DD (tương thích bản cũ)
 	LastAutoBackupAt  string `json:"last_auto_backup_at,omitempty"`  // RFC3339 UTC của lần tự sao lưu gần nhất
+	CoversOptimized   bool   `json:"covers_optimized,omitempty"`     // đã tự nén ảnh bìa cũ 1 lần khi mở app
 }
 
 // NormalizeAccent chuẩn hóa giá trị màu nhấn ("blue", "orange", hoặc mã hex "#RRGGBB").

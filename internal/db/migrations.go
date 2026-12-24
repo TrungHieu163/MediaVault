@@ -13,8 +13,9 @@ import (
 const (
 	// LatestSchemaVersion là phiên bản schema mới nhất mà bản app này hỗ trợ.
 	LatestSchemaVersion = 3
-	// MaxBackupFiles giới hạn số bản sao lưu giữ lại trong data/backups/.
-	MaxBackupFiles = 10
+	// MaxBackupFiles giới hạn số bản sao lưu an toàn (pre-restore, pre-delete, pre-migrate, pre-optimize)
+	// giữ lại trong data/backups/, tính chung cả nhóm.
+	MaxBackupFiles = 5
 )
 
 type migrationStep struct {
@@ -277,7 +278,24 @@ func backupDatabaseBeforeMigration(sqlDB *sql.DB, backupsDir string, fromVer, to
 	return dest, nil
 }
 
-// PruneBackups chỉ giữ lại tối đa maxKeep file sao lưu mới nhất trong data/backups/.
+// isSafetyBackupFile nhận diện các file thuộc nhóm "bản sao lưu an toàn" do app tự tạo
+// (pre-restore, pre-delete, pre-migrate / library-pre-migrate, pre-optimize).
+// Không bao giờ khớp với MediaVault-auto-* hay file do người dùng tự đặt tên.
+func isSafetyBackupFile(name string) bool {
+	lower := strings.ToLower(name)
+	if !strings.HasSuffix(lower, ".db") && !strings.HasSuffix(lower, ".zip") {
+		return false
+	}
+	return strings.HasPrefix(lower, "pre-restore-") ||
+		strings.HasPrefix(lower, "pre-delete-") ||
+		strings.HasPrefix(lower, "pre-migrate-") ||
+		strings.HasPrefix(lower, "library-pre-migrate-") ||
+		strings.HasPrefix(lower, "pre-optimize-")
+}
+
+// PruneBackups chỉ giữ lại tối đa maxKeep file mới nhất trong nhóm bản sao lưu an toàn
+// (pre-restore, pre-delete, pre-migrate, pre-optimize), tính chung cả nhóm.
+// Tuyệt đối không xóa MediaVault-auto-* và không đụng vào file do người dùng tự đặt tên.
 func PruneBackups(backupsDir string, maxKeep int) error {
 	if maxKeep <= 0 {
 		return nil
@@ -300,8 +318,7 @@ func PruneBackups(backupsDir string, maxKeep int) error {
 		if e.IsDir() {
 			continue
 		}
-		lower := strings.ToLower(e.Name())
-		if !strings.HasSuffix(lower, ".db") && !strings.HasSuffix(lower, ".zip") {
+		if !isSafetyBackupFile(e.Name()) {
 			continue
 		}
 		info, err := e.Info()

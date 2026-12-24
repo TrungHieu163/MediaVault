@@ -130,7 +130,7 @@ Khung **Master–Detail** luôn mở sẵn:
 - **Chỉnh sửa:** đánh dấu trường đã khóa, sửa được tên phụ.
 - **Series:** tạo, đổi tên, xóa; tìm và thêm/gỡ tác phẩm.
 - **Sao lưu & Khôi phục:** xuất ZIP/JSON; chọn Ghi đè hoặc Gộp; danh sách xung đột, có lựa chọn áp dụng cho tất cả.
-- **Cài đặt:** RAWG API key (ẩn/hiện, nút kiểm tra kết nối), giao diện & màu nhấn, tự sao lưu ZIP mỗi lần đóng app (bật/tắt, chọn thư mục, giữ 10 ngày gần nhất), phiên bản và kiểm tra cập nhật (có nhãn báo nhẹ trên Toolbar khi mở app nếu có bản mới, không tự cài).
+- **Cài đặt:** RAWG API key (ẩn/hiện, nút kiểm tra kết nối), giao diện & màu nhấn, tự sao lưu ZIP mỗi lần đóng app (bật/tắt, chọn thư mục, giữ 5 ngày gần nhất), phiên bản và kiểm tra cập nhật (có nhãn báo nhẹ trên Toolbar khi mở app nếu có bản mới, không tự cài).
 - **Xác nhận xóa:** nêu tên tác phẩm.
 - **Trạng thái cần thiết kế:** kho trống (lần đầu mở), không có kết quả, mất mạng, lỗi API, thiếu API key, đang làm mới, thiếu ảnh bìa.
 

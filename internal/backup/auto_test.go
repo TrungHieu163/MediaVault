@@ -132,10 +132,22 @@ func TestAutoBackupEveryCloseOverwriteRetentionAndFailureSafety(t *testing.T) {
 		}
 	}
 
-	// 5. Giả lập thêm 11 ngày tiếp theo (tổng 12 ngày) -> chỉ giữ đúng 10 file mới nhất!
-	for i := 1; i <= 11; i++ {
+	// 5. Đặt thêm các file thuộc nhóm bản an toàn vào cùng thư mục để kiểm tra cách ly 2 nhóm.
+	safetyFiles := []string{
+		"pre-restore-20261201-100000.000.zip",
+		"pre-delete-20261202-100000.000.zip",
+		"library-pre-migrate-v2-to-v3-20261203.db",
+	}
+	for _, name := range safetyFiles {
+		if err := os.WriteFile(filepath.Join(autoDir, name), []byte("safety"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Giả lập thêm 6 ngày tiếp theo (tổng 7 ngày: 10..16) -> chỉ giữ đúng 5 file MediaVault-auto-* mới nhất (12..16)!
+	for i := 1; i <= 6; i++ {
 		d := day1.AddDate(0, 0, i)
-		r, err := RunDailyAutoBackup(store, coversDir, autoDir, "1.0.2", d, AutoBackupMaxKeep)
+		r, err := RunDailyAutoBackup(store, coversDir, autoDir, "1.0.9", d, AutoBackupMaxKeep)
 		if err != nil {
 			t.Fatalf("day +%d failed: %v", i, err)
 		}
@@ -150,14 +162,34 @@ func TestAutoBackupEveryCloseOverwriteRetentionAndFailureSafety(t *testing.T) {
 			t.Fatalf("expected old auto backup %s pruned", p)
 		}
 	}
-	for d := 12; d <= 21; d++ {
+	for d := 12; d <= 16; d++ {
 		p := filepath.Join(autoDir, fmt.Sprintf("MediaVault-auto-202612%02d.zip", d))
 		if !fileExists(p) {
 			t.Fatalf("expected recent auto backup %s kept", p)
 		}
 	}
 
+	// Dọn nhóm MediaVault-auto-* tuyệt đối KHÔNG được xóa file nhóm an toàn hay file người dùng tự đặt tên.
+	for _, name := range safetyFiles {
+		if !fileExists(filepath.Join(autoDir, name)) {
+			t.Fatalf("safety backup %s must never be deleted by PruneAutoBackups", name)
+		}
+	}
 	if !fileExists(unrelatedPath) {
 		t.Fatalf("unrelated user file must never be deleted by PruneAutoBackups")
+	}
+
+	// Ngược lại, dọn nhóm bản an toàn (db.PruneBackups) cũng KHÔNG được xóa bất kỳ file MediaVault-auto-* hay file người dùng nào.
+	if err := db.PruneBackups(autoDir, db.MaxBackupFiles); err != nil {
+		t.Fatalf("db.PruneBackups failed: %v", err)
+	}
+	for d := 12; d <= 16; d++ {
+		p := filepath.Join(autoDir, fmt.Sprintf("MediaVault-auto-202612%02d.zip", d))
+		if !fileExists(p) {
+			t.Fatalf("auto backup %s must never be deleted by db.PruneBackups", p)
+		}
+	}
+	if !fileExists(unrelatedPath) {
+		t.Fatalf("unrelated user file must never be deleted by db.PruneBackups")
 	}
 }

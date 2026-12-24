@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"mediavault/internal/covers"
 )
 
 const maxRemoteCoverBytes = 10 * 1024 * 1024 // Giới hạn ảnh bìa tải về tối đa 10 MB
@@ -61,6 +63,9 @@ func DownloadCover(ctx context.Context, client *http.Client, rawURL, coversDir, 
 	if !ok {
 		return "", fmt.Errorf("định dạng ảnh bìa không được hỗ trợ")
 	}
+
+	// Thu nhỏ cạnh dài tối đa 600px, nén JPEG chất lượng 85 (chỉ dùng nếu nhỏ hơn file gốc; GIF giữ nguyên).
+	data, ext, _ = covers.OptimizeImage(data, ext)
 
 	if err := os.MkdirAll(coversDir, 0o755); err != nil {
 		return "", fmt.Errorf("không tạo được thư mục ảnh bìa: %w", err)

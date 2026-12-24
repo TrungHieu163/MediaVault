@@ -120,7 +120,7 @@ export function openBackupModal(opts: BackupModalOptions): void {
 
   const footer = el("div", "modal-footer");
   footer.append(
-    el("span", "modal-footer-hint", "data/backups/ tự giữ 10 bản gần nhất · Esc để đóng")
+    el("span", "modal-footer-hint", "data/backups/ tự giữ 5 bản an toàn gần nhất · Esc để đóng")
   );
   const doneBtn = el("button", "btn btn-ghost", "Đóng");
   doneBtn.type = "button";

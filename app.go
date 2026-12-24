@@ -16,6 +16,7 @@ import (
 
 	"mediavault/internal/backup"
 	"mediavault/internal/config"
+	"mediavault/internal/covers"
 	"mediavault/internal/db"
 	"mediavault/internal/paths"
 	"mediavault/internal/sources"
@@ -124,6 +125,9 @@ func (a *App) startup(ctx context.Context) {
 		a.dbSchemaVersion = schemaVer
 	}
 
+	// Nén ảnh bìa cũ một lần duy nhất (tự sao lưu ZIP trước; sao lưu lỗi thì dừng không nén).
+	a.runOneTimeCoverOptimization()
+
 	// Sau khi bản mới đã khởi động ổn định (DB + cửa sổ sẵn sàng), dọn file MediaVault.old.exe ở nền.
 	if a.paths.BaseDir != "" {
 		go func(dir string) {
@@ -151,6 +155,26 @@ func (a *App) shutdown(_ context.Context) {
 	a.runAutoBackupOnShutdownLocked()
 	_ = a.store.Close()
 	a.store = nil
+}
+
+// runOneTimeCoverOptimization tự nén toàn bộ ảnh bìa đang có 1 lần duy nhất nếu chưa từng chạy.
+// Luôn sao lưu ZIP trước; nếu sao lưu lỗi sẽ dừng ngay, không nén ảnh và không đánh dấu đã làm.
+func (a *App) runOneTimeCoverOptimization() {
+	if a.store == nil || strings.TrimSpace(a.paths.ConfigPath) == "" {
+		return
+	}
+	cfg, err := config.Load(a.paths.ConfigPath)
+	if err != nil || cfg.CoversOptimized {
+		return
+	}
+	if _, err := covers.OptimizeExistingLibrary(a.store, a.paths.CoversDir, func() (string, error) {
+		return backup.CreatePreOptimizeBackup(a.store, a.paths.CoversDir, a.paths.BackupsDir, appVersion)
+	}); err != nil {
+		// Sao lưu trước khi nén thất bại -> dừng an toàn, giữ nguyên ảnh gốc, thử lại ở lần mở sau.
+		return
+	}
+	cfg.CoversOptimized = true
+	_ = config.Save(a.paths.ConfigPath, cfg)
 }
 
 // runAutoBackupOnShutdownLocked tự sao lưu ZIP mỗi lần đóng app (ghi đè file ngày hôm nay, giữ 10 ngày gần nhất).

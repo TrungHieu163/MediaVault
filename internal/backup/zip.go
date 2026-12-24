@@ -412,6 +412,12 @@ func CreatePreDeleteBackup(store *db.Store, coversDir, backupsDir, appVersion st
 	return createSafetyBackupWithPrefix(store, coversDir, backupsDir, appVersion, "pre-delete", "xóa hàng loạt")
 }
 
+// CreatePreOptimizeBackup tạo một bản sao lưu ZIP tự động trong data/backups/ trước khi nén ảnh bìa hàng loạt
+// và dọn giữ tối đa 10 bản mới nhất. Nếu tạo thất bại, người gọi PHẢI dừng và không nén ảnh nào.
+func CreatePreOptimizeBackup(store *db.Store, coversDir, backupsDir, appVersion string) (string, error) {
+	return createSafetyBackupWithPrefix(store, coversDir, backupsDir, appVersion, "pre-optimize", "tối ưu ảnh bìa")
+}
+
 func createSafetyBackupWithPrefix(store *db.Store, coversDir, backupsDir, appVersion, prefix, actionLabel string) (string, error) {
 	if err := os.MkdirAll(backupsDir, 0o755); err != nil {
 		return "", fmt.Errorf("không tạo được thư mục backups/: %w", err)

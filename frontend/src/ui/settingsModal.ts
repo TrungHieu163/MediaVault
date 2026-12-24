@@ -219,7 +219,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
     el(
       "span",
       undefined,
-      "Tự sao lưu ZIP mỗi lần đóng app (ghi đè file ngày hôm nay, giữ 10 ngày gần nhất)"
+      "Tự sao lưu ZIP mỗi lần đóng app (ghi đè file ngày hôm nay, giữ 5 ngày gần nhất)"
     )
   );
 

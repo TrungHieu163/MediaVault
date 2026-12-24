@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	// AutoBackupMaxKeep là số bản tự sao lưu hằng ngày tối đa được giữ lại.
-	AutoBackupMaxKeep = 10
+	// AutoBackupMaxKeep là số bản tự sao lưu hằng ngày tối đa được giữ lại (5 ngày gần nhất).
+	AutoBackupMaxKeep = 5
 	autoBackupPrefix  = "MediaVault-auto-"
 )
 
@@ -27,7 +27,7 @@ type AutoBackupResult struct {
 }
 
 // RunDailyAutoBackup thực hiện sao lưu ZIP mỗi lần đóng app vào targetDir, ghi đè an toàn file của ngày hôm nay
-// (MediaVault-auto-YYYYMMDD.zip) và chỉ giữ tối đa maxKeep file (10 ngày gần nhất).
+// (MediaVault-auto-YYYYMMDD.zip) và chỉ giữ tối đa maxKeep file (5 ngày gần nhất).
 // Nếu ghi file mới thất bại, file cũ của ngày hôm nay vẫn còn nguyên vì ExportZIP ghi file tạm rồi thay thế nguyên tử.
 // Chỉ dọn các file MediaVault-auto-*.zip, không bao giờ xóa file khác trong thư mục.
 func RunDailyAutoBackup(

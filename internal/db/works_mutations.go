@@ -379,8 +379,9 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 		}
 	}
 
-	// Nếu sửa tổng số vol của Manga/Novel > 0 thì đồng bộ checklist Vol 1..N (không xóa vol đã tick).
-	if (category == "manga" || category == "novel") && in.Total != nil && *in.Total > 0 {
+	// Chỉ đồng bộ checklist Vol 1..N khi là tác phẩm nhập tay hoặc khi người dùng thực sự sửa/khóa tổng số vol.
+	// Tránh trường hợp bộ RanobeDB có tập ngoại truyện (sub) làm ws.total > số tập chính bị tự chèn thêm Vol giả khi lưu Chỉnh sửa.
+	if (category == "manga" || category == "novel") && in.Total != nil && *in.Total > 0 && (hasSource == 0 || totalVal != nil) {
 		if err := syncVolumeChecklistTx(tx, in.UUID, *in.Total); err != nil {
 			return WorkDetail{}, nil, fmt.Errorf("không thể đồng bộ checklist Vol: %w", err)
 		}

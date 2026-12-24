@@ -665,3 +665,105 @@ func TestUpdateWork_DoesNotDuplicateRanobeDBVol1(t *testing.T) {
 		t.Errorf("expected Vol 2 added as vol-2 with done=false, got %+v", updated2.Parts[1])
 	}
 }
+
+// TestUpdateWork_RanobeDBWithSubBooksDoesNotAddFakeVols kiểm tra lỗi với các bộ như 86 / Monogatari:
+// Bộ có 2 tập chính + 1 ngoại truyện (sub) => ws.total = 3. Khi mở Chỉnh sửa và lưu lại (không đổi số vol),
+// không được tự chèn thêm Vol 3 giả.
+func TestUpdateWork_RanobeDBWithSubBooksDoesNotAddFakeVols(t *testing.T) {
+	store := openTestStore(t)
+
+	created, err := store.CreateWorkFromSource(CreateFromSourceInput{
+		Category:   "novel",
+		Status:     "active",
+		Source:     "ranobedb",
+		SourceType: "novel",
+		SourceID:   "6547",
+		Title:      "86 Eighty-Six",
+		Total:      intPtrVal(3), // 2 tập chính + 1 ngoại truyện
+		Unit:       "volume",
+		Parts: []SourcePartInput{
+			{SourcePartID: "rdb-1", Label: "Vol 1", Tooltip: "86 Vol 1"},
+			{SourcePartID: "rdb-sub-1", Label: "86 Alter.1", Tooltip: "86 Alter.1"},
+			{SourcePartID: "rdb-2", Label: "Vol 2", Tooltip: "86 Vol 2"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkFromSource: %v", err)
+	}
+
+	// Người dùng sửa ghi chú/tên trong Edit, không đổi Số vol (in.Total = 3 giống ws.total).
+	updated, _, err := store.UpdateWork(UpdateWorkInput{
+		UUID:        created.UUID,
+		Status:      "active",
+		Title:       "86 Eighty-Six (VN)",
+		Total:       intPtrVal(3),
+		Description: "Updated",
+		CoverAction: "keep",
+	})
+	if err != nil {
+		t.Fatalf("UpdateWork: %v", err)
+	}
+	if len(updated.Parts) != 3 {
+		t.Fatalf("expected exactly 3 parts (no fake Vol 3!), got %d: %+v", len(updated.Parts), updated.Parts)
+	}
+	if updated.Parts[0].Label != "Vol 1" || updated.Parts[1].Label != "86 Alter.1" || updated.Parts[2].Label != "Vol 2" {
+		t.Errorf("unexpected parts list: %+v", updated.Parts)
+	}
+}
+
+// TestSyncVolumeChecklist_ShrinkDeletesByVolNumberNotPosition kiểm tra khi giảm tổng số vol
+// mà giữa chừng có ngoại truyện làm lệch position: Vol 5 (position=6) vẫn phải được giữ khi giảm tổng về 5.
+func TestSyncVolumeChecklist_ShrinkDeletesByVolNumberNotPosition(t *testing.T) {
+	store := openTestStore(t)
+
+	novel, err := store.CreateManualWork(CreateManualWorkInput{
+		Category: "novel",
+		Status:   "active",
+		Title:    "Manual With Sub",
+		Total:    intPtrVal(6),
+	})
+	if err != nil {
+		t.Fatalf("CreateManualWork: %v", err)
+	}
+	// Chèn 1 ngoại truyện vào trước Vol 5 để đẩy Vol 5 sang position=6 và Vol 6 sang position=7.
+	if _, err := store.DB().Exec(`
+		UPDATE parts SET position = position + 1 WHERE work_uuid = ? AND position >= 5
+	`, novel.UUID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`
+		INSERT INTO parts (uuid, work_uuid, position, label, tooltip, source_part_id, done, hidden)
+		VALUES ('sub-mid-uuid', ?, 5, 'Ngoại truyện 1', '', NULL, 0, 0)
+	`, novel.UUID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Giảm tổng số vol từ 6 về 5 -> chỉ xóa Vol 6, PHẢI giữ Vol 5 (dù position=6 > 5) và Ngoại truyện 1.
+	res, err := store.SetWorkTotalVolumes(novel.UUID, 5)
+	if err != nil {
+		t.Fatalf("SetWorkTotalVolumes(5): %v", err)
+	}
+
+	hasVol5 := false
+	hasVol6 := false
+	hasSub := false
+	for _, p := range res.Detail.Parts {
+		switch p.Label {
+		case "Vol 5":
+			hasVol5 = true
+		case "Vol 6":
+			hasVol6 = true
+		case "Ngoại truyện 1":
+			hasSub = true
+		}
+	}
+	if !hasVol5 {
+		t.Errorf("expected Vol 5 preserved even though position=6, got %+v", res.Detail.Parts)
+	}
+	if hasVol6 {
+		t.Errorf("expected Vol 6 deleted when shrinking total to 5, got %+v", res.Detail.Parts)
+	}
+	if !hasSub {
+		t.Errorf("expected side story preserved, got %+v", res.Detail.Parts)
+	}
+}

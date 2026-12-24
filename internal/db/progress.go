@@ -281,15 +281,32 @@ func syncVolumeChecklistTx(tx *sql.Tx, workUUID string, totalVol int) error {
 		}
 	}
 
-	// Nếu người dùng giảm tổng số vol, chỉ xóa các vol > totalVol CHƯA từng đánh dấu (done = 0).
-	if _, err := tx.Exec(`
-		DELETE FROM parts
+	// Nếu người dùng giảm tổng số vol, chỉ xóa các vol có số tập > totalVol CHƯA từng đánh dấu (done = 0).
+	// Không dựa vào cột position vì có thể có ngoại truyện (sub) xen giữa làm lệch position của Vol.
+	delRows, err := tx.Query(`
+		SELECT uuid, label, COALESCE(source_part_id, '')
+		FROM parts
 		WHERE work_uuid = ?
 		  AND source_part_id LIKE 'vol-%'
-		  AND position > ?
 		  AND done = 0
-	`, workUUID, totalVol); err != nil {
+	`, workUUID)
+	if err != nil {
 		return err
+	}
+	var toDelete []string
+	for delRows.Next() {
+		var u, lbl, spid string
+		if delRows.Scan(&u, &lbl, &spid) == nil {
+			if vn, ok := ExtractVolumeNumber(spid, lbl); ok && vn > totalVol {
+				toDelete = append(toDelete, u)
+			}
+		}
+	}
+	delRows.Close()
+	for _, u := range toDelete {
+		if _, err := tx.Exec(`DELETE FROM parts WHERE uuid = ? AND work_uuid = ?`, u, workUUID); err != nil {
+			return err
+		}
 	}
 	return nil
 }

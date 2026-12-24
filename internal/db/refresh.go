@@ -775,7 +775,11 @@ func (s *Store) UnlockWorkField(workUUID, field string) (WorkDetail, []string, e
 	case "total":
 		_, err = tx.Exec(`UPDATE works SET total = NULL, unit = NULL, updated_at = ? WHERE uuid = ?`, now, workUUID)
 		if err == nil && (category == "manga" || category == "novel") && srcUnit.String == "volume" && srcTotal.Valid && srcTotal.Int64 > 0 {
-			err = syncVolumeChecklistTx(tx, workUUID, int(srcTotal.Int64))
+			var hasExplicitSourceParts int
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM parts WHERE work_uuid = ? AND source_part_id LIKE 'rdb-book-%'`, workUUID).Scan(&hasExplicitSourceParts)
+			if hasExplicitSourceParts == 0 {
+				err = syncVolumeChecklistTx(tx, workUUID, int(srcTotal.Int64))
+			}
 		}
 	case "cover":
 		// Không bao giờ xóa ảnh riêng của người dùng nếu nguồn có ảnh (cover_url) nhưng chưa có file cục bộ thay thế.

@@ -109,6 +109,7 @@ export function openEditModal(opts: EditModalOptions): void {
   let coverDataUrl = "";
 
   const showPreview = (src: string) => {
+    coverPreview.classList.toggle("has-image", Boolean(src));
     if (src) {
       coverImg.src = src;
       coverImg.hidden = false;

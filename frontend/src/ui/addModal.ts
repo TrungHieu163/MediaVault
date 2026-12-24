@@ -208,6 +208,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   let coverDataUrl = "";
   const setCover = (dataUrl: string) => {
     coverDataUrl = dataUrl;
+    coverPreview.classList.toggle("has-image", Boolean(dataUrl));
     if (dataUrl) {
       coverImg.src = dataUrl;
       coverImg.hidden = false;

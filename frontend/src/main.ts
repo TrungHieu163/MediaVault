@@ -1327,14 +1327,14 @@ function renderDetailPane(): void {
     const cover = el("img", "detail-cover");
     cover.src = coverUrl(work.coverFile);
     cover.alt = work.title;
-    // Tự nhận biết ảnh ngang (vd ảnh 16:9 từ RAWG) để mở khung 16:9 không bị cắt hai bên.
+    // Tự co giãn khung bìa theo đúng tỉ lệ thật của ảnh (dọc 2:3, vuông 1:1 DS/3DS/PS1, ngang 16:9...).
     const syncAspect = () => {
-      const isLandscape =
+      const isWide =
         cover.naturalWidth > 0 &&
         cover.naturalHeight > 0 &&
-        cover.naturalWidth > cover.naturalHeight * 1.15;
-      header.classList.toggle("is-landscape", isLandscape);
-      cover.classList.toggle("is-landscape", isLandscape);
+        cover.naturalWidth / cover.naturalHeight > 280 / 195;
+      header.classList.toggle("is-wide", isWide);
+      cover.classList.toggle("is-wide", isWide);
     };
     cover.addEventListener("load", syncAspect);
     if (cover.complete) syncAspect();

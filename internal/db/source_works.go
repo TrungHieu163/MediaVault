@@ -661,7 +661,8 @@ func (s *Store) AttachSourceToWork(in AttachSourceInput) (WorkDetail, []string, 
 		}
 	}
 
-	// 4. Tag: thay origin='source'; nếu người dùng chọn giữ bản hiện tại thì giữ nguyên origin='user'.
+	// 4. Tag: thay origin='source'; nếu người dùng chọn giữ bản hiện tại thì sao chép các tag cũ (current.Tags)
+	// sang origin='user' để vẫn hiển thị đầy đủ khi tags_locked = 1 (đồng thời giữ nguyên tag tự thêm của người dùng).
 	if _, err := tx.Exec(`DELETE FROM work_tags WHERE work_uuid = ? AND origin = 'source'`, in.WorkUUID); err != nil {
 		return WorkDetail{}, nil, err
 	}
@@ -684,8 +685,20 @@ func (s *Store) AttachSourceToWork(in AttachSourceInput) (WorkDetail, []string, 
 			return WorkDetail{}, nil, err
 		}
 	}
-	if !keep["tags"] {
-		_, _ = tx.Exec(`DELETE FROM work_tags WHERE work_uuid = ? AND origin = 'user'`, in.WorkUUID)
+	if keep["tags"] {
+		for _, raw := range current.Tags {
+			tagName := strings.TrimSpace(raw)
+			if tagName == "" {
+				continue
+			}
+			tagID, err := upsertTagTx(tx, tagName)
+			if err != nil {
+				return WorkDetail{}, nil, err
+			}
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO work_tags (work_uuid, tag_id, origin) VALUES (?, ?, 'user')`, in.WorkUUID, tagID); err != nil {
+				return WorkDetail{}, nil, err
+			}
+		}
 	}
 
 	// 5. Studio / Tác giả: thay origin='source'; nếu giữ bản hiện tại thì lưu current.Creators vào origin='user'.

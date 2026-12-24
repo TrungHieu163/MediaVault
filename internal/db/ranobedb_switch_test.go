@@ -767,3 +767,62 @@ func TestSyncVolumeChecklist_ShrinkDeletesByVolNumberNotPosition(t *testing.T) {
 		t.Errorf("expected side story preserved, got %+v", res.Detail.Parts)
 	}
 }
+
+// TestAttachSourceSwitch_KeepTagsPreservesOldSourceTags tái hiện lỗi khi đổi nguồn AniList -> RanobeDB
+// có tick "Giữ" ở trường Thể loại & Tag: trước đây set tags_locked=1 nhưng quên chép current.Tags sang
+// origin='user' nên toàn bộ tag cũ biến mất và giao diện hiện "Chưa có tag nào.".
+func TestAttachSourceSwitch_KeepTagsPreservesOldSourceTags(t *testing.T) {
+	store := openTestStore(t)
+
+	created, err := store.CreateWorkFromSource(CreateFromSourceInput{
+		Category:   "novel",
+		Status:     "active",
+		Source:     "anilist",
+		SourceType: "novel",
+		SourceID:   "98610",
+		Title:      "86: Eighty Six",
+		Tags:       []string{"Action", "Drama", "Dystopian", "Class Struggle"},
+		Total:      intPtrVal(14),
+		Unit:       "volume",
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkFromSource: %v", err)
+	}
+	if _, err := store.AddWorkUserTag(created.UUID, "Yêu thích"); err != nil {
+		t.Fatalf("AddWorkUserTag: %v", err)
+	}
+
+	// Đổi sang RanobeDB với KeepFields=["tags"].
+	switched, _, err := store.AttachSourceToWork(AttachSourceInput{
+		WorkUUID:   created.UUID,
+		Source:     "ranobedb",
+		SourceType: "novel",
+		SourceID:   "6547",
+		Title:      "86 Eighty-Six",
+		Tags:       []string{"Action", "Sci-Fi", "Anime Tie-in"},
+		KeepFields: []string{"tags"},
+	})
+	if err != nil {
+		t.Fatalf("AttachSourceToWork: %v", err)
+	}
+
+	// Toàn bộ 4 tag AniList + 1 tag tự đặt "Yêu thích" phải vẫn hiển thị (trong UserTags vì tags_locked=1).
+	gotSet := map[string]bool{}
+	for _, tg := range switched.UserTags {
+		gotSet[tg] = true
+	}
+	for _, want := range []string{"Action", "Drama", "Dystopian", "Class Struggle", "Yêu thích"} {
+		if !gotSet[want] {
+			t.Errorf("expected kept tag %q visible after switch, got UserTags=%v Tags=%v", want, switched.UserTags, switched.Tags)
+		}
+	}
+
+	// Khi hoàn tác trường tags (offline): phải quay về đúng 3 tag gốc của RanobeDB.
+	unlocked, _, err := store.UnlockWorkField(created.UUID, "tags")
+	if err != nil {
+		t.Fatalf("UnlockWorkField(tags): %v", err)
+	}
+	if len(unlocked.Tags) != 3 {
+		t.Errorf("expected 3 RanobeDB tags after unlock, got %v", unlocked.Tags)
+	}
+}

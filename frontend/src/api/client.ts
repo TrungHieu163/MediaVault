@@ -759,6 +759,7 @@ interface WailsAppAPI {
   AddWorkUserTag: (workUUID: string, tagName: string) => Promise<string[]>;
   RemoveWorkUserTag: (workUUID: string, tagName: string) => Promise<string[]>;
   DeleteWork: (workUUID: string) => Promise<void>;
+  CreatePreDeleteBackup: () => Promise<string>;
   OpenExternalURL: (rawURL: string) => Promise<void>;
   SearchSource: (category: string, query: string) => Promise<SearchSourceItem[]>;
   SearchSourceByCreator: (category: string, creator: string) => Promise<SearchSourceItem[]>;
@@ -882,6 +883,7 @@ export const api = {
   removeWorkUserTag: (uuid: string, tagName: string) =>
     getBackend().RemoveWorkUserTag(uuid, tagName),
   deleteWork: (uuid: string) => getBackend().DeleteWork(uuid),
+  createPreDeleteBackup: () => getBackend().CreatePreDeleteBackup(),
   openExternalURL: (rawURL: string) => getBackend().OpenExternalURL(rawURL),
   searchSource: (category: Category, query: string) =>
     getBackend().SearchSource(category, query),

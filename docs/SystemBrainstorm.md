@@ -69,13 +69,13 @@ MediaVault/
    - **Tải ảnh bìa về lưu cục bộ** (`data/covers/`) thay vì chỉ lưu URL ngoài để tránh mất ảnh khi link hỏng hoặc offline.
    - **Thêm hàng loạt:** Chọn mục (*Game/Anime/Manga/Novel*) và trạng thái chung, dán danh sách tên (mỗi dòng 1 bộ, tối đa 50 dòng). Tìm lần lượt có giãn cách theo giới hạn API của AniList và RAWG, hiện tiến độ và cho phép hủy. Hiện bảng duyệt trước khi lưu: mặc định chọn kết quả đầu tiên của từng dòng, cho đổi sang kết quả khác, bỏ qua, đổi trạng thái từng dòng, tick hệ máy đã chơi (với Game); bộ đã có trong thư viện được đánh dấu và mặc định bỏ qua; bộ không tìm thấy cho chọn nhập tay (giữ nguyên tên đã gõ) hoặc bỏ qua. Chỉ thêm vào thư viện khi người dùng bấm xác nhận; lỗi một dòng không làm hỏng các dòng khác, cuối cùng báo số thành công, bỏ qua và lỗi.
 
-2. **Tiến độ (Vol/Phần):**
+2. **Tiến độ (Vol/Chương/Phần):**
    - **Anime:** bộ đếm số tập. Mỗi mùa là một tác phẩm riêng, nối với nhau bằng Series.
-   - **Manga/Novel:** biết tổng số vol (từ nguồn hoặc tự nhập) thì tự tạo checklist Vol 1…N; chưa biết thì dùng bộ đếm tập/chương.
+   - **Manga/Novel:** tách riêng 2 phần độc lập — **số chương** (điền được trực tiếp cả số chương đã đọc lẫn tổng số chap, lưu riêng ở cột `chapters` và đồng bộ từ AniList nếu có) và **checklist Vol 1…N** (khi biết tổng số vol từ nguồn hoặc tự nhập).
    - **Game:** checklist DLC/bản mở rộng nếu nguồn có.
    - Không có dữ liệu thì để trống, tác phẩm vẫn lưu bình thường.
    - `+1`: tăng bộ đếm, hoặc đánh dấu mục đầu tiên chưa tick. Ẩn nút khi không có gì để tăng.
-   - Đủ tiến độ thì **gợi ý** chuyển sang *Đã hoàn thành*, không tự chuyển.
+   - Đủ tiến độ thì **gợi ý** chuyển sang *Đã hoàn thành*, không tự chuyển (với Manga/Novel có cả checklist Vol lẫn tổng số chap, chỉ gợi ý khi cả hai đều đã đủ).
 
    - **Hệ máy đã chơi (chỉ Game):** nguồn cung cấp các hệ máy game được phát hành, người dùng tick máy mình đã chơi (chọn được nhiều, không bắt buộc). Nhập tay thì chọn từ `PC`, `Nintendo DS`, `Nintendo 3DS`, `PSP`, `Nintendo Switch` hoặc gõ thêm. Làm mới không bỏ máy đã tick.
 
@@ -90,11 +90,11 @@ MediaVault/
    - Ô ghi chú cá nhân (tự lưu sau khi ngừng gõ) và danh sách link đọc/xem do người dùng tự dán.
 
 5. **Tìm kiếm, Lọc & Sắp xếp:**
-   - Lưu kèm **danh sách tên phụ/Aliases** (Nhật, Romaji, Anh, Việt nếu có) từ nguồn, cho phép tự thêm tên phụ (tên Việt thường không có sẵn). Gõ tên nào cũng ra, kể cả gõ không dấu.
+   - Lưu kèm **danh sách tên phụ/Aliases** (Nhật, Romaji, Anh, Việt nếu có) từ nguồn, cho phép tự thêm tên phụ (tên Việt thường không có sẵn). Tìm kiếm hỗ trợ tên chính, tên phụ và **Studio / Tác giả**, kể cả gõ không dấu; hộp thoại *Tìm từ nguồn* cũng hỗ trợ tìm theo tên hoặc theo Studio / Tác giả.
    - Lưu **mô tả/tóm tắt** của tác phẩm.
-   - Lọc theo: *Mục* (4 loại), *Trạng thái* (4 loại), và *Thể loại/Tag chính thức* lấy từ nguồn; thêm *Nguồn*, *Năm*, *Series*, *Chỉ nhập tay*, *Có trường đã khóa*, *Hệ máy đã chơi*.
-   - Sắp xếp cơ bản: *Cập nhật gần nhất*, *Ngày thêm*, *Tên A–Z*; chế độ Danh sách sắp xếp được theo từng cột.
-   - **Tag/Thể loại:** Lấy thẳng tag/thể loại chính thức từ nguồn (**không cần lọc tag spoiler**). Với tác phẩm nhập tay, cho phép chọn từ danh sách thể loại/tag đã có sẵn trong DB.
+   - Lọc theo: *Mục* (4 loại), *Trạng thái* (4 loại), *Thể loại/Tag* (cả tag nguồn và tag tự thêm); thêm *Nguồn*, *Năm*, *Series*, *Studio / Tác giả*, *Chỉ nhập tay*, *Có trường đã khóa*, *Chưa có ảnh bìa*, *Hệ máy đã chơi*.
+   - Sắp xếp cơ bản: *Cập nhật gần nhất*, *Ngày thêm*, *Tên A–Z*, *Theo mục* (`Game → Anime → Manga → Novel`); chế độ Danh sách sắp xếp được theo từng cột.
+   - **Tag/Thể loại & Tag tự thêm (Custom tags):** Lấy thẳng tag/thể loại chính thức từ nguồn (**không cần lọc tag spoiler**). Người dùng có thể **tự thêm/xóa tag cá nhân** ngay ở trang Chi tiết hoặc trong hộp thoại Nhập tay/Chỉnh sửa (có danh sách tag sẵn để tick chọn nhanh); tag tự thêm hiển thị nổi bật theo **màu nhấn** của ứng dụng, lọc được toàn thư viện và không ghi đè tag gốc từ nguồn.
 
 6. **Làm mới thông tin từ nguồn (Refresh):**
    - **Tách dữ liệu gốc từ API với phần sửa tay:** hiển thị bản sửa nếu có, không thì bản gốc. Trường đã sửa được coi là đã khóa; dữ liệu gốc không bị chỉnh.
@@ -117,6 +117,7 @@ MediaVault/
 8. **Quản lý phụ trợ gọn nhẹ:**
    - `created_at`, `updated_at` tự động (chỉ để sắp xếp và gộp dữ liệu); `updated_at` chỉ đổi khi người dùng sửa.
    - Xác nhận khi xóa tác phẩm và tự động gỡ khỏi nhóm Series liên quan.
+   - **Xóa hàng loạt:** Hiển thị toàn bộ thư viện (độc lập với bộ lọc đang chọn ở màn hình chính), phân trang trực tiếp từ SQLite (`50 bộ/trang`, giữ lựa chọn khi chuyển trang), hỗ trợ tìm nhanh và lọc theo mục. Luôn có bước xác nhận và **tự động tạo 1 bản sao lưu ZIP an toàn (`pre-delete-*.zip`) trước khi xóa** — nếu sao lưu lỗi thì dừng ngay, không xóa bất kỳ tác phẩm nào.
 
 ## 5. Nguồn dữ liệu (ĐỌC LẠI ĐIỀU KHOẢN CHÍNH THỨC TRƯỚC KHI CODE)
 | Mục | Nguồn | Người dùng cần | Lưu ý |
@@ -135,7 +136,6 @@ MediaVault/
 - Ngày bắt đầu, ngày hoàn thành.
 - Theo dõi lịch sử đọc/chơi lại (re-watch / re-play).
 - Trạng thái "Tạm dừng" (On-Hold).
-- Custom tags do người dùng tự tạo tự do.
 - Bộ lọc ẩn tag spoiler.
 - Xuất/nhập file Excel (`.xlsx`).
 - Tài khoản, cloud sync, chia sẻ, cộng đồng.

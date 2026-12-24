@@ -133,10 +133,13 @@ func PlanMerge(store *db.Store, incoming LibrarySnapshot) (MergePlan, error) {
 		DeletedItems: []MergeDeletedItem{},
 	}
 
+	// File sao lưu cũ (schema < 3) không có cột chapters -> bỏ qua so sánh chapters để tránh báo xung đột giả và bảo toàn số chương hiện có.
+	hasChaptersField := incoming.SchemaVersion >= 3
+
 	for _, inc := range incoming.Works {
 		localWork, reason, matched := matchIncomingWork(inc, localByUUID, localBySource)
 		if matched {
-			diffs := diffSnapshotWorks(localWork, inc)
+			diffs := diffSnapshotWorks(localWork, inc, hasChaptersField)
 			if len(diffs) == 0 {
 				plan.UnchangedCount++
 				continue
@@ -257,11 +260,13 @@ func ApplyMerge(
 		_ = tx.Rollback()
 	}()
 
+	hasChaptersField := incoming.SchemaVersion >= 3
+
 	for _, inc := range incoming.Works {
 		localWork, _, matched := matchIncomingWork(inc, localByUUID, localBySource)
 		if matched {
 			uuidRemap[inc.UUID] = localWork.UUID
-			diffs := diffSnapshotWorks(localWork, inc)
+			diffs := diffSnapshotWorks(localWork, inc, hasChaptersField)
 			if len(diffs) == 0 {
 				res.Unchanged++
 				continue
@@ -288,6 +293,18 @@ func ApplyMerge(
 			}
 
 			prepared := prepareCovers(inc)
+			// File sao lưu cũ (schema < 3) không có cột chapters: giữ nguyên số chương đang có ở máy local, tuyệt đối không xóa.
+			if !hasChaptersField {
+				if prepared.Chapters == nil && localWork.Chapters != nil {
+					v := *localWork.Chapters
+					prepared.Chapters = &v
+				}
+				if prepared.Source != nil && prepared.Source.Chapters == nil &&
+					localWork.Source != nil && localWork.Source.Chapters != nil {
+					v := *localWork.Source.Chapters
+					prepared.Source.Chapters = &v
+				}
+			}
 			// Khi gộp từ JSON (không có ảnh) mà bản local đã có ảnh, giữ lại tên ảnh cũ của local để không mất ảnh offline!
 			if incomingCoversDir == "" {
 				if prepared.CoverFile == nil && localWork.CoverFile != nil {
@@ -523,7 +540,7 @@ func compareTimestamps(localISO, incomingISO string) string {
 	return "equal"
 }
 
-func diffSnapshotWorks(a, b SnapshotWork) []string {
+func diffSnapshotWorks(a, b SnapshotWork, compareChapters bool) []string {
 	diffs := []string{}
 	if a.Status != b.Status {
 		diffs = append(diffs, "Trạng thái")
@@ -537,6 +554,9 @@ func diffSnapshotWorks(a, b SnapshotWork) []string {
 	if a.Progress != b.Progress || a.ProgressSummary() != b.ProgressSummary() || !equalIntPtrs(a.EffectiveTotal(), b.EffectiveTotal()) {
 		diffs = append(diffs, "Tiến độ")
 	}
+	if compareChapters && !equalIntPtrs(a.EffectiveChapters(), b.EffectiveChapters()) {
+		diffs = append(diffs, "Số chương")
+	}
 	if strings.TrimSpace(a.Notes) != strings.TrimSpace(b.Notes) {
 		diffs = append(diffs, "Ghi chú")
 	}
@@ -545,6 +565,9 @@ func diffSnapshotWorks(a, b SnapshotWork) []string {
 	}
 	if !samePlayedPlatforms(a.Platforms, b.Platforms) {
 		diffs = append(diffs, "Hệ máy")
+	}
+	if !sameUserTags(a.Tags, b.Tags) {
+		diffs = append(diffs, "Tag tự thêm")
 	}
 	if !sameStrPtrs(a.Description, b.Description) || a.TagsLocked != b.TagsLocked || a.CreatorsLocked != b.CreatorsLocked {
 		diffs = append(diffs, "Thông tin chi tiết")
@@ -558,6 +581,32 @@ func diffSnapshotWorks(a, b SnapshotWork) []string {
 		}
 	}
 	return diffs
+}
+
+func sameUserTags(a, b []SnapshotTag) bool {
+	ta := []string{}
+	for _, t := range a {
+		if t.Origin == "user" {
+			ta = append(ta, strings.ToLower(strings.TrimSpace(t.Name)))
+		}
+	}
+	tb := []string{}
+	for _, t := range b {
+		if t.Origin == "user" {
+			tb = append(tb, strings.ToLower(strings.TrimSpace(t.Name)))
+		}
+	}
+	if len(ta) != len(tb) {
+		return false
+	}
+	sort.Strings(ta)
+	sort.Strings(tb)
+	for i := range ta {
+		if ta[i] != tb[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func equalIntPtrs(a, b *int) bool {
@@ -657,7 +706,7 @@ func insertSnapshotWorkTx(tx *sql.Tx, w SnapshotWork, targetUUID string) error {
 		updatedAt = now
 	}
 
-	var titleVal, titleSearchVal, yearVal, descVal, coverVal, totalVal, unitVal any
+	var titleVal, titleSearchVal, yearVal, descVal, coverVal, totalVal, chaptersVal, unitVal any
 	if w.Title != nil {
 		titleVal = *w.Title
 		titleSearchVal = db.NormalizeSearch(*w.Title)
@@ -673,6 +722,9 @@ func insertSnapshotWorkTx(tx *sql.Tx, w SnapshotWork, targetUUID string) error {
 	}
 	if w.Total != nil {
 		totalVal = *w.Total
+	}
+	if w.Chapters != nil {
+		chaptersVal = *w.Chapters
 	}
 	if w.Unit != nil && *w.Unit != "" {
 		unitVal = *w.Unit
@@ -690,12 +742,12 @@ func insertSnapshotWorkTx(tx *sql.Tx, w SnapshotWork, targetUUID string) error {
 	if _, err := tx.Exec(`
 		INSERT INTO works (
 			uuid, category, status, title, title_search, year, description,
-			cover_file, total, unit, progress, notes, tags_locked, creators_locked,
+			cover_file, total, chapters, unit, progress, notes, tags_locked, creators_locked,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		targetUUID, w.Category, w.Status, titleVal, titleSearchVal, yearVal, descVal,
-		coverVal, totalVal, unitVal, w.Progress, w.Notes, tagsLocked, creatorsLocked,
+		coverVal, totalVal, chaptersVal, unitVal, w.Progress, w.Notes, tagsLocked, creatorsLocked,
 		createdAt, updatedAt,
 	); err != nil {
 		return err
@@ -712,7 +764,7 @@ func replaceSnapshotWorkTx(tx *sql.Tx, w SnapshotWork, targetUUID string) error 
 		updatedAt = now
 	}
 
-	var titleVal, titleSearchVal, yearVal, descVal, coverVal, totalVal, unitVal any
+	var titleVal, titleSearchVal, yearVal, descVal, coverVal, totalVal, chaptersVal, unitVal any
 	if w.Title != nil {
 		titleVal = *w.Title
 		titleSearchVal = db.NormalizeSearch(*w.Title)
@@ -728,6 +780,9 @@ func replaceSnapshotWorkTx(tx *sql.Tx, w SnapshotWork, targetUUID string) error 
 	}
 	if w.Total != nil {
 		totalVal = *w.Total
+	}
+	if w.Chapters != nil {
+		chaptersVal = *w.Chapters
 	}
 	if w.Unit != nil && *w.Unit != "" {
 		unitVal = *w.Unit
@@ -752,6 +807,7 @@ func replaceSnapshotWorkTx(tx *sql.Tx, w SnapshotWork, targetUUID string) error 
 		    description = ?,
 		    cover_file = ?,
 		    total = ?,
+		    chapters = ?,
 		    unit = ?,
 		    progress = ?,
 		    notes = ?,
@@ -761,7 +817,7 @@ func replaceSnapshotWorkTx(tx *sql.Tx, w SnapshotWork, targetUUID string) error 
 		WHERE uuid = ?
 	`,
 		w.Category, w.Status, titleVal, titleSearchVal, yearVal, descVal,
-		coverVal, totalVal, unitVal, w.Progress, w.Notes, tagsLocked, creatorsLocked,
+		coverVal, totalVal, chaptersVal, unitVal, w.Progress, w.Notes, tagsLocked, creatorsLocked,
 		updatedAt, targetUUID,
 	); err != nil {
 		return err
@@ -792,7 +848,7 @@ func insertSnapshotChildrenTx(tx *sql.Tx, w SnapshotWork, targetUUID string) err
 	// 1. work_sources
 	if w.Source != nil && strings.TrimSpace(w.Source.Source) != "" && strings.TrimSpace(w.Source.SourceID) != "" {
 		s := w.Source
-		var sTitle, sTitleSearch, sYear, sDesc, sCoverFile, sCoverURL, sTotal, sUnit, sSiteURL, sRaw any
+		var sTitle, sTitleSearch, sYear, sDesc, sCoverFile, sCoverURL, sTotal, sChapters, sUnit, sSiteURL, sRaw any
 		if s.Title != nil {
 			sTitle = *s.Title
 			sTitleSearch = db.NormalizeSearch(*s.Title)
@@ -811,6 +867,9 @@ func insertSnapshotChildrenTx(tx *sql.Tx, w SnapshotWork, targetUUID string) err
 		}
 		if s.Total != nil {
 			sTotal = *s.Total
+		}
+		if s.Chapters != nil {
+			sChapters = *s.Chapters
 		}
 		if s.Unit != nil && *s.Unit != "" {
 			sUnit = *s.Unit
@@ -832,12 +891,12 @@ func insertSnapshotChildrenTx(tx *sql.Tx, w SnapshotWork, targetUUID string) err
 		if _, err := tx.Exec(`
 			INSERT INTO work_sources (
 				work_uuid, source, source_type, source_id, title, title_search,
-				year, description, cover_file, cover_url, total, unit,
+				year, description, cover_file, cover_url, total, chapters, unit,
 				site_url, raw_json, synced_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`,
 			targetUUID, s.Source, srcType, s.SourceID, sTitle, sTitleSearch,
-			sYear, sDesc, sCoverFile, sCoverURL, sTotal, sUnit,
+			sYear, sDesc, sCoverFile, sCoverURL, sTotal, sChapters, sUnit,
 			sSiteURL, sRaw, syncedAt,
 		); err != nil {
 			return err

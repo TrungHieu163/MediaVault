@@ -37,7 +37,8 @@ CREATE TABLE works (
   year         INTEGER,              -- NULL = lấy từ nguồn
   description  TEXT,                 -- NULL = lấy từ nguồn (chữ thuần, không HTML)
   cover_file   TEXT,                 -- tên file trong data/covers/, NULL = lấy từ nguồn
-  total        INTEGER,              -- tổng tập/vol/chương, NULL = lấy từ nguồn
+  total        INTEGER,              -- tổng tập (Anime) hoặc tổng vol (Manga/Novel), NULL = lấy từ nguồn
+  chapters     INTEGER,              -- tổng số chap tách riêng cho Manga/Novel (schema v3), NULL = lấy từ nguồn
   unit         TEXT CHECK (unit IS NULL OR unit IN ('episode','volume','chapter')),
   progress     INTEGER NOT NULL DEFAULT 0,
   notes        TEXT NOT NULL DEFAULT '',
@@ -58,6 +59,7 @@ CREATE TABLE work_sources (
   cover_file   TEXT,                 -- tên file tải về trong data/covers/
   cover_url    TEXT,                 -- URL gốc (dùng tải lại khi khôi phục từ JSON)
   total        INTEGER,
+  chapters     INTEGER,              -- tổng số chap từ nguồn (schema v3)
   unit         TEXT CHECK (unit IS NULL OR unit IN ('episode','volume','chapter')),
   site_url     TEXT,                 -- link trang gốc (AniList / https://rawg.io/games/{slug})
   raw_json     TEXT,                 -- giữ nguyên phản hồi gốc để đối chiếu/dùng sau

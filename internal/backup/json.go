@@ -40,6 +40,7 @@ type SnapshotWork struct {
 	Description    *string            `json:"description,omitempty"`
 	CoverFile      *string            `json:"cover_file,omitempty"`
 	Total          *int               `json:"total,omitempty"`
+	Chapters       *int               `json:"chapters,omitempty"`
 	Unit           *string            `json:"unit,omitempty"`
 	Progress       int                `json:"progress"`
 	Notes          string             `json:"notes"`
@@ -67,6 +68,7 @@ type SnapshotSource struct {
 	CoverFile   *string `json:"cover_file,omitempty"`
 	CoverURL    *string `json:"cover_url,omitempty"`
 	Total       *int    `json:"total,omitempty"`
+	Chapters    *int    `json:"chapters,omitempty"`
 	Unit        *string `json:"unit,omitempty"`
 	SiteURL     *string `json:"site_url,omitempty"`
 	RawJSON     *string `json:"raw_json,omitempty"`
@@ -181,6 +183,16 @@ func (w SnapshotWork) EffectiveTotal() *int {
 	return nil
 }
 
+func (w SnapshotWork) EffectiveChapters() *int {
+	if w.Chapters != nil {
+		return w.Chapters
+	}
+	if w.Source != nil {
+		return w.Source.Chapters
+	}
+	return nil
+}
+
 func (w SnapshotWork) EffectiveUnit() string {
 	if w.Unit != nil && *w.Unit != "" {
 		return *w.Unit
@@ -259,7 +271,7 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 	wRows, err := sqlDB.Query(`
 		SELECT
 			uuid, category, status, title, year, description, cover_file,
-			total, unit, progress, notes, tags_locked, creators_locked,
+			total, chapters, unit, progress, notes, tags_locked, creators_locked,
 			created_at, updated_at
 		FROM works
 		ORDER BY created_at ASC, uuid ASC
@@ -269,14 +281,14 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 	}
 	for wRows.Next() {
 		var (
-			w                             SnapshotWork
-			title, desc, cover, unit      sql.NullString
-			year, total                   sql.NullInt64
-			tagsLocked, creatorsLocked    int
+			w                          SnapshotWork
+			title, desc, cover, unit   sql.NullString
+			year, total, chapters      sql.NullInt64
+			tagsLocked, creatorsLocked int
 		)
 		if err := wRows.Scan(
 			&w.UUID, &w.Category, &w.Status, &title, &year, &desc, &cover,
-			&total, &unit, &w.Progress, &w.Notes, &tagsLocked, &creatorsLocked,
+			&total, &chapters, &unit, &w.Progress, &w.Notes, &tagsLocked, &creatorsLocked,
 			&w.CreatedAt, &w.UpdatedAt,
 		); err != nil {
 			wRows.Close()
@@ -287,6 +299,7 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 		w.Description = nullStrPtr(desc)
 		w.CoverFile = nullStrPtr(cover)
 		w.Total = nullIntPtr(total)
+		w.Chapters = nullIntPtr(chapters)
 		w.Unit = nullStrPtr(unit)
 		w.TagsLocked = tagsLocked == 1
 		w.CreatorsLocked = creatorsLocked == 1
@@ -302,7 +315,7 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 	wsRows, err := sqlDB.Query(`
 		SELECT
 			work_uuid, source, source_type, source_id, title, year, description,
-			cover_file, cover_url, total, unit, site_url, raw_json, synced_at
+			cover_file, cover_url, total, chapters, unit, site_url, raw_json, synced_at
 		FROM work_sources
 	`)
 	if err != nil {
@@ -310,15 +323,15 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 	}
 	for wsRows.Next() {
 		var (
-			workUUID                                      string
-			src                                           SnapshotSource
+			workUUID                                          string
+			src                                               SnapshotSource
 			title, desc, coverFile, coverURL, unit, sURL, raw sql.NullString
-			year, total                                   sql.NullInt64
+			year, total, chapters                             sql.NullInt64
 		)
 		if err := wsRows.Scan(
 			&workUUID, &src.Source, &src.SourceType, &src.SourceID,
 			&title, &year, &desc, &coverFile, &coverURL,
-			&total, &unit, &sURL, &raw, &src.SyncedAt,
+			&total, &chapters, &unit, &sURL, &raw, &src.SyncedAt,
 		); err != nil {
 			wsRows.Close()
 			return LibrarySnapshot{}, err
@@ -330,6 +343,7 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 			src.CoverFile = nullStrPtr(coverFile)
 			src.CoverURL = nullStrPtr(coverURL)
 			src.Total = nullIntPtr(total)
+			src.Chapters = nullIntPtr(chapters)
 			src.Unit = nullStrPtr(unit)
 			src.SiteURL = nullStrPtr(sURL)
 			src.RawJSON = nullStrPtr(raw)

@@ -400,17 +400,27 @@ func ReplaceLibraryFiles(dbPath, coversDir string, staged *StagedRestore) error 
 	return nil
 }
 
-// CreateSafetyBackup tạo một bản sao lưu ZIP tự động trong data/backups/ trước khi ghi đè
+// CreateSafetyBackup tạo một bản sao lưu ZIP tự động trong data/backups/ trước khi ghi đè/gộp
 // và dọn giữ tối đa 10 bản mới nhất.
 func CreateSafetyBackup(store *db.Store, coversDir, backupsDir, appVersion string) (string, error) {
+	return createSafetyBackupWithPrefix(store, coversDir, backupsDir, appVersion, "pre-restore", "khôi phục")
+}
+
+// CreatePreDeleteBackup tạo một bản sao lưu ZIP tự động trong data/backups/ trước khi xóa hàng loạt
+// và dọn giữ tối đa 10 bản mới nhất. Nếu tạo thất bại, người gọi PHẢI dừng và không xóa tác phẩm nào.
+func CreatePreDeleteBackup(store *db.Store, coversDir, backupsDir, appVersion string) (string, error) {
+	return createSafetyBackupWithPrefix(store, coversDir, backupsDir, appVersion, "pre-delete", "xóa hàng loạt")
+}
+
+func createSafetyBackupWithPrefix(store *db.Store, coversDir, backupsDir, appVersion, prefix, actionLabel string) (string, error) {
 	if err := os.MkdirAll(backupsDir, 0o755); err != nil {
 		return "", fmt.Errorf("không tạo được thư mục backups/: %w", err)
 	}
 	stamp := time.Now().UTC().Format("20060102-150405.000")
-	dest := filepath.Join(backupsDir, fmt.Sprintf("pre-restore-%s.zip", stamp))
+	dest := filepath.Join(backupsDir, fmt.Sprintf("%s-%s.zip", prefix, stamp))
 
 	if _, err := ExportZIP(store, coversDir, dest, appVersion); err != nil {
-		return "", fmt.Errorf("tạo bản sao lưu an toàn trước khi khôi phục thất bại: %w", err)
+		return "", fmt.Errorf("tạo bản sao lưu an toàn trước khi %s thất bại: %w", actionLabel, err)
 	}
 	if err := db.PruneBackups(backupsDir, db.MaxBackupFiles); err != nil {
 		return dest, err

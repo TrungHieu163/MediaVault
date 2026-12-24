@@ -109,10 +109,12 @@ export function openBatchDeleteModal(opts: BatchDeleteModalOptions): void {
   const confirmSubEl = el(
     "p",
     "confirm-sub",
-    "Các tác phẩm đã chọn sẽ bị xóa cùng ghi chú, link cá nhân và ảnh bìa cục bộ (tự gỡ khỏi Series nếu có). Bạn không thể hoàn tác nếu chưa sao lưu."
+    "Trước khi xóa, ứng dụng sẽ tự tạo 1 bản sao lưu ZIP an toàn (pre-delete-*.zip) trong data/backups/. Nếu sao lưu lỗi, thao tác sẽ dừng ngay và không xóa tác phẩm nào."
   );
+  const confirmErrEl = el("div", "form-error");
+  confirmErrEl.hidden = true;
   const confirmPreviewList = el("div", "batch-delete-preview");
-  confirmStageEl.append(confirmTextEl, confirmSubEl, confirmPreviewList);
+  confirmStageEl.append(confirmTextEl, confirmSubEl, confirmErrEl, confirmPreviewList);
 
   // =========================================================================
   // STAGE 3: TIẾN ĐỘ XÓA
@@ -265,6 +267,7 @@ export function openBatchDeleteModal(opts: BatchDeleteModalOptions): void {
   };
 
   const renderConfirmStage = () => {
+    confirmErrEl.hidden = true;
     const targets = Array.from(selectedMap.values());
     confirmTextEl.replaceChildren(
       document.createTextNode("Bạn có chắc muốn xóa "),
@@ -291,7 +294,27 @@ export function openBatchDeleteModal(opts: BatchDeleteModalOptions): void {
     const targets = Array.from(selectedMap.values());
     if (targets.length === 0) return;
 
+    confirmErrEl.hidden = true;
     setStage("deleting");
+
+    // 1. Bắt buộc tạo bản sao lưu ZIP an toàn trước khi xóa; lỗi -> dừng ngay, không xóa gì!
+    progTitleEl.textContent = "Đang tạo bản sao lưu ZIP an toàn trước khi xóa...";
+    progCountEl.textContent = "";
+    progFill.style.width = "0%";
+
+    let safetyPath = "";
+    try {
+      safetyPath = await api.createPreDeleteBackup();
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Không thể tạo bản sao lưu ZIP trước khi xóa.";
+      confirmErrEl.textContent = `Sao lưu thất bại — đã dừng, chưa xóa tác phẩm nào: ${msg}`;
+      confirmErrEl.hidden = false;
+      setStage("confirm");
+      return;
+    }
+
+    // 2. Sau khi đã có bản sao lưu an toàn mới bắt đầu xóa từng tác phẩm.
     const outcomes: DeleteOutcome[] = [];
     let okCount = 0;
     let failCount = 0;
@@ -317,7 +340,8 @@ export function openBatchDeleteModal(opts: BatchDeleteModalOptions): void {
     }
 
     deletedCount = okCount;
-    doneSummaryEl.textContent = `Hoàn tất xóa hàng loạt · Đã xóa: ${okCount} · Lỗi: ${failCount}`;
+    const safetyFileName = safetyPath.split(/[\\/]/).pop() || safetyPath;
+    doneSummaryEl.textContent = `Hoàn tất xóa hàng loạt · Đã xóa: ${okCount} · Lỗi: ${failCount} · Đã sao lưu trước khi xóa: ${safetyFileName}`;
     doneSummaryEl.classList.toggle("has-errors", failCount > 0);
 
     const sorted = [...outcomes].sort((a, b) => Number(a.ok) - Number(b.ok));
@@ -366,7 +390,7 @@ export function openBatchDeleteModal(opts: BatchDeleteModalOptions): void {
     }
 
     if (next === "confirm") {
-      footerHintEl.textContent = "Nên sao lưu ZIP trước nếu xóa nhiều tác phẩm";
+      footerHintEl.textContent = "Tự động tạo bản ZIP pre-delete trong data/backups/ trước khi xóa";
       const backBtn = el("button", "btn btn-ghost", "Quay lại");
       backBtn.type = "button";
       backBtn.addEventListener("click", () => setStage("select"));

@@ -77,7 +77,7 @@ Nơi chỉ hiện chấm (không kèm chữ) phải có tooltip tên trạng th�
 
 2. **Sidebar trái (`168px`, cố định):**
    - Nhóm *Thư viện*: `Tất cả`, `Game`, `Anime`, `Manga`, `Novel` kèm số lượng căn phải.
-   - Đáy sidebar: `Làm mới nhóm`, `Sao lưu & Khôi phục`, `Cài đặt`, nút chuyển nhanh `Dark / Light`.
+   - Đáy sidebar: `Làm mới nhóm`, `Xóa hàng loạt`, `Sao lưu & Khôi phục`, `Cài đặt`, nút chuyển nhanh `Dark / Light`.
 
 3. **Vùng giữa (linh hoạt):**
    - **Thanh 4 tab trạng thái kiểu Benri (cao `36px`):** `Tất cả` · 4 trạng thái (tự đổi nhãn theo mục đang chọn ở Sidebar: *Game* dùng `Đang chơi / Đã chơi / Dự định chơi`; *Anime* dùng `Đang xem / Đã xem / Dự định xem`; *Manga & Novel* dùng `Đang đọc / Đã đọc / Dự định đọc`; *Tất cả* dùng `Đang theo dõi/chơi / Đã hoàn thành / Dự định xem/chơi`), kèm chấm màu và số lượng nhỏ.
@@ -85,7 +85,7 @@ Nơi chỉ hiện chấm (không kèm chữ) phải có tooltip tên trạng th�
 
 4. **Bảng Bộ lọc bên phải (`236px`, mặc định ĐÓNG):**
    - Chỉ mở khi bấm nút `Lọc` trên toolbar.
-   - Gồm: Nguồn dữ liệu (`AniList`, `RAWG`, `Nhập tay`), checkbox lọc nhanh (*Chỉ hiện nhập tay*, *Có trường đã khóa*), Năm phát hành, Hệ máy đã chơi, Nhóm Series, danh sách Thể loại/Tag chính thức (có ô tìm nhanh tag) và nút `Xóa toàn bộ bộ lọc`.
+   - Gồm: Nguồn dữ liệu (`AniList`, `RAWG`, `Nhập tay`), checkbox lọc nhanh (*Chỉ hiện nhập tay*, *Có trường đã khóa*, *Chưa có ảnh bìa*), Năm phát hành, Studio / Tác giả, Hệ máy đã chơi, Nhóm Series, danh sách Thể loại/Tag (có ô tìm nhanh tag) và nút `Xóa toàn bộ bộ lọc`.
 
 ---
 
@@ -95,10 +95,10 @@ Nơi chỉ hiện chấm (không kèm chữ) phải có tooltip tên trạng th�
 Khung **Master–Detail** luôn mở sẵn:
 - **Cột Master List bên trái (`290px`):** Danh sách dọc mật độ chặt (mỗi dòng cao `48px`) gồm ảnh bìa nhỏ `26×39px`, tên 1 dòng, tiến độ gọn bên dưới và chấm trạng thái sát phải. Dòng đang chọn có nền nhẹ + vạch màu nhấn `2px` bên trái.
 - **Khung Detail Pane bên phải (chiếm toàn bộ phần còn lại):**
-  - *Phần đầu phẳng:* Ảnh bìa `130×195px`, metadata 1 dòng (`Mục · Năm · Nguồn #ID`, tên nguồn là link mở trang gốc), tiêu đề chính (`20px`), tên gốc & aliases cỡ nhỏ mờ, và dãy nút hành động nằm ngang (`Dropdown trạng thái`, `+1 tiến độ`, `Làm mới nguồn`, `Gắn / Đổi nguồn`, `Thêm vào Series`, `Chỉnh sửa`, `Xóa`).
+  - *Phần đầu phẳng:* Ảnh bìa tự co giãn đúng tỉ lệ thật (dọc `2:3`, vuông `1:1` cho bìa console, ngang `16:9`), metadata 1 dòng (`Mục · Năm · Số chap (nếu có) · Nguồn #ID`, tên nguồn là link mở trang gốc), tiêu đề chính (`20px`), tên gốc & aliases cỡ nhỏ mờ, và dãy nút hành động nằm ngang (`Dropdown trạng thái`, `+1 tiến độ`, `Làm mới nguồn`, `Gắn / Đổi nguồn`, `Thêm vào Series`, `Chỉnh sửa`, `Xóa`).
   - *Phần thân chia 2 cột kiểu Playnite:*
-    - **Cột trái (`260px`, dạng Key–Value):** Thông tin cơ bản, **Studio / Tác giả** (bấm vào để lọc xem các tác phẩm cùng studio/tác giả), Thể loại/Tag chính thức (bấm vào để lọc ngay), **Hệ máy đã chơi** (chỉ Game, tick trực tiếp), Mốc thời gian (`Thêm / Cập nhật`), danh sách **Trường đã khóa** (có nút `Hoàn tác về nguồn` cho từng trường), và **Link cá nhân** (xem/thêm/xóa nhanh).
-    - **Cột phải (`1fr`, nội dung chính):** Tóm tắt, **Tiến độ** (checklist Vol/Phần đánh dấu trực tiếp, hoặc bộ đếm số tập/chương, hoặc dòng thông báo gọn nếu nguồn không có), **Liên kết Series / Franchise** (gồm banner gợi ý nối tự động từ API nếu có + danh sách tác phẩm cùng nhóm bấm vào nhảy thẳng sang), và **Ghi chú cá nhân** tự động lưu.
+    - **Cột trái (`260px`, dạng Key–Value):** Thông tin cơ bản (Manga/Novel hiện riêng cả `Số vol` và `Số chap`), **Studio / Tác giả** (bấm vào để lọc xem các tác phẩm cùng studio/tác giả), **Thể loại & Tag** (tag tự thêm hiển thị đầu tiên theo màu nhấn có nút `×` xóa nhanh + ô thêm tag tại chỗ; bấm vào tag bất kỳ để lọc ngay), **Hệ máy đã chơi** (chỉ Game, tick trực tiếp), Mốc thời gian (`Thêm / Cập nhật`), danh sách **Trường đã khóa** (có nút `Hoàn tác về nguồn` cho từng trường), và **Link cá nhân** (xem/thêm/xóa nhanh).
+    - **Cột phải (`1fr`, nội dung chính):** Tóm tắt, **Tiến độ** (Manga/Novel tách riêng bộ đếm *Chương đã đọc / Tổng số chap* sửa trực tiếp tại chỗ và lưới *Checklist Vol 1…N*; Anime dùng bộ đếm số tập; Game dùng checklist DLC), **Liên kết Series / Franchise** (gồm banner gợi ý nối tự động từ API nếu có + danh sách tác phẩm cùng nhóm bấm vào nhảy thẳng sang), và **Ghi chú cá nhân** tự động lưu.
 
 ### B. Chế độ `Danh sách` (List View)
 - Bảng dữ liệu phẳng nhiều cột (`Tên`, `Mục`, `Trạng thái`, `Tiến độ`, `Năm`, `Nguồn`, `Series`, `Cập nhật`).
@@ -124,7 +124,8 @@ Khung **Master–Detail** luôn mở sẵn:
 ---
 
 ## 7. Hộp thoại & trạng thái màn hình
-- **Thêm tác phẩm:** gồm các chế độ `Tìm từ nguồn`, `Nhập tay` và `Thêm hàng loạt`, có thanh chọn nhanh 4 mục (`Game · Anime · Manga · Novel`) ngay đầu hộp thoại để đổi nhãn trạng thái và trường riêng theo từng loại (*Game:* Studio, Hệ máy đã chơi; *Anime:* Studio, Năm phát sóng, Tổng số tập; *Manga / Novel:* Tác giả, Tổng số vol). Mỗi kết quả từ nguồn gồm bìa, tên, năm, nguồn, nhãn chữ `Đã có` nếu trùng. `Enter` để thêm. Kết quả từ RAWG kèm link `Dữ liệu từ RAWG`. Ở chế độ `Thêm hàng loạt`: dán tối đa 50 dòng, thanh tiến độ tìm kiếm có nút Hủy, bảng duyệt cho đổi kết quả/bỏ qua/đổi trạng thái từng dòng/tick hệ máy (Game)/chọn nhập tay mục không thấy, chỉ thêm khi bấm xác nhận và hiện báo cáo số thành công, bỏ qua, lỗi.
+- **Thêm tác phẩm:** gồm các chế độ `Tìm từ nguồn` (hỗ trợ tìm theo tên hoặc theo Studio/Tác giả), `Nhập tay` và `Thêm hàng loạt`, có thanh chọn nhanh 4 mục (`Game · Anime · Manga · Novel`) ngay đầu hộp thoại để đổi nhãn trạng thái và trường riêng theo từng loại (*Game:* Studio, Hệ máy đã chơi; *Anime:* Studio, Năm phát sóng, Số tập; *Manga / Novel:* Tác giả, tách riêng Số vol và Số chap; cả 4 mục đều có *Tag tự thêm* kèm khung tick chọn nhanh từ tag có sẵn). Ở chế độ `Thêm hàng loạt`: dán tối đa 50 dòng, hỗ trợ cả *Tìm từ nguồn* (giãn cách API, có thanh tiến độ + nút Hủy) lẫn *Nhập thuần tay* (offline); bảng duyệt cho đổi kết quả, xóa dòng bằng nút thùng rác, đổi trạng thái từng dòng, tick hệ máy (Game), chọn nhập tay mục không thấy, chỉ thêm khi bấm xác nhận và hiện báo cáo số thành công, bỏ qua, lỗi.
+- **Xóa hàng loạt:** hiển thị toàn bộ thư viện phân trang từ SQLite (`50 bộ/trang`), có tìm kiếm, lọc mục, bước xác nhận an toàn và tự tạo bản ZIP `pre-delete-*.zip` trước khi xóa (lỗi sao lưu thì dừng không xóa).
 - **Gắn / Đổi nguồn:** cùng ô tìm kiếm, cho xem trước trường nào thay đổi.
 - **Chỉnh sửa:** đánh dấu trường đã khóa, sửa được tên phụ.
 - **Series:** tạo, đổi tên, xóa; tìm và thêm/gỡ tác phẩm.
@@ -140,4 +141,4 @@ Khung **Master–Detail** luôn mở sẵn:
 - **KHÔNG** đặt hero banner hay hàng thẻ KPI thống kê ở đầu trang (mở app là thấy ngay danh sách).
 - **KHÔNG** dùng emoji làm icon giao diện.
 - **KHÔNG** bọc card lồng trong card nhiều tầng, không tô badge trạng thái đủ màu cầu vồng.
-- **KHÔNG** tự ý thêm các mục ngoài phạm vi dự án (chấm điểm, trạng thái Tạm dừng, custom tags, xuất Excel, tài khoản).
+- **KHÔNG** tự ý thêm các mục ngoài phạm vi dự án (chấm điểm, trạng thái Tạm dừng, xuất Excel, tài khoản).

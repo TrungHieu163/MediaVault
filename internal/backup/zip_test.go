@@ -249,3 +249,48 @@ func TestRestoreZIPRejectsNewerVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestCreatePreDeleteBackup(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "library.db")
+	coversDir := filepath.Join(dir, "covers")
+	backupsDir := filepath.Join(dir, "backups")
+	if err := os.MkdirAll(coversDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := db.Open(dbPath, backupsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateManualWork(db.CreateManualWorkInput{
+		Category: "game",
+		Status:   "active",
+		Title:    "Keep Me Safe",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Tạo bản sao lưu trước khi xóa thành công -> tạo file pre-delete-*.zip hợp lệ.
+	zipPath, err := CreatePreDeleteBackup(store, coversDir, backupsDir, "1.0.7")
+	if err != nil {
+		t.Fatalf("CreatePreDeleteBackup failed: %v", err)
+	}
+	base := filepath.Base(zipPath)
+	if !strings.HasPrefix(base, "pre-delete-") || !strings.HasSuffix(base, ".zip") {
+		t.Fatalf("unexpected pre-delete filename: %q", base)
+	}
+	summary, err := InspectZIP(zipPath)
+	if err != nil {
+		t.Fatalf("InspectZIP on pre-delete backup failed: %v", err)
+	}
+	if summary.WorkCount != 1 {
+		t.Fatalf("expected 1 work in pre-delete backup, got %d", summary.WorkCount)
+	}
+
+	// 2. Khi DB đã đóng (sao lưu lỗi) -> phải trả về lỗi để tầng gọi dừng xóa.
+	_ = store.Close()
+	if _, err := CreatePreDeleteBackup(store, coversDir, backupsDir, "1.0.7"); err == nil {
+		t.Fatalf("expected error when backup fails on closed DB")
+	}
+}

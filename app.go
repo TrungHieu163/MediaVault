@@ -423,6 +423,14 @@ func (a *App) DeleteWork(workUUID string) error {
 	return nil
 }
 
+// CreatePreDeleteBackup tạo bản sao lưu ZIP an toàn ("pre-delete-*.zip") vào data/backups/ trước khi xóa hàng loạt.
+// Nếu trả về lỗi, giao diện phải dừng lại và không xóa bất kỳ tác phẩm nào.
+func (a *App) CreatePreDeleteBackup() (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return backup.CreatePreDeleteBackup(a.store, a.paths.CoversDir, a.paths.BackupsDir, appVersion)
+}
+
 // OpenExternalURL mở link bằng trình duyệt mặc định sau khi kiểm tra chỉ là http hoặc https.
 func (a *App) OpenExternalURL(rawURL string) error {
 	validURL, err := db.ValidateHTTPURL(rawURL)

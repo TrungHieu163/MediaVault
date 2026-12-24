@@ -408,3 +408,196 @@ func TestMergeFromZIPCopiesCovers(t *testing.T) {
 		t.Fatalf("expected cover file copied into destination covers dir")
 	}
 }
+
+func TestChaptersExportRestoreMergeAndLegacyBackupCompatibility(t *testing.T) {
+	dir := t.TempDir()
+	store, err := db.Open(filepath.Join(dir, "library.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// 1. Tạo Manga từ nguồn có sẵn chapters trên work_sources + Manga nhập tay có chapters trên works.
+	vol3 := 3
+	chap18 := 18
+	srcManga, err := store.CreateWorkFromSource(db.CreateFromSourceInput{
+		UUID:       "uuid-src-manga",
+		Category:   "manga",
+		Status:     "completed",
+		Source:     "anilist",
+		SourceType: "manga",
+		SourceID:   "97553",
+		Title:      "Jumyou wo Kaitotte Moratta",
+		Total:      &vol3,
+		Chapters:   &chap18,
+		Unit:       "volume",
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkFromSource failed: %v", err)
+	}
+
+	chap263 := 263
+	manualNovel, err := store.CreateManualWork(db.CreateManualWorkInput{
+		UUID:     "uuid-manual-novel",
+		Category: "novel",
+		Status:   "active",
+		Title:    "Manual Novel",
+		Chapters: &chap263,
+		UserTags: []string{"Yêu thích"},
+	})
+	if err != nil {
+		t.Fatalf("CreateManualWork failed: %v", err)
+	}
+
+	// 2. Xuất JSON rồi khôi phục ghi đè sang DB mới -> số chương của cả 2 bộ phải còn nguyên!
+	jsonPath := filepath.Join(dir, "v3-backup.json")
+	if _, err := ExportJSON(store, jsonPath, "1.0.7"); err != nil {
+		t.Fatalf("ExportJSON failed: %v", err)
+	}
+
+	snap, _, err := LoadJSONSnapshot(jsonPath)
+	if err != nil {
+		t.Fatalf("LoadJSONSnapshot failed: %v", err)
+	}
+	if snap.SchemaVersion != 3 {
+		t.Fatalf("expected snapshot schema_version=3, got %d", snap.SchemaVersion)
+	}
+
+	dir2 := t.TempDir()
+	store2, err := db.Open(filepath.Join(dir2, "restored.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store2.Close()
+
+	if _, err := RestoreJSONOverwrite(store2, "", snap); err != nil {
+		t.Fatalf("RestoreJSONOverwrite failed: %v", err)
+	}
+
+	gotSrc, err := store2.GetWorkDetail(srcManga.UUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSrc.Chapters == nil || *gotSrc.Chapters != 18 {
+		t.Fatalf("expected source manga chapters=18 after restore, got %v", gotSrc.Chapters)
+	}
+
+	gotManual, err := store2.GetWorkDetail(manualNovel.UUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotManual.Chapters == nil || *gotManual.Chapters != 263 {
+		t.Fatalf("expected manual novel chapters=263 after restore, got %v", gotManual.Chapters)
+	}
+	if len(gotManual.UserTags) != 1 || gotManual.UserTags[0] != "Yêu thích" {
+		t.Fatalf("expected userTags preserved after restore, got %+v", gotManual.UserTags)
+	}
+
+	// 3. Kiểm tra so sánh xung đột giữa 2 bản v3 chỉ khác số chương.
+	if _, err := store2.SetWorkTotalChapters(manualNovel.UUID, 300); err != nil {
+		t.Fatal(err)
+	}
+	snapUpdated, err := ReadLibrarySnapshot(store2, "1.0.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	planDiff, err := PlanMerge(store, snapUpdated)
+	if err != nil {
+		t.Fatalf("PlanMerge failed: %v", err)
+	}
+	if len(planDiff.Conflicts) != 1 {
+		t.Fatalf("expected 1 conflict on chapters change, got %+v", planDiff.Conflicts)
+	}
+	hasChapDiff := false
+	for _, d := range planDiff.Conflicts[0].Differences {
+		if d == "Số chương" {
+			hasChapDiff = true
+		}
+	}
+	if !hasChapDiff {
+		t.Fatalf("expected conflict differences to include 'Số chương', got %+v", planDiff.Conflicts[0].Differences)
+	}
+
+	// 4. Kiểm tra file sao lưu cũ (schema v2, không có trường chapters):
+	//    - Vẫn nhập được bình thường.
+	//    - Khi gộp (kể cả chọn MergeUseIncoming vì có thay đổi ghi chú) KHÔNG được xóa số chương đang có ở máy local!
+	legacyJSON := `{
+		"format_version": 1,
+		"schema_version": 2,
+		"app_version": "1.0.3",
+		"created_at": "2026-12-23T10:00:00Z",
+		"works": [
+			{
+				"uuid": "uuid-src-manga",
+				"category": "manga",
+				"status": "completed",
+				"progress": 0,
+				"notes": "Ghi chú mới từ bản sao lưu cũ v2",
+				"tags_locked": false,
+				"creators_locked": false,
+				"created_at": "2026-12-23T09:00:00Z",
+				"updated_at": "2026-12-24T10:00:00Z",
+				"source": {
+					"source": "anilist",
+					"source_type": "manga",
+					"source_id": "97553",
+					"title": "Jumyou wo Kaitotte Moratta",
+					"total": 3,
+					"unit": "volume",
+					"synced_at": "2026-12-23T09:00:00Z"
+				}
+			},
+			{
+				"uuid": "uuid-manual-novel",
+				"category": "novel",
+				"status": "active",
+				"title": "Manual Novel",
+				"progress": 0,
+				"notes": "Cập nhật từ bản v2",
+				"tags_locked": false,
+				"creators_locked": false,
+				"created_at": "2026-12-23T09:00:00Z",
+				"updated_at": "2026-12-24T10:00:00Z"
+			}
+		],
+		"series": [],
+		"deleted_works": []
+	}`
+	legacyPath := filepath.Join(dir, "legacy-v2.json")
+	if err := os.WriteFile(legacyPath, []byte(legacyJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	legacySnap, _, err := LoadJSONSnapshot(legacyPath)
+	if err != nil {
+		t.Fatalf("legacy v2 JSON must load cleanly: %v", err)
+	}
+
+	if _, err := ApplyMerge(store, "", legacySnap, "", MergeOptions{
+		DefaultStrategy: MergeUseIncoming,
+	}); err != nil {
+		t.Fatalf("ApplyMerge with legacy v2 JSON failed: %v", err)
+	}
+
+	afterSrc, err := store.GetWorkDetail(srcManga.UUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterSrc.Notes != "Ghi chú mới từ bản sao lưu cũ v2" {
+		t.Fatalf("expected notes updated from legacy backup, got %q", afterSrc.Notes)
+	}
+	if afterSrc.Chapters == nil || *afterSrc.Chapters != 18 {
+		t.Fatalf("legacy v2 merge MUST NOT wipe existing work_sources.chapters (18), got %v", afterSrc.Chapters)
+	}
+
+	afterManual, err := store.GetWorkDetail(manualNovel.UUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterManual.Notes != "Cập nhật từ bản v2" {
+		t.Fatalf("expected notes updated from legacy backup, got %q", afterManual.Notes)
+	}
+	if afterManual.Chapters == nil || *afterManual.Chapters != 263 {
+		t.Fatalf("legacy v2 merge MUST NOT wipe existing works.chapters (263), got %v", afterManual.Chapters)
+	}
+}

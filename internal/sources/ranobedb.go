@@ -699,6 +699,10 @@ func buildRanobeDBPartsAndCover(books []rdbBook, todayYYYYMMDD int) ([]SourcePar
 		var label string
 		if bType == "sub" {
 			label = pickRanobeDBSubBookLabel(b)
+		} else if decVol, ok := extractRanobeDBDecimalVolume(b); ok {
+			// Một số tập phụ dạng .5 (vd 7.5, 10.5) được RanobeDB gắn nhầm book_type="main".
+			// Không đánh số tăng mainVolNum để tránh bị hiện thành "Vol 11" thay vì "Vol 10.5".
+			label = "Vol " + decVol
 		} else {
 			mainVolNum++
 			label = fmt.Sprintf("Vol %d", mainVolNum)
@@ -753,6 +757,24 @@ func pickRanobeDBTitle(romajiOrig, romaji, title, titleOrig string) string {
 		}
 	}
 	return "Không rõ tên"
+}
+
+var reRanobeDBTrailingDecimalVol = regexp.MustCompile(`(?i)(?:^|[\s,\-—:]+)(?:vol(?:\.|ume)?\s*)?(\d+\.\d+)\s*$`)
+
+func extractRanobeDBDecimalVolume(b rdbBook) (string, bool) {
+	for _, s := range []string{derefStr(b.RomajiOrig), derefStr(b.Romaji), b.Title, derefStr(b.TitleOrig)} {
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" {
+			continue
+		}
+		if m := reRanobeDBTrailingDecimalVol.FindStringSubmatch(trimmed); len(m) == 2 {
+			if dot := strings.IndexByte(m[1], '.'); dot >= 0 && strings.Trim(m[1][dot+1:], "0") == "" {
+				continue
+			}
+			return m[1], true
+		}
+	}
+	return "", false
 }
 
 func pickRanobeDBSubBookLabel(b rdbBook) string {

@@ -389,10 +389,17 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 	}
 
 	// Chỉ đồng bộ checklist Vol 1..N khi là tác phẩm nhập tay hoặc khi người dùng thực sự sửa/khóa tổng số vol.
-	// Tránh trường hợp bộ RanobeDB có tập ngoại truyện (sub) làm ws.total > số tập chính bị tự chèn thêm Vol giả khi lưu Chỉnh sửa.
-	if (category == "manga" || category == "novel") && in.Total != nil && *in.Total > 0 && (hasSource == 0 || totalVal != nil) {
-		if err := syncVolumeChecklistTx(tx, in.UUID, *in.Total); err != nil {
-			return WorkDetail{}, nil, fmt.Errorf("không thể đồng bộ checklist Vol: %w", err)
+	// Tránh trường hợp bộ RanobeDB có tập ngoại truyện (sub) làm ws.total > số tập chính bị tự chèn thêm Vol giả khi lưu Chỉnh sửa;
+	// nếu tổng đang khớp nguồn (totalVal == nil) thì chỉ dọn các vol-* thừa (done = 0) nếu có.
+	if (category == "manga" || category == "novel") && in.Total != nil && *in.Total > 0 {
+		if hasSource == 0 || totalVal != nil {
+			if err := syncVolumeChecklistTx(tx, in.UUID, *in.Total); err != nil {
+				return WorkDetail{}, nil, fmt.Errorf("không thể đồng bộ checklist Vol: %w", err)
+			}
+		} else {
+			if err := pruneExcessUncheckedManualVolsTx(tx, in.UUID, *in.Total); err != nil {
+				return WorkDetail{}, nil, fmt.Errorf("không thể dọn các Vol thừa: %w", err)
+			}
 		}
 	}
 

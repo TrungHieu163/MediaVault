@@ -259,9 +259,12 @@ func syncVolumeChecklistTx(tx *sql.Tx, workUUID string, totalVol int) error {
 	for i := 1; i <= totalVol; i++ {
 		spid := fmt.Sprintf("vol-%d", i)
 		if old, ok := existingBySPID[spid]; ok {
-			// Bỏ ẩn nếu trước đó từng bị ẩn.
-			if _, err := tx.Exec(`UPDATE parts SET hidden = 0, position = ? WHERE uuid = ? AND work_uuid = ?`, i, old.uuid, workUUID); err != nil {
-				return err
+			// Bỏ ẩn nếu trước đó từng bị ẩn; KHÔNG ghi đè position = i vì có thể đụng
+			// vị trí của tập nguồn khác (vd RanobeDB có tập phụ xen giữa làm lệch position).
+			if old.hidden == 1 {
+				if _, err := tx.Exec(`UPDATE parts SET hidden = 0 WHERE uuid = ? AND work_uuid = ?`, old.uuid, workUUID); err != nil {
+					return err
+				}
 			}
 			continue
 		}
@@ -287,8 +290,12 @@ func syncVolumeChecklistTx(tx *sql.Tx, workUUID string, totalVol int) error {
 		}
 	}
 
-	// Nếu người dùng giảm tổng số vol, chỉ xóa các vol có số tập > totalVol CHƯA từng đánh dấu (done = 0).
-	// Không dựa vào cột position vì có thể có ngoại truyện (sub) xen giữa làm lệch position của Vol.
+	return pruneExcessUncheckedManualVolsTx(tx, workUUID, totalVol)
+}
+
+// pruneExcessUncheckedManualVolsTx xóa các mục Vol tự sinh ('vol-*') có số tập > totalVol
+// và chưa từng được đánh dấu (done = 0), tuyệt đối không đụng các tập từ nguồn khác hay tập đã tick.
+func pruneExcessUncheckedManualVolsTx(tx *sql.Tx, workUUID string, totalVol int) error {
 	delRows, err := tx.Query(`
 		SELECT uuid, label, COALESCE(source_part_id, '')
 		FROM parts

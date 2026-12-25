@@ -439,3 +439,19 @@ func TestRanobeDBWaitRateLimitRespectsPreCanceledAndRestoresSlotOnMidWaitCancel(
 		t.Fatalf("expected lastReqAt restored to %v after mid-wait cancel, got %v", firstSlot, adapter.lastReqAt)
 	}
 }
+
+func TestRanobeDBDecimalVolumeNotNumberedAsNextMainVol(t *testing.T) {
+	books := []rdbBook{
+		{ID: 1, Title: "Series 10", RomajiOrig: strPtr("Class de 10"), BookType: "main", SortOrder: 10, CReleaseDate: 20250101},
+		{ID: 2, Title: "Series 10.5", RomajiOrig: strPtr("Class de 10.5"), BookType: "main", SortOrder: 11, CReleaseDate: 20250601},
+		{ID: 3, Title: "Series 11", RomajiOrig: strPtr("Class de 11"), BookType: "main", SortOrder: 12, CReleaseDate: 20260101},
+		{ID: 4, Title: "Project 2.0", RomajiOrig: strPtr("Project 2.0"), BookType: "main", SortOrder: 13, CReleaseDate: 20260201},
+	}
+	parts, _ := buildRanobeDBPartsAndCover(books, 20261225)
+	if len(parts) != 4 {
+		t.Fatalf("expected 4 parts, got %d", len(parts))
+	}
+	if parts[0].Label != "Vol 1" || parts[1].Label != "Vol 10.5" || parts[2].Label != "Vol 2" || parts[3].Label != "Vol 3" {
+		t.Fatalf("unexpected labels: %q, %q, %q, %q", parts[0].Label, parts[1].Label, parts[2].Label, parts[3].Label)
+	}
+}

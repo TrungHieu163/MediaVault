@@ -828,10 +828,14 @@ func (s *Store) UnlockWorkField(workUUID, field string) (WorkDetail, []string, e
 		_, err = tx.Exec(`UPDATE works SET description = NULL, updated_at = ? WHERE uuid = ?`, now, workUUID)
 	case "total":
 		_, err = tx.Exec(`UPDATE works SET total = NULL, unit = NULL, updated_at = ? WHERE uuid = ?`, now, workUUID)
-		if err == nil && (category == "manga" || category == "novel") && srcUnit.String == "volume" && srcTotal.Valid && srcTotal.Int64 > 0 && !strings.EqualFold(strings.TrimSpace(srcSource.String), "ranobedb") {
+		if err == nil && (category == "manga" || category == "novel") && srcUnit.String == "volume" && srcTotal.Valid && srcTotal.Int64 > 0 {
 			var hasExplicitSourceParts int
 			_ = tx.QueryRow(`SELECT COUNT(*) FROM parts WHERE work_uuid = ? AND source_part_id LIKE 'rdb-book-%'`, workUUID).Scan(&hasExplicitSourceParts)
-			if hasExplicitSourceParts == 0 {
+			if strings.EqualFold(strings.TrimSpace(srcSource.String), "ranobedb") || hasExplicitSourceParts > 0 {
+				// Với RanobeDB (đã có danh sách sách thật): không tự chèn thêm vol-* giả,
+				// và xóa sạch mọi ô vol-* tạm chưa tick (done = 0) khi hoàn tác về nguồn.
+				err = pruneExcessUncheckedManualVolsTx(tx, workUUID, 0)
+			} else {
 				err = syncVolumeChecklistTx(tx, workUUID, int(srcTotal.Int64))
 			}
 		}

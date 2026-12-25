@@ -2,6 +2,7 @@ package db
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -945,5 +946,64 @@ func TestAttachManualAndSameSourceSwitchToRanobeDBKeepTotalNoDuplicateVols(t *te
 		if p.SourcePartID != "" {
 			t.Fatalf("expected old rdb-book-* cleared when switching to different RanobeDB SourceID, got %+v", p)
 		}
+	}
+}
+
+func TestUnlockTotalOnRanobeDBPrunesExcessManualVolsAndPreservesOrder(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(filepath.Join(dir, "library.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	srcTotal := 3
+	created, err := store.CreateWorkFromSource(CreateFromSourceInput{
+		Category:   "novel",
+		Status:     "planned",
+		Source:     "ranobedb",
+		SourceType: "novel",
+		SourceID:   "99001",
+		Title:      "Decimal Side Novel",
+		Total:      &srcTotal,
+		Unit:       "volume",
+		Parts: []SourcePartInput{
+			{SourcePartID: "rdb-1", Label: "Vol 1"},
+			{SourcePartID: "rdb-2", Label: "Vol 1.5"},
+			{SourcePartID: "rdb-3", Label: "Vol 2"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Người dùng lỡ đặt 10 vol -> sinh thêm vol-3..vol-10.
+	if _, err := store.SetWorkTotalVolumes(created.UUID, 10); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hoàn tác "total" trên RanobeDB -> phải xóa sạch MỌI ô vol-* tạm chưa tick (gồm cả vol-3..vol-10)
+	// và giữ nguyên đúng 3 tập thật từ nguồn (Vol 1, Vol 1.5, Vol 2).
+	unlocked, _, err := store.UnlockWorkField(created.UUID, "total")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unlocked.Parts) != 3 {
+		t.Fatalf("expected exactly 3 real RanobeDB parts after unlock, got %+v", unlocked.Parts)
+	}
+	for _, p := range unlocked.Parts {
+		if strings.HasPrefix(p.SourcePartID, "vol-") {
+			t.Fatalf("expected all unchecked temporary vol-* parts removed on RanobeDB unlock, got %+v", p)
+		}
+	}
+
+	// Nếu người dùng đặt lại 3 vol, vị trí của Vol 2 (rdb-3) KHÔNG được bị đẩy sau vol-3.
+	res, err := store.SetWorkTotalVolumes(created.UUID, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := res.Detail.Parts[len(res.Detail.Parts)-1]
+	if last.Label != "Vol 3" {
+		t.Fatalf("expected newly synced Vol 3 at the end after Vol 2, got parts=%+v", res.Detail.Parts)
 	}
 }

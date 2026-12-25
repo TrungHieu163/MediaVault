@@ -15,10 +15,13 @@ type Config struct {
 	Accent            string `json:"accent,omitempty"`              // "blue" | "orange" | "#RRGGBB"
 	AutoBackupEnabled bool   `json:"auto_backup_enabled"`            // tự sao lưu ZIP mỗi lần đóng app (ghi đè file ngày hôm nay)
 	AutoBackupDir     string `json:"auto_backup_dir,omitempty"`      // rỗng = mặc định data/backups/
-	LastAutoBackupDay string `json:"last_auto_backup_day,omitempty"` // YYYY-MM-DD (tương thích bản cũ)
-	LastAutoBackupAt      string `json:"last_auto_backup_at,omitempty"`     // RFC3339 UTC của lần tự sao lưu gần nhất
-	CoversOptimized       bool   `json:"covers_optimized,omitempty"`        // đã tự nén ảnh bìa cũ 1 lần khi mở app
-	ShadowedCoversCleaned bool   `json:"shadowed_covers_cleaned,omitempty"` // đã dọn 1 lần các file ảnh nguồn cũ bị ảnh riêng che (có sao lưu ZIP trước)
+	LastAutoBackupDay     string `json:"last_auto_backup_day,omitempty"`      // YYYY-MM-DD (tương thích bản cũ)
+	LastAutoBackupAt      string `json:"last_auto_backup_at,omitempty"`       // RFC3339 UTC của lần tự sao lưu gần nhất
+	LastAutoBackupError   string `json:"last_auto_backup_error,omitempty"`    // thông báo lỗi của lần tự sao lưu gần nhất (nếu thất bại)
+	LastAutoBackupErrorAt string `json:"last_auto_backup_error_at,omitempty"` // RFC3339 UTC của lần tự sao lưu lỗi gần nhất
+	CoversOptimized       bool   `json:"covers_optimized,omitempty"`          // đã tự nén ảnh bìa cũ 1 lần khi mở app
+	ShadowedCoversCleaned bool   `json:"shadowed_covers_cleaned,omitempty"`   // đã dọn 1 lần các file ảnh nguồn cũ bị ảnh riêng che (có sao lưu ZIP trước)
+	ClearWebViewOnStart   bool   `json:"clear_webview_on_start,omitempty"`    // xóa sạch thư mục data/webview/ khi đóng hoặc lần mở app tiếp theo
 }
 
 // NormalizeAccent chuẩn hóa giá trị màu nhấn ("blue", "orange", hoặc mã hex "#RRGGBB").
@@ -72,6 +75,8 @@ func Load(path string) (Config, error) {
 	cfg.AutoBackupDir = strings.TrimSpace(cfg.AutoBackupDir)
 	cfg.LastAutoBackupDay = strings.TrimSpace(cfg.LastAutoBackupDay)
 	cfg.LastAutoBackupAt = strings.TrimSpace(cfg.LastAutoBackupAt)
+	cfg.LastAutoBackupError = strings.TrimSpace(cfg.LastAutoBackupError)
+	cfg.LastAutoBackupErrorAt = strings.TrimSpace(cfg.LastAutoBackupErrorAt)
 	if cfg.Theme == "" {
 		cfg.Theme = "dark"
 	}
@@ -87,6 +92,8 @@ func Save(path string, cfg Config) error {
 	cfg.AutoBackupDir = strings.TrimSpace(cfg.AutoBackupDir)
 	cfg.LastAutoBackupDay = strings.TrimSpace(cfg.LastAutoBackupDay)
 	cfg.LastAutoBackupAt = strings.TrimSpace(cfg.LastAutoBackupAt)
+	cfg.LastAutoBackupError = strings.TrimSpace(cfg.LastAutoBackupError)
+	cfg.LastAutoBackupErrorAt = strings.TrimSpace(cfg.LastAutoBackupErrorAt)
 	if cfg.Theme == "" {
 		cfg.Theme = "dark"
 	}

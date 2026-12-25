@@ -10,6 +10,11 @@ import {
   WorkStatus,
 } from "../api/client";
 import { createIcon, el } from "./dom";
+import {
+  bindBackdropOutsideClose,
+  createCloseGuard,
+  isTopmostModal,
+} from "./modalGuard";
 import { createTagPicker } from "./tagPicker";
 
 export interface EditModalOptions {
@@ -356,26 +361,56 @@ export function openEditModal(opts: EditModalOptions): void {
     }
   };
 
+  const getFormSnapshot = (): string =>
+    JSON.stringify({
+      status: statusSelect.value,
+      title: titleInput.value,
+      year: yearInput.value,
+      total: totalInput.value,
+      chapters: chapInput.value,
+      creators: creatorInput.value,
+      aliases: aliasInput.value,
+      desc: descInput.value,
+      extraPlat: extraPlatInput.value,
+      platforms: platformCheckboxes.map((cb) => cb.checked),
+      userTags: userTagPicker.getTags(),
+      coverAction,
+      coverDataUrl,
+    });
+  const initialSnapshot = getFormSnapshot();
+
+  const guardClose = createCloseGuard(() => getFormSnapshot() !== initialSnapshot, {
+    title: "Bỏ thay đổi chưa lưu?",
+    message: "Bạn đã chỉnh sửa thông tin tác phẩm nhưng chưa lưu.",
+    subtext: "Nếu đóng ngay, các thay đổi vừa sửa sẽ không được lưu lại.",
+    confirmLabel: "Đóng và bỏ",
+    cancelLabel: "Tiếp tục sửa",
+  });
+
+  const requestClose = () => {
+    void guardClose(cleanup);
+  };
+
+  const unbindBackdrop = bindBackdropOutsideClose(backdrop, requestClose);
+
   const cleanup = () => {
+    unbindBackdrop();
     window.removeEventListener("paste", onPaste);
     window.removeEventListener("keydown", onKeyDown);
     backdrop.remove();
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
+    if (e.key === "Escape" && isTopmostModal(backdrop)) {
       e.preventDefault();
-      cleanup();
+      requestClose();
     }
   };
 
   window.addEventListener("paste", onPaste);
   window.addEventListener("keydown", onKeyDown);
-  closeBtn.addEventListener("click", cleanup);
-  cancelBtn.addEventListener("click", cleanup);
-  backdrop.addEventListener("click", (e) => {
-    if (e.target === backdrop) cleanup();
-  });
+  closeBtn.addEventListener("click", requestClose);
+  cancelBtn.addEventListener("click", requestClose);
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();

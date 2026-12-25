@@ -291,10 +291,20 @@ export interface SettingsInfo {
   effectiveAutoBackupDir: string;
   lastAutoBackupDay: string;
   lastAutoBackupAt: string;
+  lastAutoBackupError: string;
+  lastAutoBackupErrorAt: string;
+  webViewSizeBytes: number;
+  clearWebViewPending: boolean;
   version: string;
   repoUrl: string;
   dataDir: string;
   configPath: string;
+}
+
+export interface ClearWebViewCacheResult {
+  freedBytes: number;
+  remainingBytes: number;
+  scheduledFullClean: boolean;
 }
 
 export interface UpdateCheckResult {
@@ -820,6 +830,9 @@ interface WailsAppAPI {
   SaveAppearance: (theme: string, accent: string) => Promise<SettingsInfo>;
   PickAutoBackupDir: () => Promise<string>;
   SaveAutoBackupSettings: (enabled: boolean, dir: string) => Promise<SettingsInfo>;
+  DismissAutoBackupError: () => Promise<void>;
+  ClearWebViewCache: () => Promise<ClearWebViewCacheResult>;
+  ConfirmReadyToClose: () => Promise<void>;
   TestRAWGAPIKey: (apiKey: string) => Promise<void>;
   PreviewAttachSource: (
     workUUID: string,
@@ -974,6 +987,16 @@ export const api = {
   pickAutoBackupDir: () => getBackend().PickAutoBackupDir(),
   saveAutoBackupSettings: (enabled: boolean, dir: string) =>
     getBackend().SaveAutoBackupSettings(enabled, dir),
+  dismissAutoBackupError: () => getBackend().DismissAutoBackupError(),
+  clearWebViewCache: () => getBackend().ClearWebViewCache(),
+  confirmReadyToClose: () => getBackend().ConfirmReadyToClose(),
+  onBeforeClose: (cb: () => void): (() => void) => {
+    const rt = window.runtime;
+    if (rt?.EventsOnMultiple) {
+      return rt.EventsOnMultiple("app:before-close", () => cb(), -1);
+    }
+    return () => {};
+  },
   testRAWGAPIKey: (apiKey: string) => getBackend().TestRAWGAPIKey(apiKey),
   previewAttachSource: (workUUID: string, sourceName: string, sourceID: string) =>
     getBackend().PreviewAttachSource(workUUID, sourceName, sourceID),

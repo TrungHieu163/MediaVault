@@ -17,9 +17,15 @@ import (
 const (
 	defaultRAWGBaseURL  = "https://api.rawg.io/api"
 	defaultSteamCDNBase = "https://shared.fastly.steamstatic.com"
+
+	rawgSubPageSize = 40
+	rawgMaxSubPages = 15 // tối đa 600 mục DLC/series mỗi game để tránh vòng lặp vô hạn
 )
 
-var reSteamAppID = regexp.MustCompile(`store\.steampowered\.com/app/(\d+)`)
+var (
+	reSteamAppID   = regexp.MustCompile(`store\.steampowered\.com/app/(\d+)`)
+	reRAWGQueryKey = regexp.MustCompile(`([?&]key=)([^&\s"'<>]+)`)
+)
 
 // ErrMissingRAWGKey báo hiệu người dùng chưa dán RAWG API key trong Cài đặt.
 var ErrMissingRAWGKey = errors.New("chưa có RAWG API key — hãy vào Cài đặt để dán API key miễn phí từ RAWG")
@@ -310,53 +316,16 @@ func (r *RAWGAdapter) GetDetail(ctx context.Context, category, sourceID string) 
 	}
 
 	// Chỉ gọi /additions khi additions_count > 0 để tiết kiệm hạn mức 20.000 lượt/tháng.
+	// Duyệt đủ các trang kế tiếp (next) nhưng chỉ truyền tham số page qua doGET, tuyệt đối không lưu hay log URL chứa key.
 	parts := []SourcePart{}
 	if g.AdditionsCount > 0 {
-		if addRaw, err := r.doGET(ctx, fmt.Sprintf("/games/%d/additions", idNum), map[string]string{"page_size": "20"}); err == nil {
-			var addResp struct {
-				Results []struct {
-					ID   int    `json:"id"`
-					Name string `json:"name"`
-				} `json:"results"`
-			}
-			if json.Unmarshal(addRaw, &addResp) == nil {
-				for _, a := range addResp.Results {
-					if name := strings.TrimSpace(a.Name); name != "" {
-						parts = append(parts, SourcePart{
-							SourcePartID: strconv.Itoa(a.ID),
-							Label:        name,
-						})
-					}
-				}
-			}
-		}
+		parts = r.fetchAllAdditions(ctx, idNum)
 	}
 
-	// Chỉ gọi /game-series khi game_series_count > 0 để tiết kiệm hạn mức.
+	// Chỉ gọi /game-series khi game_series_count > 0 để tiết kiệm hạn mức, lấy đủ mọi trang kế tiếp.
 	relations := []SourceRelation{}
 	if g.GameSeriesCount > 0 {
-		if serRaw, err := r.doGET(ctx, fmt.Sprintf("/games/%d/game-series", idNum), map[string]string{"page_size": "20"}); err == nil {
-			var serResp struct {
-				Results []struct {
-					ID int `json:"id"`
-				} `json:"results"`
-			}
-			if json.Unmarshal(serRaw, &serResp) == nil {
-				seen := map[int]bool{idNum: true}
-				for _, s := range serResp.Results {
-					if s.ID <= 0 || seen[s.ID] {
-						continue
-					}
-					seen[s.ID] = true
-					relations = append(relations, SourceRelation{
-						Source:           "rawg",
-						TargetSourceType: "game",
-						TargetSourceID:   strconv.Itoa(s.ID),
-						Relation:         "SERIES",
-					})
-				}
-			}
-		}
+		relations = r.fetchAllGameSeries(ctx, idNum)
 	}
 
 	return WorkData{
@@ -374,8 +343,135 @@ func (r *RAWGAdapter) GetDetail(ctx context.Context, category, sourceID string) 
 		Platforms:   platforms,
 		Parts:       parts,
 		Relations:   relations,
-		RawJSON:     string(raw),
+		RawJSON:     redactRAWGKey(string(raw), r.APIKey),
 	}, nil
+}
+
+func (r *RAWGAdapter) fetchAllAdditions(ctx context.Context, gameID int) []SourcePart {
+	path := fmt.Sprintf("/games/%d/additions", gameID)
+	parts := []SourcePart{}
+	seenIDs := map[int]bool{}
+
+	for page := 1; page <= rawgMaxSubPages; {
+		raw, err := r.doGET(ctx, path, map[string]string{
+			"page":      strconv.Itoa(page),
+			"page_size": strconv.Itoa(rawgSubPageSize),
+		})
+		if err != nil {
+			break
+		}
+		var resp struct {
+			Next    *string `json:"next"`
+			Results []struct {
+				ID   int    `json:"id"`
+				Name string `json:"name"`
+			} `json:"results"`
+		}
+		if json.Unmarshal(raw, &resp) != nil {
+			break
+		}
+		for _, a := range resp.Results {
+			if a.ID <= 0 || seenIDs[a.ID] {
+				continue
+			}
+			if name := strings.TrimSpace(a.Name); name != "" {
+				seenIDs[a.ID] = true
+				parts = append(parts, SourcePart{
+					SourcePartID: strconv.Itoa(a.ID),
+					Label:        name,
+				})
+			}
+		}
+		nextPage, ok := nextRAWGPageNumber(resp.Next, page, len(resp.Results))
+		if !ok {
+			break
+		}
+		page = nextPage
+	}
+	return parts
+}
+
+func (r *RAWGAdapter) fetchAllGameSeries(ctx context.Context, gameID int) []SourceRelation {
+	path := fmt.Sprintf("/games/%d/game-series", gameID)
+	relations := []SourceRelation{}
+	seenIDs := map[int]bool{gameID: true}
+
+	for page := 1; page <= rawgMaxSubPages; {
+		raw, err := r.doGET(ctx, path, map[string]string{
+			"page":      strconv.Itoa(page),
+			"page_size": strconv.Itoa(rawgSubPageSize),
+		})
+		if err != nil {
+			break
+		}
+		var resp struct {
+			Next    *string `json:"next"`
+			Results []struct {
+				ID int `json:"id"`
+			} `json:"results"`
+		}
+		if json.Unmarshal(raw, &resp) != nil {
+			break
+		}
+		for _, s := range resp.Results {
+			if s.ID <= 0 || seenIDs[s.ID] {
+				continue
+			}
+			seenIDs[s.ID] = true
+			relations = append(relations, SourceRelation{
+				Source:           "rawg",
+				TargetSourceType: "game",
+				TargetSourceID:   strconv.Itoa(s.ID),
+				Relation:         "SERIES",
+			})
+		}
+		nextPage, ok := nextRAWGPageNumber(resp.Next, page, len(resp.Results))
+		if !ok {
+			break
+		}
+		page = nextPage
+	}
+	return relations
+}
+
+// nextRAWGPageNumber đọc số trang kế tiếp từ trường next của RAWG mà không dùng trực tiếp URL đó
+// (tránh rò rỉ hoặc tái phát tán URL có chứa ?key=...).
+func nextRAWGPageNumber(nextRaw *string, currentPage, resultCount int) (int, bool) {
+	if nextRaw == nil || resultCount == 0 {
+		return 0, false
+	}
+	nextStr := strings.TrimSpace(*nextRaw)
+	if nextStr == "" {
+		return 0, false
+	}
+	if u, err := url.Parse(nextStr); err == nil {
+		if p := strings.TrimSpace(u.Query().Get("page")); p != "" {
+			if n, err := strconv.Atoi(p); err == nil {
+				if n <= currentPage {
+					return 0, false
+				}
+				return n, true
+			}
+		}
+	}
+	return currentPage + 1, true
+}
+
+// redactRAWGKey che toàn bộ API key (kể cả dạng URL-encoded) và tham số query ?key=/&key=
+// để đảm bảo không bao giờ lưu hoặc ghi log API key.
+func redactRAWGKey(text, key string) string {
+	if text == "" {
+		return ""
+	}
+	out := reRAWGQueryKey.ReplaceAllString(text, "${1}[REDACTED]")
+	k := strings.TrimSpace(key)
+	if k != "" {
+		out = strings.ReplaceAll(out, k, "[REDACTED]")
+		if enc := url.QueryEscape(k); enc != "" && enc != k {
+			out = strings.ReplaceAll(out, enc, "[REDACTED]")
+		}
+	}
+	return out
 }
 
 func (r *RAWGAdapter) doGET(ctx context.Context, path string, params map[string]string) ([]byte, error) {

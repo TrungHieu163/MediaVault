@@ -694,7 +694,8 @@ func InspectBackupFile(filePath string) (BackupFileSummary, error) {
 }
 
 // RestoreJSONOverwrite ghi đè toàn bộ thư viện hiện tại từ một LibrarySnapshot JSON.
-// Không chứa ảnh bìa cục bộ nên sẽ dọn ảnh cũ và xóa con trỏ cover_file (giữ nguyên cover_url để tải lại nếu có mạng).
+// Giữ lại các ảnh bìa đang có sẵn trong data/covers/ nếu bản khôi phục còn tham chiếu (kể cả ảnh tự dán),
+// chỉ xóa con trỏ với file không tồn tại trên đĩa và dọn các file ảnh thừa sau khi khôi phục thành công.
 func RestoreJSONOverwrite(store *db.Store, coversDir string, snap LibrarySnapshot) (int, error) {
 	if store == nil {
 		return 0, fmt.Errorf("database chưa sẵn sàng")
@@ -737,14 +738,26 @@ func RestoreJSONOverwrite(store *db.Store, coversDir string, snap LibrarySnapsho
 		}
 	}
 
-	// Chèn toàn bộ works (đặt cover_file = nil vì JSON không kèm file ảnh).
+	// Chèn toàn bộ works: giữ lại tên ảnh bìa nếu file vẫn còn trên đĩa (cả ảnh tự dán và ảnh nguồn),
+	// đặt nil nếu file chưa có trên máy để có thể tải lại từ cover_url sau đó.
 	insertedUUIDs := map[string]bool{}
+	keptCovers := map[string]bool{}
 	for _, w := range snap.Works {
 		clean := w
-		clean.CoverFile = nil
+		if kept, name := resolveExistingCover(clean.CoverFile, coversDir); kept != nil {
+			clean.CoverFile = kept
+			keptCovers[strings.ToLower(name)] = true
+		} else {
+			clean.CoverFile = nil
+		}
 		if clean.Source != nil {
 			srcCopy := *clean.Source
-			srcCopy.CoverFile = nil
+			if kept, name := resolveExistingCover(srcCopy.CoverFile, coversDir); kept != nil {
+				srcCopy.CoverFile = kept
+				keptCovers[strings.ToLower(name)] = true
+			} else {
+				srcCopy.CoverFile = nil
+			}
 			clean.Source = &srcCopy
 		}
 		if err := insertSnapshotWorkTx(tx, clean, clean.UUID); err != nil {
@@ -793,16 +806,38 @@ func RestoreJSONOverwrite(store *db.Store, coversDir string, snap LibrarySnapsho
 		return 0, fmt.Errorf("không thể hoàn tất khôi phục JSON: %w", err)
 	}
 
-	// Dọn toàn bộ ảnh bìa cũ trong data/covers/ vì bản JSON không mang theo ảnh.
+	// Chỉ xóa các file ảnh bìa thừa trong data/covers/ không còn được bản khôi phục tham chiếu.
 	if coversDir != "" {
 		if oldCovers, err := listFlatFiles(coversDir); err == nil {
 			for _, name := range oldCovers {
-				_ = os.Remove(filepath.Join(coversDir, name))
+				if !keptCovers[strings.ToLower(name)] {
+					_ = os.Remove(filepath.Join(coversDir, name))
+				}
 			}
 		}
 	}
 
 	return len(snap.Works), nil
+}
+
+// resolveExistingCover kiểm tra tên file ảnh bìa trong bản khôi phục có hợp lệ (không thoát thư mục covers)
+// và vẫn còn tồn tại trên đĩa trong coversDir hay không.
+func resolveExistingCover(raw *string, coversDir string) (*string, string) {
+	if raw == nil || coversDir == "" {
+		return nil, ""
+	}
+	name := strings.TrimSpace(*raw)
+	if name == "" || strings.ContainsAny(name, `/\`) {
+		return nil, ""
+	}
+	base := filepath.Base(name)
+	if base != name || base == "." || base == ".." {
+		return nil, ""
+	}
+	if !fileExists(filepath.Join(coversDir, base)) {
+		return nil, ""
+	}
+	return &base, base
 }
 
 func validateSnapshotVersion(snap LibrarySnapshot) error {

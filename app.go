@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -80,19 +81,26 @@ type AddFromSourceRequest struct {
 
 // App chứa các hàm Go được Wails đưa sang cho frontend gọi.
 type App struct {
-	ctx             context.Context
-	mu              sync.Mutex
-	refreshMu       sync.Mutex
-	refreshCancel   context.CancelFunc
-	batchMu         sync.Mutex
-	batchCancel     context.CancelFunc
-	paths           paths.AppPaths
-	store           *db.Store
-	anilist         *sources.AniListAdapter
-	ranobedb        *sources.RanobeDBAdapter
-	updater         *update.Checker
-	webViewVersion  string
-	dbSchemaVersion int
+	ctx                context.Context
+	started            atomic.Bool
+	mu                 sync.Mutex
+	closeMu            sync.Mutex
+	closingConfirmed   bool
+	closeFlushPending  bool
+	closeFallbackDelay time.Duration // mặc định 1.5s; có thể thu ngắn trong unit test
+	onBeforeCloseEmit  func()        // hook tùy chọn cho unit test
+	onConfirmQuit      func()        // hook tùy chọn cho unit test
+	refreshMu          sync.Mutex
+	refreshCancel      context.CancelFunc
+	batchMu            sync.Mutex
+	batchCancel        context.CancelFunc
+	paths              paths.AppPaths
+	store              *db.Store
+	anilist            *sources.AniListAdapter
+	ranobedb           *sources.RanobeDBAdapter
+	updater            *update.Checker
+	webViewVersion     string
+	dbSchemaVersion    int
 }
 
 func NewApp(appPaths paths.AppPaths, store *db.Store, webViewVersion string, dbSchemaVersion int) *App {
@@ -109,6 +117,7 @@ func NewApp(appPaths paths.AppPaths, store *db.Store, webViewVersion string, dbS
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	a.started.Store(true)
 
 	// Mở SQLite sau khi SingleInstanceLock xác nhận đây là tiến trình chính duy nhất.
 	if a.store == nil {
@@ -141,6 +150,11 @@ func (a *App) startup(ctx context.Context) {
 	}
 }
 
+// wasPrimaryInstance cho biết tiến trình này đã thực sự vào startup (không bị SingleInstanceLock thoát sớm).
+func (a *App) wasPrimaryInstance() bool {
+	return a.started.Load()
+}
+
 // onSecondInstanceLaunch được Wails gọi khi người dùng mở thêm lần 2 — đưa cửa sổ hiện có lên trước.
 func (a *App) onSecondInstanceLaunch(_ options.SecondInstanceData) {
 	if a.ctx == nil {
@@ -149,6 +163,65 @@ func (a *App) onSecondInstanceLaunch(_ options.SecondInstanceData) {
 	runtime.WindowUnminimise(a.ctx)
 	runtime.WindowShow(a.ctx)
 	runtime.Show(a.ctx)
+}
+
+// beforeClose chặn đóng cửa sổ lần đầu để giao diện kịp lưu ghi chú cá nhân đang gõ dở
+// trước khi đóng SQLite và chạy tự sao lưu. Có hẹn giờ dự phòng 1.5 giây để không bao giờ treo việc đóng app.
+func (a *App) beforeClose(ctx context.Context) (prevent bool) {
+	a.closeMu.Lock()
+	if a.closingConfirmed {
+		a.closeMu.Unlock()
+		return false
+	}
+	if a.closeFlushPending {
+		a.closeMu.Unlock()
+		return true
+	}
+	a.closeFlushPending = true
+	emitHook := a.onBeforeCloseEmit
+	delay := a.closeFallbackDelay
+	if delay <= 0 {
+		delay = 1500 * time.Millisecond
+	}
+	a.closeMu.Unlock()
+
+	if emitHook != nil {
+		emitHook()
+	} else if ctx != nil {
+		runtime.EventsEmit(ctx, "app:before-close")
+	} else if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "app:before-close")
+	}
+
+	// Hẹn giờ dự phòng: nếu WebView bị treo hoặc không phản hồi kịp thì vẫn đóng cửa sổ bình thường.
+	go func(d time.Duration) {
+		time.Sleep(d)
+		a.ConfirmReadyToClose()
+	}(delay)
+
+	return true
+}
+
+// ConfirmReadyToClose được giao diện gọi ngay sau khi đã lưu xong ghi chú đang chờ để hoàn tất việc đóng cửa sổ.
+func (a *App) ConfirmReadyToClose() {
+	a.closeMu.Lock()
+	if a.closingConfirmed {
+		a.closeMu.Unlock()
+		return
+	}
+	a.closingConfirmed = true
+	a.closeFlushPending = false
+	quitHook := a.onConfirmQuit
+	appCtx := a.ctx
+	a.closeMu.Unlock()
+
+	if quitHook != nil {
+		quitHook()
+		return
+	}
+	if appCtx != nil {
+		runtime.Quit(appCtx)
+	}
 }
 
 func (a *App) shutdown(_ context.Context) {
@@ -214,8 +287,8 @@ func (a *App) runOneTimeShadowedCoverCleanup() {
 	_ = config.Save(a.paths.ConfigPath, cfg)
 }
 
-// runAutoBackupOnShutdownLocked tự sao lưu ZIP mỗi lần đóng app (ghi đè file ngày hôm nay, giữ 10 ngày gần nhất).
-// Nếu có lỗi khi sao lưu thì bỏ qua an toàn, không bao giờ chặn việc đóng app.
+// runAutoBackupOnShutdownLocked tự sao lưu ZIP mỗi lần đóng app (ghi đè file ngày hôm nay, giữ 5 ngày gần nhất).
+// Nếu sao lưu thất bại thì ghi lại lỗi vào config.json để cảnh báo ở lần mở app sau, không bao giờ chặn việc đóng app.
 func (a *App) runAutoBackupOnShutdownLocked() {
 	cfg, err := config.Load(a.paths.ConfigPath)
 	if err != nil || !cfg.AutoBackupEnabled {
@@ -233,9 +306,24 @@ func (a *App) runAutoBackupOnShutdownLocked() {
 		time.Now(),
 		backup.AutoBackupMaxKeep,
 	)
-	if err == nil && res.Created {
+	if err != nil {
+		cfg.LastAutoBackupError = strings.TrimSpace(err.Error())
+		cfg.LastAutoBackupErrorAt = time.Now().UTC().Format(time.RFC3339)
+		_ = config.Save(a.paths.ConfigPath, cfg)
+		return
+	}
+	changed := false
+	if res.Created {
 		cfg.LastAutoBackupDay = res.DayKey
 		cfg.LastAutoBackupAt = res.SavedAt
+		changed = true
+	}
+	if cfg.LastAutoBackupError != "" || cfg.LastAutoBackupErrorAt != "" {
+		cfg.LastAutoBackupError = ""
+		cfg.LastAutoBackupErrorAt = ""
+		changed = true
+	}
+	if changed {
 		_ = config.Save(a.paths.ConfigPath, cfg)
 	}
 }
@@ -735,6 +823,10 @@ type SettingsInfo struct {
 	EffectiveAutoBackupDir string `json:"effectiveAutoBackupDir"`
 	LastAutoBackupDay      string `json:"lastAutoBackupDay"`
 	LastAutoBackupAt       string `json:"lastAutoBackupAt"`
+	LastAutoBackupError    string `json:"lastAutoBackupError"`
+	LastAutoBackupErrorAt  string `json:"lastAutoBackupErrorAt"`
+	WebViewSizeBytes       int64  `json:"webViewSizeBytes"`
+	ClearWebViewPending    bool   `json:"clearWebViewPending"`
 	Version                string `json:"version"`
 	RepoURL                string `json:"repoUrl"`
 	DataDir                string `json:"dataDir"`
@@ -794,6 +886,10 @@ func (a *App) GetSettings() (SettingsInfo, error) {
 		EffectiveAutoBackupDir: effDir,
 		LastAutoBackupDay:      cfg.LastAutoBackupDay,
 		LastAutoBackupAt:       cfg.LastAutoBackupAt,
+		LastAutoBackupError:    cfg.LastAutoBackupError,
+		LastAutoBackupErrorAt:  cfg.LastAutoBackupErrorAt,
+		WebViewSizeBytes:       paths.DirSizeBytes(a.paths.WebviewDir),
+		ClearWebViewPending:    cfg.ClearWebViewOnStart,
 		Version:                appVersion,
 		RepoURL:                "https://github.com/" + update.DefaultRepo,
 		DataDir:                a.paths.DataDir,
@@ -872,10 +968,55 @@ func (a *App) SaveAutoBackupSettings(enabled bool, dir string) (SettingsInfo, er
 	}
 	cfg.AutoBackupEnabled = enabled
 	cfg.AutoBackupDir = cleanDir
+	// Người dùng vừa cập nhật lại cài đặt tự sao lưu -> xóa cảnh báo lỗi cũ.
+	cfg.LastAutoBackupError = ""
+	cfg.LastAutoBackupErrorAt = ""
 	if err := config.Save(a.paths.ConfigPath, cfg); err != nil {
 		return SettingsInfo{}, err
 	}
 	return a.GetSettings()
+}
+
+// ClearWebViewCacheResult tóm tắt kết quả sau khi người dùng bấm dọn cache WebView2 trong Cài đặt.
+type ClearWebViewCacheResult struct {
+	FreedBytes         int64 `json:"freedBytes"`
+	RemainingBytes     int64 `json:"remainingBytes"`
+	ScheduledFullClean bool  `json:"scheduledFullClean"`
+}
+
+// ClearWebViewCache dọn ngay các file cache WebView2 không bị khóa và đặt lịch xóa sạch data/webview/
+// khi đóng hoặc lần mở app kế tiếp (không ảnh hưởng dữ liệu thư viện hay cài đặt).
+func (a *App) ClearWebViewCache() (ClearWebViewCacheResult, error) {
+	cleanRes := paths.CleanWebViewCache(a.paths.WebviewDir)
+
+	cfg, err := config.Load(a.paths.ConfigPath)
+	if err != nil {
+		cfg = config.Default()
+	}
+	cfg.ClearWebViewOnStart = true
+	if err := config.Save(a.paths.ConfigPath, cfg); err != nil {
+		return ClearWebViewCacheResult{}, err
+	}
+
+	return ClearWebViewCacheResult{
+		FreedBytes:         cleanRes.FreedBytes,
+		RemainingBytes:     paths.DirSizeBytes(a.paths.WebviewDir),
+		ScheduledFullClean: true,
+	}, nil
+}
+
+// DismissAutoBackupError xóa cảnh báo lỗi tự sao lưu gần nhất sau khi người dùng đã xem.
+func (a *App) DismissAutoBackupError() error {
+	cfg, err := config.Load(a.paths.ConfigPath)
+	if err != nil {
+		return err
+	}
+	if cfg.LastAutoBackupError == "" && cfg.LastAutoBackupErrorAt == "" {
+		return nil
+	}
+	cfg.LastAutoBackupError = ""
+	cfg.LastAutoBackupErrorAt = ""
+	return config.Save(a.paths.ConfigPath, cfg)
 }
 
 // TestRAWGAPIKey kiểm tra kết nối RAWG với API key người dùng đang nhập (không cần lưu trước).
@@ -1902,6 +2043,11 @@ func (a *App) DownloadAndApplyUpdate(downloadURL, expectedSHA256 string, expecte
 	})
 
 	// 5. Thoát tiến trình cũ sớm để giải phóng khóa SingleInstanceLock và MediaVault.old.exe cho bản mới.
+	// Đánh dấu đã xác nhận đóng để beforeClose không chặn bước khởi động lại sau khi cập nhật.
+	a.closeMu.Lock()
+	a.closingConfirmed = true
+	a.closeFlushPending = false
+	a.closeMu.Unlock()
 	if a.ctx != nil {
 		go func(appCtx context.Context) {
 			time.Sleep(100 * time.Millisecond)

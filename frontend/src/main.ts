@@ -131,6 +131,7 @@ let searchKbdEl: HTMLElement;
 let viewSwitchBtns: Record<ViewMode, HTMLButtonElement>;
 let filterToggleBtnEl: HTMLButtonElement;
 let workspaceEl: HTMLElement;
+let autoBackupBannerEl: HTMLElement;
 let sidebarNavEl: HTMLElement;
 let statusTabsEl: HTMLElement;
 let detailsLayoutEl: HTMLElement;
@@ -145,6 +146,63 @@ let themeToggleBtnEl: HTMLButtonElement;
 let currentTheme: ThemeMode = "dark";
 let currentAccent: AccentColor = DEFAULT_ACCENT_HEX;
 let availableUpdate: UpdateCheckResult | null = null;
+
+function renderAutoBackupAlert(errorMsg: string, errorAt: string): void {
+  if (!autoBackupBannerEl) return;
+  const trimmed = errorMsg.trim();
+  if (!trimmed) {
+    autoBackupBannerEl.hidden = true;
+    autoBackupBannerEl.replaceChildren();
+    return;
+  }
+
+  const main = el("div", "autobackup-alert-main");
+  const iconWrap = el("span", "autobackup-alert-icon");
+  iconWrap.append(createIcon("alert", 15));
+
+  const textWrap = el("div", "autobackup-alert-text");
+  const timeSuffix = errorAt ? ` (${formatLocalDate(errorAt)})` : "";
+  textWrap.append(
+    el("div", "autobackup-alert-title", `Tự sao lưu lần đóng app trước bị lỗi${timeSuffix}`),
+    el("div", "autobackup-alert-detail", trimmed)
+  );
+  main.append(iconWrap, textWrap);
+
+  const actions = el("div", "autobackup-alert-actions");
+  const openSettingsBtn = el("button", "btn btn-ghost btn-sm", "Mở Cài đặt");
+  openSettingsBtn.type = "button";
+  openSettingsBtn.addEventListener("click", async () => {
+    await flushPendingNotes();
+    openSettingsModal({
+      initialUpdate: availableUpdate,
+      onSaved: (saved) => {
+        renderAutoBackupAlert(saved.lastAutoBackupError, saved.lastAutoBackupErrorAt);
+      },
+      onAppearanceChange: (theme, accent) => {
+        applyAppearance(theme, accent);
+      },
+      onUpdateChecked: (res) => {
+        availableUpdate = res.updateAvailable ? res : null;
+        syncUpdateNoticeUI();
+      },
+    });
+  });
+
+  const dismissBtn = el("button", "btn btn-ghost btn-sm", "Đã hiểu");
+  dismissBtn.type = "button";
+  dismissBtn.addEventListener("click", async () => {
+    renderAutoBackupAlert("", "");
+    try {
+      await api.dismissAutoBackupError();
+    } catch {
+      // Bỏ qua lỗi ghi tạm; lần tự sao lưu thành công kế tiếp cũng sẽ tự xóa.
+    }
+  });
+
+  actions.append(openSettingsBtn, dismissBtn);
+  autoBackupBannerEl.replaceChildren(main, actions);
+  autoBackupBannerEl.hidden = false;
+}
 
 function syncUpdateNoticeUI(): void {
   const hasUpdate = Boolean(availableUpdate?.updateAvailable);
@@ -523,9 +581,13 @@ function buildShell(root: HTMLElement): void {
   settingsDotEl.hidden = true;
   settingsDotEl.title = "Có phiên bản mới";
   settingsBtn.append(createIcon("settings", 14), el("span", undefined, "Cài đặt"), settingsDotEl);
-  settingsBtn.addEventListener("click", () => {
+  settingsBtn.addEventListener("click", async () => {
+    await flushPendingNotes();
     openSettingsModal({
       initialUpdate: availableUpdate,
+      onSaved: (saved) => {
+        renderAutoBackupAlert(saved.lastAutoBackupError, saved.lastAutoBackupErrorAt);
+      },
       onAppearanceChange: (theme, accent) => {
         applyAppearance(theme, accent);
       },
@@ -569,6 +631,9 @@ function buildShell(root: HTMLElement): void {
   sidebar.append(sidebarNavEl, sidebarFooter);
 
   const center = el("div", "center-region");
+  autoBackupBannerEl = el("div", "autobackup-alert-banner");
+  autoBackupBannerEl.setAttribute("role", "alert");
+  autoBackupBannerEl.hidden = true;
   statusTabsEl = el("div", "status-tabs");
 
   detailsLayoutEl = el("div", "details-layout");
@@ -582,7 +647,7 @@ function buildShell(root: HTMLElement): void {
   gridViewEl = el("section", "grid-view-container");
   gridViewEl.hidden = true;
 
-  center.append(statusTabsEl, detailsLayoutEl, listViewEl, gridViewEl);
+  center.append(autoBackupBannerEl, statusTabsEl, detailsLayoutEl, listViewEl, gridViewEl);
 
   filterPanelEl = el("aside", "filter-panel");
   filterPanelEl.hidden = true;
@@ -2165,24 +2230,38 @@ function renderDetailPane(): void {
 
   let savedNotes = work.notes;
   let notesTimer: number | undefined;
+  let inFlightSave: Promise<void> | null = null;
 
-  const saveNotesNow = async () => {
+  const saveNotesNow = async (): Promise<void> => {
     window.clearTimeout(notesTimer);
+    if (inFlightSave) {
+      await inFlightSave;
+    }
     const current = notesArea.value;
     if (current === savedNotes) return;
     notesStatus.classList.remove("error");
     notesStatus.textContent = "Đang lưu...";
+    const req = (async () => {
+      try {
+        const updatedAt = await api.updateWorkNotes(work.uuid, current);
+        savedNotes = current;
+        work.notes = current;
+        work.updatedAt = updatedAt;
+        updatedDateDd.textContent = formatLocalDate(updatedAt);
+        notesStatus.textContent = "Đã lưu";
+      } catch (err) {
+        notesStatus.classList.add("error");
+        notesStatus.textContent =
+          err instanceof Error ? `Lỗi: ${err.message}` : "Không lưu được ghi chú";
+      }
+    })();
+    inFlightSave = req;
     try {
-      const updatedAt = await api.updateWorkNotes(work.uuid, current);
-      savedNotes = current;
-      work.notes = current;
-      work.updatedAt = updatedAt;
-      updatedDateDd.textContent = formatLocalDate(updatedAt);
-      notesStatus.textContent = "Đã lưu";
-    } catch (err) {
-      notesStatus.classList.add("error");
-      notesStatus.textContent =
-        err instanceof Error ? `Lỗi: ${err.message}` : "Không lưu được ghi chú";
+      await req;
+    } finally {
+      if (inFlightSave === req) {
+        inFlightSave = null;
+      }
     }
   };
 
@@ -2948,6 +3027,24 @@ async function init(): Promise<void> {
 
   buildShell(root);
 
+  // Khi người dùng bấm đóng cửa sổ: lưu ngay ghi chú cá nhân đang gõ dở rồi báo Go đóng cửa sổ.
+  api.onBeforeClose(() => {
+    void (async () => {
+      try {
+        await flushPendingNotes();
+      } finally {
+        try {
+          await api.confirmReadyToClose();
+        } catch {
+          // Backend có sẵn hẹn giờ dự phòng nên sẽ không bị treo.
+        }
+      }
+    })();
+  });
+  window.addEventListener("beforeunload", () => {
+    void flushPendingNotes();
+  });
+
   try {
     const [info, settings] = await Promise.all([api.getAppInfo(), api.getSettings()]);
     state.version = info.version;
@@ -2956,6 +3053,7 @@ async function init(): Promise<void> {
       settings.theme === "light" ? "light" : "dark",
       normalizeAccentHex(settings.accent)
     );
+    renderAutoBackupAlert(settings.lastAutoBackupError, settings.lastAutoBackupErrorAt);
   } catch {
     // Tiếp tục thử tải thư viện để báo lỗi rõ ràng nếu thiếu cầu nối Wails.
   }

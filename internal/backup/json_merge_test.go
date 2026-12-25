@@ -689,3 +689,243 @@ func TestRedownloadMissingCovers_SkipsWorksWithUserCover(t *testing.T) {
 		t.Fatalf("expected work B cover restored, got %q (err=%v)", gotB.CoverFile, err)
 	}
 }
+
+func TestRestoreJSONOverwrite_KeepsReferencedCoversAndDeletesOrphans(t *testing.T) {
+	dir := t.TempDir()
+	coversDir := filepath.Join(dir, "covers")
+	if err := os.MkdirAll(coversDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Tạo sẵn ảnh tự dán, ảnh từ nguồn và file thừa không còn dùng.
+	if err := os.WriteFile(filepath.Join(coversDir, "pasted_user.jpg"), []byte("user-cover"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(coversDir, "src_cover.jpg"), []byte("source-cover"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(coversDir, "orphan_old.jpg"), []byte("orphan"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := db.Open(filepath.Join(dir, "library.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// 1. Tác phẩm dùng ảnh tự dán (works.cover_file) có sẵn trên đĩa.
+	wUser, err := store.CreateManualWork(db.CreateManualWorkInput{
+		UUID:      "uuid-user-cover",
+		Category:  "game",
+		Status:    "completed",
+		Title:     "Manual With Pasted Cover",
+		CoverFile: "pasted_user.jpg",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Tác phẩm dùng ảnh từ nguồn (work_sources.cover_file) có sẵn trên đĩa.
+	wSrc, err := store.CreateWorkFromSource(db.CreateFromSourceInput{
+		UUID:       "uuid-src-cover",
+		Category:   "anime",
+		Status:     "active",
+		Source:     "anilist",
+		SourceType: "anime",
+		SourceID:   "8881",
+		Title:      "Source With Local Cover",
+		CoverFile:  "src_cover.jpg",
+		CoverURL:   "https://example.com/src.jpg",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Tác phẩm trỏ tới ảnh không còn trên đĩa -> con trỏ phải được dọn về rỗng.
+	wMissing, err := store.CreateWorkFromSource(db.CreateFromSourceInput{
+		UUID:       "uuid-missing-cover",
+		Category:   "manga",
+		Status:     "planned",
+		Source:     "anilist",
+		SourceType: "manga",
+		SourceID:   "8882",
+		Title:      "Source Missing Local Cover",
+		CoverFile:  "does_not_exist.jpg",
+		CoverURL:   "https://example.com/missing.jpg",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	jsonPath := filepath.Join(dir, "snap.json")
+	if _, err := ExportJSON(store, jsonPath, "1.0.15"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Thêm một file thừa nữa sau khi xuất JSON để chắc chắn file này sẽ bị xóa khi khôi phục.
+	if err := os.WriteFile(filepath.Join(coversDir, "extra_unused.png"), []byte("unused"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	snap, _, err := LoadJSONSnapshot(jsonPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	count, err := RestoreJSONOverwrite(store, coversDir, snap)
+	if err != nil {
+		t.Fatalf("RestoreJSONOverwrite failed: %v", err)
+	}
+	if count != 3 {
+		t.Fatalf("expected 3 restored works, got %d", count)
+	}
+
+	// Ảnh còn tham chiếu phải được giữ nguyên cả trên đĩa lẫn trong DB.
+	if !fileExists(filepath.Join(coversDir, "pasted_user.jpg")) {
+		t.Errorf("expected referenced user cover pasted_user.jpg kept on disk")
+	}
+	if !fileExists(filepath.Join(coversDir, "src_cover.jpg")) {
+		t.Errorf("expected referenced source cover src_cover.jpg kept on disk")
+	}
+	// File thừa phải bị xóa sạch.
+	if fileExists(filepath.Join(coversDir, "orphan_old.jpg")) {
+		t.Errorf("expected unreferenced orphan_old.jpg deleted")
+	}
+	if fileExists(filepath.Join(coversDir, "extra_unused.png")) {
+		t.Errorf("expected unreferenced extra_unused.png deleted")
+	}
+
+	gotUser, err := store.GetWorkDetail(wUser.UUID)
+	if err != nil || gotUser.CoverFile != "pasted_user.jpg" {
+		t.Fatalf("expected user cover pointer preserved, got %q (err=%v)", gotUser.CoverFile, err)
+	}
+	gotSrc, err := store.GetWorkDetail(wSrc.UUID)
+	if err != nil || gotSrc.CoverFile != "src_cover.jpg" {
+		t.Fatalf("expected source cover pointer preserved, got %q (err=%v)", gotSrc.CoverFile, err)
+	}
+	gotMissing, err := store.GetWorkDetail(wMissing.UUID)
+	if err != nil || gotMissing.CoverFile != "" {
+		t.Fatalf("expected missing cover pointer cleared, got %q (err=%v)", gotMissing.CoverFile, err)
+	}
+}
+
+func TestPlanAndApplyMerge_CoverDifferenceIsConflict(t *testing.T) {
+	dirA := t.TempDir()
+	coversA := filepath.Join(dirA, "covers")
+	_ = os.MkdirAll(coversA, 0o755)
+	_ = os.WriteFile(filepath.Join(coversA, "w1_user_a.jpg"), []byte("cover-a"), 0o644)
+
+	storeA, err := db.Open(filepath.Join(dirA, "a.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storeA.Close()
+
+	dirB := t.TempDir()
+	coversB := filepath.Join(dirB, "covers")
+	_ = os.MkdirAll(coversB, 0o755)
+	_ = os.WriteFile(filepath.Join(coversB, "w1_user_b.jpg"), []byte("cover-b"), 0o644)
+
+	storeB, err := db.Open(filepath.Join(dirB, "b.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storeB.Close()
+
+	// Cùng tác phẩm, mọi trường khác giống hệt nhau — chỉ khác ảnh bìa!
+	if _, err := storeA.CreateManualWork(db.CreateManualWorkInput{
+		UUID:      "uuid-cover-diff",
+		Category:  "game",
+		Status:    "completed",
+		Title:     "Love Plus",
+		CoverFile: "w1_user_a.jpg",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storeB.CreateManualWork(db.CreateManualWorkInput{
+		UUID:      "uuid-cover-diff",
+		Category:  "game",
+		Status:    "completed",
+		Title:     "Love Plus",
+		CoverFile: "w1_user_b.jpg",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Thêm cặp tác phẩm từ nguồn khớp khác UUID nhưng cùng cover_url -> KHÔNG được báo khác biệt giả!
+	if _, err := storeA.CreateWorkFromSource(db.CreateFromSourceInput{
+		UUID:       "uuid-same-src-a",
+		Category:   "anime",
+		Status:     "active",
+		Source:     "anilist",
+		SourceType: "anime",
+		SourceID:   "5555",
+		Title:      "Same Source Anime",
+		CoverFile:  "uuid-same-src-a_source.jpg",
+		CoverURL:   "https://example.com/5555.jpg",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storeB.CreateWorkFromSource(db.CreateFromSourceInput{
+		UUID:       "uuid-same-src-b",
+		Category:   "anime",
+		Status:     "active",
+		Source:     "anilist",
+		SourceType: "anime",
+		SourceID:   "5555",
+		Title:      "Same Source Anime",
+		CoverFile:  "uuid-same-src-b_source.jpg",
+		CoverURL:   "https://example.com/5555.jpg",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	snapB, err := ReadLibrarySnapshot(storeB, "1.0.15")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := PlanMerge(storeA, snapB)
+	if err != nil {
+		t.Fatalf("PlanMerge failed: %v", err)
+	}
+	if plan.UnchangedCount != 1 {
+		t.Fatalf("expected 1 unchanged work (same source cover URL), got %d (conflicts=%+v)", plan.UnchangedCount, plan.Conflicts)
+	}
+	if len(plan.Conflicts) != 1 {
+		t.Fatalf("expected 1 cover conflict, got %+v", plan.Conflicts)
+	}
+	c := plan.Conflicts[0]
+	if c.LocalUUID != "uuid-cover-diff" {
+		t.Fatalf("unexpected conflict target: %+v", c)
+	}
+	hasCoverDiff := false
+	for _, d := range c.Differences {
+		if d == "Ảnh bìa" {
+			hasCoverDiff = true
+			break
+		}
+	}
+	if !hasCoverDiff {
+		t.Fatalf("expected 'Ảnh bìa' in conflict differences, got %+v", c.Differences)
+	}
+
+	// Áp dụng MergeUseIncoming từ nguồn có thư mục ảnh coversB -> ảnh bìa mới được cập nhật và chép sang coversA.
+	res, err := ApplyMerge(storeA, coversA, snapB, coversB, MergeOptions{
+		DefaultStrategy: MergeUseIncoming,
+	})
+	if err != nil {
+		t.Fatalf("ApplyMerge failed: %v", err)
+	}
+	if res.Updated != 1 || res.CoversRestored != 1 {
+		t.Fatalf("expected updated=1 coversRestored=1, got %+v", res)
+	}
+	got, err := storeA.GetWorkDetail("uuid-cover-diff")
+	if err != nil || got.CoverFile != "w1_user_b.jpg" {
+		t.Fatalf("expected cover updated to w1_user_b.jpg, got %q (err=%v)", got.CoverFile, err)
+	}
+	if !fileExists(filepath.Join(coversA, "w1_user_b.jpg")) {
+		t.Fatalf("expected w1_user_b.jpg copied into coversA")
+	}
+}

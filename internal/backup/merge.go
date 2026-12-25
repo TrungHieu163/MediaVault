@@ -571,6 +571,9 @@ func diffSnapshotWorks(a, b SnapshotWork, compareChapters bool) []string {
 	if !sameUserTags(a.Tags, b.Tags) {
 		diffs = append(diffs, "Tag tự thêm")
 	}
+	if !sameCover(a, b) {
+		diffs = append(diffs, "Ảnh bìa")
+	}
 	if !sameStrPtrs(a.Description, b.Description) || a.TagsLocked != b.TagsLocked || a.CreatorsLocked != b.CreatorsLocked {
 		diffs = append(diffs, "Thông tin chi tiết")
 	}
@@ -583,6 +586,47 @@ func diffSnapshotWorks(a, b SnapshotWork, compareChapters bool) []string {
 		}
 	}
 	return diffs
+}
+
+func ptrTrim(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return strings.TrimSpace(*p)
+}
+
+// sameCover so sánh ảnh bìa hiệu lực giữa hai bản snapshot khi Gộp:
+// phân biệt thay đổi ảnh tự đặt (works.cover_file), đổi ảnh nguồn (cover_file/cover_url),
+// nhưng không báo khác biệt giả khi hai máy khác UUID tải cùng một cover_url từ nguồn.
+func sameCover(a, b SnapshotWork) bool {
+	aUser := ptrTrim(a.CoverFile)
+	bUser := ptrTrim(b.CoverFile)
+	if aUser != bUser {
+		return false
+	}
+	if aUser != "" {
+		return true
+	}
+
+	var aSrcFile, aSrcURL, bSrcFile, bSrcURL string
+	if a.Source != nil {
+		aSrcFile = ptrTrim(a.Source.CoverFile)
+		aSrcURL = ptrTrim(a.Source.CoverURL)
+	}
+	if b.Source != nil {
+		bSrcFile = ptrTrim(b.Source.CoverFile)
+		bSrcURL = ptrTrim(b.Source.CoverURL)
+	}
+	if aSrcURL != bSrcURL {
+		return false
+	}
+	if aSrcFile == bSrcFile {
+		return true
+	}
+	if a.UUID != b.UUID && aSrcURL != "" && aSrcFile != "" && bSrcFile != "" {
+		return true
+	}
+	return false
 }
 
 func sameUserTags(a, b []SnapshotTag) bool {

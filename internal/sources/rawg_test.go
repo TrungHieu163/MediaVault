@@ -190,3 +190,136 @@ func TestRAWGPrefersSteamVerticalCoverWhenReachable(t *testing.T) {
 		t.Fatalf("CoverURL = %q, want %q", detail.CoverURL, want)
 	}
 }
+
+func TestRAWGPaginationForAdditionsAndSeriesAndRedactsKeyInStoredData(t *testing.T) {
+	secret := "SECRET_RAWG_KEY+999"
+	additionPages := []string{}
+	seriesPages := []string{}
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("key") != secret {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		page := r.URL.Query().Get("page")
+
+		switch r.URL.Path {
+		case "/games/777":
+			// Cố tình chèn chuỗi có chứa ?key=... trong JSON phản hồi để kiểm tra RawJSON không bao giờ lưu API key.
+			_, _ = w.Write([]byte(`{
+				"id": 777,
+				"slug": "mega-rpg",
+				"name": "Mega RPG",
+				"released": "2023-06-01",
+				"description_raw": "RPG with many DLCs.",
+				"additions_count": 5,
+				"game_series_count": 3,
+				"debug_url": "https://api.rawg.io/api/games/777?key=SECRET_RAWG_KEY%2B999&extra=1",
+				"developers": [{"name": "Dev Studio"}],
+				"genres": [{"name": "RPG"}],
+				"tags": [],
+				"platforms": [{"platform": {"name": "PC"}}]
+			}`))
+		case "/games/777/additions":
+			additionPages = append(additionPages, page)
+			switch page {
+			case "1":
+				_, _ = w.Write([]byte(`{
+					"count": 5,
+					"next": "` + srv.URL + `/games/777/additions?key=SECRET_RAWG_KEY%2B999&page=2&page_size=40",
+					"results": [{"id": 101, "name": "DLC 1"}, {"id": 102, "name": "DLC 2"}]
+				}`))
+			case "2":
+				_, _ = w.Write([]byte(`{
+					"count": 5,
+					"next": "` + srv.URL + `/games/777/additions?key=SECRET_RAWG_KEY%2B999&page=3&page_size=40",
+					"results": [{"id": 102, "name": "DLC 2 Duplicate"}, {"id": 103, "name": "DLC 3"}, {"id": 104, "name": "DLC 4"}]
+				}`))
+			case "3":
+				_, _ = w.Write([]byte(`{
+					"count": 5,
+					"next": null,
+					"results": [{"id": 105, "name": "DLC 5"}]
+				}`))
+			default:
+				t.Errorf("unexpected additions page %q", page)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		case "/games/777/game-series":
+			seriesPages = append(seriesPages, page)
+			switch page {
+			case "1":
+				_, _ = w.Write([]byte(`{
+					"count": 4,
+					"next": "` + srv.URL + `/games/777/game-series?key=SECRET_RAWG_KEY%2B999&page=2&page_size=40",
+					"results": [{"id": 777}, {"id": 801}, {"id": 802}]
+				}`))
+			case "2":
+				_, _ = w.Write([]byte(`{
+					"count": 4,
+					"next": null,
+					"results": [{"id": 802}, {"id": 803}]
+				}`))
+			default:
+				t.Errorf("unexpected game-series page %q", page)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := &RAWGAdapter{
+		BaseURL: srv.URL,
+		APIKey:  secret,
+		Client:  srv.Client(),
+	}
+
+	detail, err := adapter.GetDetail(context.Background(), "game", "777")
+	if err != nil {
+		t.Fatalf("GetDetail failed: %v", err)
+	}
+
+	// Kiểm tra đã duyệt đủ 3 trang additions và khử trùng DLC ID 102 -> tổng 5 DLC.
+	if strings.Join(additionPages, ",") != "1,2,3" {
+		t.Fatalf("expected additions pages 1,2,3, got %v", additionPages)
+	}
+	if len(detail.Parts) != 5 {
+		t.Fatalf("expected 5 unique DLC parts across 3 pages, got %d: %+v", len(detail.Parts), detail.Parts)
+	}
+	if detail.Parts[0].Label != "DLC 1" || detail.Parts[4].Label != "DLC 5" {
+		t.Fatalf("unexpected DLC order: %+v", detail.Parts)
+	}
+
+	// Kiểm tra đã duyệt đủ 2 trang game-series, bỏ chính game 777 và khử trùng 802 -> tổng 3 game cùng series.
+	if strings.Join(seriesPages, ",") != "1,2" {
+		t.Fatalf("expected game-series pages 1,2, got %v", seriesPages)
+	}
+	if len(detail.Relations) != 3 {
+		t.Fatalf("expected 3 unique series relations across 2 pages, got %d: %+v", len(detail.Relations), detail.Relations)
+	}
+	wantRelIDs := []string{"801", "802", "803"}
+	for i, wantID := range wantRelIDs {
+		if detail.Relations[i].TargetSourceID != wantID {
+			t.Fatalf("relation[%d] = %q, want %q", i, detail.Relations[i].TargetSourceID, wantID)
+		}
+	}
+
+	// Tuyệt đối không để lọt API key (cả dạng thường lẫn URL-encoded) vào dữ liệu RawJSON lưu trong DB.
+	if strings.Contains(detail.RawJSON, secret) || strings.Contains(detail.RawJSON, "SECRET_RAWG_KEY") {
+		t.Fatalf("RAWG API key leaked into stored RawJSON: %s", detail.RawJSON)
+	}
+
+	// Kiểm tra lỗi mạng (kết nối vào server đã đóng) cũng không làm lộ API key.
+	srv.Close()
+	_, netErr := adapter.GetDetail(context.Background(), "game", "777")
+	if netErr == nil {
+		t.Fatalf("expected network error after server closed")
+	}
+	if strings.Contains(netErr.Error(), secret) || strings.Contains(netErr.Error(), "SECRET_RAWG_KEY") {
+		t.Fatalf("RAWG API key leaked into network error: %v", netErr)
+	}
+}

@@ -149,8 +149,8 @@
 }
 
 .center-region {
-  display: grid;
-  grid-template-rows: 36px 1fr;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -161,6 +161,8 @@
   display: flex;
   align-items: stretch;
   gap: 2px;
+  height: 36px;
+  flex-shrink: 0;
   padding: 0 12px;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
@@ -204,6 +206,7 @@
 .details-layout {
   display: grid;
   grid-template-columns: 290px 1fr;
+  flex: 1;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -228,6 +231,7 @@
 .list-view-container {
   display: flex;
   flex-direction: column;
+  flex: 1;
   background: var(--bg-main);
   min-width: 0;
   min-height: 0;
@@ -237,6 +241,7 @@
 .grid-view-container {
   display: flex;
   flex-direction: column;
+  flex: 1;
   background: var(--bg-main);
   min-width: 0;
   min-height: 0;

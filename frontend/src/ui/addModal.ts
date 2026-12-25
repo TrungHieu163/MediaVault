@@ -14,6 +14,11 @@ import {
 } from "../api/client";
 import { createIcon, el } from "./dom";
 import { openBatchAddModal } from "./batchAddModal";
+import {
+  bindBackdropOutsideClose,
+  createCloseGuard,
+  isTopmostModal,
+} from "./modalGuard";
 import { openSettingsModal } from "./settingsModal";
 import { createTagPicker } from "./tagPicker";
 
@@ -85,6 +90,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   let activeMode: AddMode = opts.initialMode ?? "source";
   let hasRawgKey: boolean | null = null;
   let searchSeq = 0;
+  let hasSearchResults = false;
 
   const backdrop = el("div", "modal-backdrop");
   const modal = el("div", "modal modal-add");
@@ -414,6 +420,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   };
 
   const renderMissingRawgKey = () => {
+    hasSearchResults = false;
     sourceError.hidden = true;
     const box = el("div", "source-state");
     box.append(
@@ -449,6 +456,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   };
 
   const renderSourcePlaceholder = () => {
+    hasSearchResults = false;
     sourceError.hidden = true;
     if (selectedCategory === "game" && hasRawgKey === false) {
       renderMissingRawgKey();
@@ -471,6 +479,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   };
 
   const renderSearchResults = (items: SearchSourceItem[], query: string) => {
+    hasSearchResults = items.length > 0;
     const srcName = activeSourceTitle();
     if (items.length === 0) {
       const box = el("div", "source-state");
@@ -783,25 +792,55 @@ export function openAddWorkModal(opts: AddModalOptions): void {
 
   sourceModeBtn.addEventListener("click", () => setMode("source"));
   manualModeBtn.addEventListener("click", () => setMode("manual"));
+  const isDirty = (): boolean => {
+    if (searchInput.value.trim() !== "" || hasSearchResults) return true;
+    if (
+      titleInput.value.trim() !== "" ||
+      yearInput.value.trim() !== "" ||
+      totalInput.value.trim() !== "" ||
+      chapInput.value.trim() !== "" ||
+      creatorInput.value.trim() !== "" ||
+      aliasInput.value.trim() !== "" ||
+      descInput.value.trim() !== "" ||
+      extraPlatInput.value.trim() !== "" ||
+      coverDataUrl !== ""
+    ) {
+      return true;
+    }
+    if (platformCheckboxes.some((cb) => cb.checked)) return true;
+    if (userTagPicker.getTags().length > 0) return true;
+    return false;
+  };
+
+  const guardClose = createCloseGuard(isDirty, {
+    title: "Đóng hộp thoại Thêm?",
+    message: "Bạn đang có nội dung đã nhập hoặc kết quả tìm kiếm chưa thêm.",
+    subtext: "Nếu đóng ngay, thông tin vừa nhập và danh sách kết quả hiện tại sẽ bị bỏ.",
+    confirmLabel: "Đóng",
+    cancelLabel: "Ở lại",
+  });
+
   batchModeBtn.addEventListener("click", () => {
     const curStatus = (
       activeMode === "source" ? sourceStatusSelect.value : statusSelect.value
     ) as WorkStatus;
-    cleanup();
-    openBatchAddModal({
-      defaultCategory: selectedCategory,
-      defaultStatus: curStatus,
-      onFinished: (addedCount) => {
-        opts.onBatchFinished?.(addedCount);
-      },
-      onSwitchMode: (mode, cat, st) => {
-        openAddWorkModal({
-          ...opts,
-          defaultCategory: cat,
-          defaultStatus: st,
-          initialMode: mode,
-        });
-      },
+    void guardClose(() => {
+      cleanup();
+      openBatchAddModal({
+        defaultCategory: selectedCategory,
+        defaultStatus: curStatus,
+        onFinished: (addedCount) => {
+          opts.onBatchFinished?.(addedCount);
+        },
+        onSwitchMode: (mode, cat, st) => {
+          openAddWorkModal({
+            ...opts,
+            defaultCategory: cat,
+            defaultStatus: st,
+            initialMode: mode,
+          });
+        },
+      });
     });
   });
 
@@ -888,29 +927,33 @@ export function openAddWorkModal(opts: AddModalOptions): void {
     }
   };
 
+  const requestClose = () => {
+    void guardClose(cleanup);
+  };
+
+  const unbindBackdrop = bindBackdropOutsideClose(backdrop, requestClose);
+
   const cleanup = () => {
     searchSeq++;
     window.clearTimeout(dupTimer);
+    unbindBackdrop();
     window.removeEventListener("paste", onPaste);
     window.removeEventListener("keydown", onKeyDown);
     backdrop.remove();
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
+    if (e.key === "Escape" && isTopmostModal(backdrop)) {
       e.preventDefault();
-      cleanup();
+      requestClose();
     }
   };
 
   window.addEventListener("paste", onPaste);
   window.addEventListener("keydown", onKeyDown);
-  closeBtn.addEventListener("click", cleanup);
-  sourceCloseBtn.addEventListener("click", cleanup);
-  cancelBtn.addEventListener("click", cleanup);
-  backdrop.addEventListener("click", (e) => {
-    if (e.target === backdrop) cleanup();
-  });
+  closeBtn.addEventListener("click", requestClose);
+  sourceCloseBtn.addEventListener("click", requestClose);
+  cancelBtn.addEventListener("click", requestClose);
 
   manualForm.addEventListener("submit", async (e) => {
     e.preventDefault();

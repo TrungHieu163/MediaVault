@@ -4053,3 +4053,54 @@
   font-size: 11px;
   color: var(--text-sub);
 }
+
+/* Cảnh báo khi tự sao lưu ở lần đóng app trước gặp lỗi */
+.autobackup-alert-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  flex-shrink: 0;
+  background: rgba(154, 96, 96, 0.14);
+  border-bottom: 1px solid rgba(154, 96, 96, 0.45);
+  color: var(--text-main);
+  font-size: 12px;
+}
+
+.autobackup-alert-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.autobackup-alert-icon {
+  color: var(--text-danger);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.autobackup-alert-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.autobackup-alert-title {
+  font-weight: 600;
+  color: var(--text-danger);
+}
+
+.autobackup-alert-detail {
+  color: var(--text-sub);
+  word-break: break-word;
+}
+
+.autobackup-alert-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}

@@ -11,6 +11,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 
+	"mediavault/internal/config"
 	"mediavault/internal/paths"
 	"mediavault/internal/update"
 )
@@ -48,6 +49,16 @@ func main() {
 		os.Exit(1)
 	}
 
+	// 2b. Nếu người dùng đã yêu cầu xóa sạch cache WebView từ phiên trước, dọn sạch data/webview/
+	// TRƯỚC khi khởi tạo WebView2 để không bị Windows khóa file.
+	if cfg, cfgErr := config.Load(appPaths.ConfigPath); cfgErr == nil && cfg.ClearWebViewOnStart {
+		res := paths.PurgeWebViewDir(appPaths.WebviewDir)
+		if res.RemainingLocked == 0 {
+			cfg.ClearWebViewOnStart = false
+			_ = config.Save(appPaths.ConfigPath, cfg)
+		}
+	}
+
 	// Database được mở trong app.startup (sau khi SingleInstanceLock xác nhận đây là cửa sổ duy nhất)
 	// để lần mở thứ 2 không đụng vào library.db rồi thoát ngay.
 	app := NewApp(appPaths, nil, webViewVer, 0)
@@ -68,8 +79,9 @@ func main() {
 			Assets:  assets,
 			Handler: newCoversHandler(appPaths.CoversDir),
 		},
-		OnStartup:  app.startup,
-		OnShutdown: app.shutdown,
+		OnStartup:     app.startup,
+		OnBeforeClose: app.beforeClose,
+		OnShutdown:    app.shutdown,
 		Bind: []interface{}{
 			app,
 		},
@@ -81,5 +93,19 @@ func main() {
 		app.shutdown(nil)
 		paths.ShowFatalErrorDialog("MediaVault — Lỗi khởi chạy", fmt.Sprintf("Không thể mở ứng dụng:\n%v", err))
 		os.Exit(1)
+	}
+
+	// 4. Sau khi cửa sổ chính đã đóng hẳn (WebView2 đã thoát), tự động dọn cache WebView2
+	// để thư mục data/webview/ không bị phình dung lượng theo thời gian.
+	if app.wasPrimaryInstance() {
+		if cfg, cfgErr := config.Load(appPaths.ConfigPath); cfgErr == nil && cfg.ClearWebViewOnStart {
+			res := paths.PurgeWebViewDir(appPaths.WebviewDir)
+			if res.RemainingLocked == 0 {
+				cfg.ClearWebViewOnStart = false
+				_ = config.Save(appPaths.ConfigPath, cfg)
+			}
+		} else {
+			paths.CleanWebViewCache(appPaths.WebviewDir)
+		}
 	}
 }

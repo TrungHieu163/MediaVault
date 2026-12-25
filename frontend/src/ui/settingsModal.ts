@@ -265,6 +265,15 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
     autoBackupMeta.textContent = lastLabel
       ? `Lần tự sao lưu gần nhất: ${lastLabel} · File: MediaVault-auto-YYYYMMDD.zip (không gồm API key)`
       : "Chưa có bản tự sao lưu nào · File: MediaVault-auto-YYYYMMDD.zip (không gồm API key)";
+    if (info.lastAutoBackupError) {
+      const errTime = info.lastAutoBackupErrorAt
+        ? ` (${formatLocalDate(info.lastAutoBackupErrorAt)})`
+        : "";
+      setAutoBackupStatus(
+        "error",
+        `Lần tự sao lưu trước bị lỗi${errTime}: ${info.lastAutoBackupError}`
+      );
+    }
   };
 
   const saveAutoBackup = async (enabled: boolean, dir: string, okMsg?: string) => {
@@ -272,6 +281,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
     try {
       const saved = await api.saveAutoBackupSettings(enabled, dir);
       syncAutoBackupUI(saved);
+      opts.onSaved?.(saved);
       if (okMsg) setAutoBackupStatus("ok", okMsg);
     } catch (err) {
       setAutoBackupStatus(
@@ -315,6 +325,59 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
     );
   });
 
+  // === Mục Bộ nhớ đệm (WebView2) ===
+  const cacheSec = el("section", "settings-section");
+  const cacheHead = el("div", "settings-sec-head");
+  cacheHead.append(el("h3", "panel-block-title", "Bộ nhớ đệm (WebView2)"));
+  const clearCacheBtn = el("button", "btn btn-ghost btn-sm");
+  clearCacheBtn.type = "button";
+  clearCacheBtn.append(createIcon("trash", 12), el("span", undefined, "Xóa cache WebView"));
+  cacheHead.append(clearCacheBtn);
+
+  const cacheMeta = el("p", "settings-help", "Dung lượng data/webview/: đang tính...");
+  const cacheNote = el(
+    "p",
+    "settings-help",
+    "App tự động dọn cache WebView2 mỗi khi đóng. Xóa cache không làm mất thư viện, ảnh bìa hay cài đặt."
+  );
+  const cacheStatus = el("div", "settings-status");
+  cacheStatus.hidden = true;
+  cacheSec.append(cacheHead, cacheMeta, cacheNote, cacheStatus);
+
+  const formatSize = (bytes: number): string => {
+    if (bytes <= 0) return "0 MB";
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const syncWebViewCacheUI = (sizeBytes: number, pendingFull: boolean) => {
+    cacheMeta.textContent = pendingFull
+      ? `Dung lượng data/webview/: ${formatSize(sizeBytes)} (đã hẹn xóa sạch khi đóng / mở lại app)`
+      : `Dung lượng data/webview/: ${formatSize(sizeBytes)}`;
+  };
+
+  clearCacheBtn.addEventListener("click", async () => {
+    clearCacheBtn.disabled = true;
+    cacheStatus.hidden = true;
+    try {
+      const res = await api.clearWebViewCache();
+      syncWebViewCacheUI(res.remainingBytes, res.scheduledFullClean);
+      cacheStatus.className = "settings-status settings-status-ok";
+      cacheStatus.textContent =
+        res.freedBytes > 0
+          ? `Đã dọn ngay ${formatSize(res.freedBytes)}. Phần đang được WebView2 sử dụng sẽ tự xóa sạch khi đóng/mở lại app.`
+          : "Đã hẹn xóa sạch toàn bộ thư mục data/webview/ ngay khi đóng hoặc mở lại app.";
+      cacheStatus.hidden = false;
+    } catch (err) {
+      cacheStatus.className = "settings-status settings-status-error";
+      cacheStatus.textContent =
+        err instanceof Error ? err.message : "Không xóa được cache WebView.";
+      cacheStatus.hidden = false;
+    } finally {
+      clearCacheBtn.disabled = false;
+    }
+  });
+
   // === Mục Thông tin ứng dụng & Cập nhật ===
   const aboutSec = el("section", "settings-section");
   const aboutHead = el("div", "settings-sec-head");
@@ -355,7 +418,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
 
   aboutSec.append(aboutHead, infoKv, updateStatus, updateBox);
 
-  body.append(rawgSec, appearanceSec, autoBackupSec, aboutSec);
+  body.append(rawgSec, appearanceSec, autoBackupSec, cacheSec, aboutSec);
 
   const footer = el("div", "modal-footer");
   const hint = el("span", "modal-footer-hint", "AniList & RanobeDB không cần API key");
@@ -537,6 +600,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
       selectedAccent = normalizeAccentHex(info.accent);
       syncAppearanceBtns();
       syncAutoBackupUI(info);
+      syncWebViewCacheUI(info.webViewSizeBytes, info.clearWebViewPending);
       verDd.textContent = `v${info.version}`;
       if (info.repoUrl) {
         repoUrl = info.repoUrl;

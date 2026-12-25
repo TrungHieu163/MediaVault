@@ -15,6 +15,11 @@ import {
 } from "../api/client";
 import { createIcon, el } from "./dom";
 import { askYesNoChoice } from "./confirmModal";
+import {
+  bindBackdropOutsideClose,
+  createCloseGuard,
+  isTopmostModal,
+} from "./modalGuard";
 import { openSettingsModal } from "./settingsModal";
 
 export interface BatchAddModalOptions {
@@ -1155,14 +1160,21 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
     syncInputStageControls();
   });
 
-  const cleanup = () => {
-    unsubProgress();
-    window.removeEventListener("keydown", onKeyDown);
-    backdrop.remove();
+  const isDirty = (): boolean => {
+    if (stage === "input") return textarea.value.trim() !== "";
+    if (stage === "review") return reviewRows.length > 0;
+    return false;
   };
 
-  const handleClose = () => {
-    if (isBusy()) return;
+  const guardClose = createCloseGuard(isDirty, {
+    title: "Đóng Thêm hàng loạt?",
+    message: "Bạn đang có danh sách đã nhập hoặc bảng kết quả duyệt chưa thêm.",
+    subtext: "Nếu đóng ngay, danh sách và các lựa chọn hiện tại sẽ bị bỏ.",
+    confirmLabel: "Đóng",
+    cancelLabel: "Ở lại",
+  });
+
+  const finishClose = () => {
     const count = commitResult?.added ?? addedTotal;
     cleanup();
     if (count > 0) {
@@ -1170,8 +1182,26 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
     }
   };
 
+  const handleClose = () => {
+    if (isBusy()) return;
+    if (stage === "done") {
+      finishClose();
+      return;
+    }
+    void guardClose(finishClose);
+  };
+
+  const unbindBackdrop = bindBackdropOutsideClose(backdrop, handleClose);
+
+  const cleanup = () => {
+    unsubProgress();
+    unbindBackdrop();
+    window.removeEventListener("keydown", onKeyDown);
+    backdrop.remove();
+  };
+
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
+    if (e.key === "Escape" && isTopmostModal(backdrop)) {
       if (isBusy()) return;
       e.preventDefault();
       handleClose();
@@ -1181,21 +1211,22 @@ export function openBatchAddModal(opts: BatchAddModalOptions): void {
   if (opts.onSwitchMode) {
     sourceModeBtn.addEventListener("click", () => {
       if (isBusy()) return;
-      cleanup();
-      opts.onSwitchMode!("source", selectedCategory, defaultStatus);
+      void guardClose(() => {
+        cleanup();
+        opts.onSwitchMode!("source", selectedCategory, defaultStatus);
+      });
     });
     manualModeBtn.addEventListener("click", () => {
       if (isBusy()) return;
-      cleanup();
-      opts.onSwitchMode!("manual", selectedCategory, defaultStatus);
+      void guardClose(() => {
+        cleanup();
+        opts.onSwitchMode!("manual", selectedCategory, defaultStatus);
+      });
     });
   }
 
   window.addEventListener("keydown", onKeyDown);
   closeBtn.addEventListener("click", handleClose);
-  backdrop.addEventListener("click", (e) => {
-    if (e.target === backdrop && !isBusy()) handleClose();
-  });
 
   document.body.append(backdrop);
   applyCategoryUI(selectedCategory);

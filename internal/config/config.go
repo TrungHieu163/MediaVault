@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"mediavault/internal/paths"
 )
 
 // Config lưu cài đặt riêng từng máy trong data/config.json (không đưa vào sao lưu ZIP hay Git).
@@ -122,18 +124,20 @@ func Save(path string, cfg Config) error {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("không ghi được file cấu hình: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("không đồng bộ được file cấu hình xuống đĩa: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("không đóng được file cấu hình tạm: %w", err)
 	}
 
-	// Đổi tên đè lên config.json (trên Windows nếu đích đã tồn tại cần xóa hoặc dùng os.Rename).
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(path)
-		if err2 := os.Rename(tmpPath, path); err2 != nil {
-			_ = os.Remove(tmpPath)
-			return fmt.Errorf("không lưu được file cấu hình: %w", err2)
-		}
+	// Thay thế nguyên tử config.json bằng MoveFileExW (không bao giờ xóa đích trước khi đổi tên).
+	if err := paths.ReplaceFileAtomic(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("không lưu được file cấu hình: %w", err)
 	}
 	return nil
 }

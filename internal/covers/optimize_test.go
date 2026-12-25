@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"mediavault/internal/backup"
 	"mediavault/internal/covers"
@@ -197,8 +198,13 @@ func TestOptimizeExistingLibrary_BackupCompressUpdateDBAndCleanOrphans(t *testin
 		t.Fatal(err)
 	}
 
-	// 4. Một file mồ côi không được bất kỳ bản ghi nào tham chiếu -> phải bị xóa.
-	if err := os.WriteFile(filepath.Join(coversDir, "orphan_old.png"), []byte("orphan"), 0o644); err != nil {
+	// 4. Một file mồ côi cũ (từ phiên trước) không được bất kỳ bản ghi nào tham chiếu -> phải bị xóa.
+	orphanPath := filepath.Join(coversDir, "orphan_old.png")
+	if err := os.WriteFile(orphanPath, []byte("orphan"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-10 * time.Minute)
+	if err := os.Chtimes(orphanPath, oldTime, oldTime); err != nil {
 		t.Fatal(err)
 	}
 
@@ -307,4 +313,81 @@ func absInt(x int) int {
 		return -x
 	}
 	return x
+}
+
+func TestOptimizeExistingLibrary_PreservesRecentFilesAndAvoidsNameCollision(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "library.db")
+	coversDir := filepath.Join(dir, "covers")
+	backupsDir := filepath.Join(dir, "backups")
+	if err := os.MkdirAll(coversDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := db.Open(dbPath, backupsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Tạo ảnh PNG lớn w1_user.png và đặt sẵn một file w1_user.jpg khác đang tồn tại để kiểm tra không ghi đè đụng tên.
+	png1 := makeNoisyPNG(t, 1200, 800, false)
+	if err := os.WriteFile(filepath.Join(coversDir, "w1_user.png"), png1, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	existingJpgBytes := []byte("existing-separate-cover-do-not-overwrite")
+	if err := os.WriteFile(filepath.Join(coversDir, "w1_user.jpg"), existingJpgBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w1, err := store.CreateManualWork(db.CreateManualWorkInput{
+		UUID:      "w1",
+		Category:  "game",
+		Status:    "active",
+		Title:     "Collision Test",
+		CoverFile: "w1_user.png",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// w2 tham chiếu w1_user.jpg để chứng minh file này không bị ghi đè mất.
+	if _, err := store.CreateManualWork(db.CreateManualWorkInput{
+		UUID:      "w2",
+		Category:  "anime",
+		Status:    "active",
+		Title:     "Existing JPG Owner",
+		CoverFile: "w1_user.jpg",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Tạo một file vừa mới được người dùng thêm (ModTime = hiện tại) chưa gắn vào DB -> KHÔNG được xóa nhầm!
+	recentPath := filepath.Join(coversDir, "brand_new_cover.png")
+	if err := os.WriteFile(recentPath, []byte("just-added"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	summary, err := covers.OptimizeExistingLibrary(store, coversDir, func() (string, error) {
+		return backup.CreatePreOptimizeBackup(store, coversDir, backupsDir, "1.0.9")
+	})
+	if err != nil {
+		t.Fatalf("OptimizeExistingLibrary failed: %v", err)
+	}
+	if summary.Optimized != 1 {
+		t.Fatalf("expected 1 optimized cover, got %+v", summary)
+	}
+
+	// w1 phải được đổi sang tên không trùng (vd w1_user_opt_1.jpg), còn w1_user.jpg vẫn giữ nguyên nội dung gốc!
+	d1, _ := store.GetWorkDetail(w1.UUID)
+	if d1.CoverFile == "w1_user.jpg" || d1.CoverFile == "w1_user.png" || !strings.HasSuffix(d1.CoverFile, ".jpg") {
+		t.Fatalf("expected non-colliding .jpg name for w1, got %q", d1.CoverFile)
+	}
+	gotExisting, err := os.ReadFile(filepath.Join(coversDir, "w1_user.jpg"))
+	if err != nil || !bytes.Equal(gotExisting, existingJpgBytes) {
+		t.Fatalf("existing w1_user.jpg must NOT be overwritten, err=%v", err)
+	}
+
+	// File mới thêm brand_new_cover.png phải còn nguyên vẹn!
+	if _, err := os.Stat(recentPath); err != nil {
+		t.Fatalf("recent unreferenced file must be preserved, err=%v", err)
+	}
 }

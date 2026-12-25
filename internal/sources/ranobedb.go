@@ -24,6 +24,8 @@ const (
 	// Giới hạn chính sách RanobeDB: tối đa 60 lượt/phút (>= 1 giây/lượt).
 	defaultRanobeDBMinInterval = 1050 * time.Millisecond
 	ranobeDBCacheTTL           = 10 * time.Minute
+	ranobeDBMaxCacheEntries    = 200
+	maxRanobeDBBodyBytes       = 8 * 1024 * 1024
 )
 
 type ranobeDBCacheEntry struct {
@@ -102,37 +104,70 @@ func (a *RanobeDBAdapter) imageURL(filename string) string {
 	if strings.TrimSpace(a.ImageBaseURL) != "" {
 		base = strings.TrimRight(strings.TrimSpace(a.ImageBaseURL), "/")
 	}
-	return base + "/" + strings.TrimLeft(fn, "/")
+	trimmed := strings.TrimLeft(fn, "/")
+	parts := strings.Split(trimmed, "/")
+	escaped := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" {
+			continue
+		}
+		escaped = append(escaped, url.PathEscape(seg))
+	}
+	if len(escaped) == 0 {
+		return ""
+	}
+	return base + "/" + strings.Join(escaped, "/")
 }
 
 // waitRateLimit bảo đảm không bao giờ vượt quá 60 lượt/phút tới RanobeDB.
+// Kiểm tra ctx.Err() trước khi đặt chỗ, và hoàn lại lastReqAt nếu ctx bị hủy trong lúc chờ.
 func (a *RanobeDBAdapter) waitRateLimit(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	gap := a.MinInterval
 	if gap <= 0 {
-		return ctx.Err()
+		return nil
 	}
 
 	a.rateMu.Lock()
-	var wait time.Duration
-	if !a.lastReqAt.IsZero() {
-		if remain := gap - time.Since(a.lastReqAt); remain > 0 {
-			wait = remain
-		}
-	}
-	if wait > 0 {
+	if err := ctx.Err(); err != nil {
 		a.rateMu.Unlock()
+		return err
+	}
+	prevLastReqAt := a.lastReqAt
+	now := a.now()
+	var wait time.Duration
+	var reservedSlot time.Time
+	if !a.lastReqAt.IsZero() {
+		nextSlot := a.lastReqAt.Add(gap)
+		if nextSlot.After(now) {
+			wait = nextSlot.Sub(now)
+			reservedSlot = nextSlot
+		} else {
+			reservedSlot = now
+		}
+	} else {
+		reservedSlot = now
+	}
+	a.lastReqAt = reservedSlot
+	a.rateMu.Unlock()
+
+	if wait > 0 {
 		t := time.NewTimer(wait)
+		defer t.Stop()
 		select {
 		case <-ctx.Done():
-			t.Stop()
+			a.rateMu.Lock()
+			if a.lastReqAt.Equal(reservedSlot) {
+				a.lastReqAt = prevLastReqAt
+			}
+			a.rateMu.Unlock()
 			return ctx.Err()
 		case <-t.C:
 		}
-		a.rateMu.Lock()
 	}
-	a.lastReqAt = time.Now()
-	a.rateMu.Unlock()
-	return nil
+	return ctx.Err()
 }
 
 func (a *RanobeDBAdapter) doGet(ctx context.Context, rawURL string) ([]byte, error) {
@@ -158,25 +193,25 @@ func (a *RanobeDBAdapter) doGet(ctx context.Context, rawURL string) ([]byte, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRanobeDBBodyBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("lỗi đọc phản hồi từ RanobeDB: %w", err)
+	}
+	if len(body) > maxRanobeDBBodyBytes {
+		return nil, fmt.Errorf("phản hồi từ RanobeDB vượt quá giới hạn kích thước an toàn")
 	}
 
 	if resp.StatusCode == http.StatusTooManyRequests {
 		retryAfter := strings.TrimSpace(resp.Header.Get("Retry-After"))
-		var wait time.Duration
-		if sec, convErr := strconv.Atoi(retryAfter); convErr == nil && sec > 0 {
-			wait = time.Duration(sec) * time.Second
-		}
+		wait := parseRetryAfter(retryAfter, a.now())
 		if retryAfter != "" {
 			return nil, &RateLimitError{
 				RetryAfter: wait,
-				Message:    fmt.Sprintf("RanobeDB đang giới hạn lượt gọi (HTTP 429), vui lòng thử lại sau %s giây", retryAfter),
+				Message:    fmt.Sprintf("RanobeDB đang giới hạn lượt gọi (HTTP 429), vui lòng thử lại sau %d giây", retryAfterDisplaySeconds(wait)),
 			}
 		}
 		return nil, &RateLimitError{
-			RetryAfter: 15 * time.Second,
+			RetryAfter: wait,
 			Message:    "RanobeDB đang giới hạn lượt gọi (HTTP 429), vui lòng chờ một lát rồi thử lại",
 		}
 	}
@@ -431,10 +466,15 @@ func (a *RanobeDBAdapter) getDetail(ctx context.Context, category, sourceID stri
 	idKey := strconv.Itoa(idNum)
 
 	if allowCache {
+		now := a.now()
 		a.cacheMu.Lock()
-		if entry, ok := a.detailCache[idKey]; ok && time.Since(entry.fetchedAt) < ranobeDBCacheTTL {
-			a.cacheMu.Unlock()
-			return entry.data, nil
+		if entry, ok := a.detailCache[idKey]; ok {
+			if now.Sub(entry.fetchedAt) < ranobeDBCacheTTL {
+				cloned := cloneWorkData(entry.data)
+				a.cacheMu.Unlock()
+				return cloned, nil
+			}
+			delete(a.detailCache, idKey)
 		}
 		a.cacheMu.Unlock()
 	}
@@ -461,11 +501,34 @@ func (a *RanobeDBAdapter) getDetail(ctx context.Context, category, sourceID stri
 
 	data := a.buildWorkData(s, string(rawSeries))
 
+	now := a.now()
 	a.cacheMu.Lock()
 	if a.detailCache == nil {
 		a.detailCache = map[string]ranobeDBCacheEntry{}
 	}
-	a.detailCache[idKey] = ranobeDBCacheEntry{data: data, fetchedAt: time.Now()}
+	// Dọn các entry đã hết hạn trước khi lưu thêm.
+	for k, e := range a.detailCache {
+		if now.Sub(e.fetchedAt) >= ranobeDBCacheTTL {
+			delete(a.detailCache, k)
+		}
+	}
+	// Giới hạn số lượng entry tối đa để tránh phình RAM.
+	if len(a.detailCache) >= ranobeDBMaxCacheEntries {
+		if _, exists := a.detailCache[idKey]; !exists {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, e := range a.detailCache {
+				if oldestKey == "" || e.fetchedAt.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = e.fetchedAt
+				}
+			}
+			if oldestKey != "" {
+				delete(a.detailCache, oldestKey)
+			}
+		}
+	}
+	a.detailCache[idKey] = ranobeDBCacheEntry{data: cloneWorkData(data), fetchedAt: now}
 	a.cacheMu.Unlock()
 
 	return data, nil

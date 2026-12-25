@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -108,6 +109,16 @@ func isInsideDir(path, parent string) bool {
 	absParent, err2 := filepath.Abs(parent)
 	if err1 != nil || err2 != nil {
 		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(absPath); err == nil {
+		absPath = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(absParent); err == nil {
+		absParent = resolved
+	}
+	if runtime.GOOS == "windows" {
+		absPath = strings.ToLower(absPath)
+		absParent = strings.ToLower(absParent)
 	}
 	rel, err := filepath.Rel(absParent, absPath)
 	if err != nil {

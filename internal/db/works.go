@@ -512,38 +512,50 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 	if err != nil {
 		return WorkDetail{}, fmt.Errorf("không thể đọc tên phụ: %w", err)
 	}
+	defer aliasRows.Close()
 	for aliasRows.Next() {
 		var a AliasItem
 		if err := aliasRows.Scan(&a.Name, &a.Origin); err != nil {
-			aliasRows.Close()
 			return WorkDetail{}, err
 		}
 		d.Aliases = append(d.Aliases, a)
 	}
-	aliasRows.Close()
+	if err := aliasRows.Err(); err != nil {
+		return WorkDetail{}, err
+	}
+	_ = aliasRows.Close()
 
-	// Đọc danh sách Thể loại / Tag từ nguồn (origin='source') và Tag tự thêm (origin='user') tách riêng.
+	// Đọc danh sách Thể loại / Tag hiệu lực từ nguồn (origin='source' khi mở khóa,
+	// hoặc origin='locked_source' khi người dùng chọn giữ tag nguồn cũ lúc đổi nguồn)
+	// và tách riêng Tag tự thêm của người dùng (origin='user').
 	d.Tags = []string{}
-	if d.Source != "" && tagsLocked == 0 {
+	if d.Source != "" {
+		tagOrigin := "source"
+		if tagsLocked == 1 {
+			tagOrigin = "locked_source"
+		}
 		tagRows, err := s.sqlDB.Query(`
 			SELECT t.name
 			FROM work_tags wt
 			JOIN tags t ON t.id = wt.tag_id
-			WHERE wt.work_uuid = ? AND wt.origin = 'source'
+			WHERE wt.work_uuid = ? AND wt.origin = ?
 			ORDER BY t.name COLLATE NOCASE ASC
-		`, workUUID)
+		`, workUUID, tagOrigin)
 		if err != nil {
 			return WorkDetail{}, fmt.Errorf("không thể đọc thể loại/tag: %w", err)
 		}
+		defer tagRows.Close()
 		for tagRows.Next() {
 			var name string
 			if err := tagRows.Scan(&name); err != nil {
-				tagRows.Close()
 				return WorkDetail{}, err
 			}
 			d.Tags = append(d.Tags, name)
 		}
-		tagRows.Close()
+		if err := tagRows.Err(); err != nil {
+			return WorkDetail{}, err
+		}
+		_ = tagRows.Close()
 	}
 
 	d.UserTags = []string{}
@@ -557,15 +569,18 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 	if err != nil {
 		return WorkDetail{}, fmt.Errorf("không thể đọc tag tự thêm: %w", err)
 	}
+	defer userTagRows.Close()
 	for userTagRows.Next() {
 		var name string
 		if err := userTagRows.Scan(&name); err != nil {
-			userTagRows.Close()
 			return WorkDetail{}, err
 		}
 		d.UserTags = append(d.UserTags, name)
 	}
-	userTagRows.Close()
+	if err := userTagRows.Err(); err != nil {
+		return WorkDetail{}, err
+	}
+	_ = userTagRows.Close()
 
 	// Đọc danh sách Hãng phát triển / Studio / Tác giả đang có hiệu lực.
 	creatorOrigin := "user"
@@ -583,15 +598,18 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 	if err != nil {
 		return WorkDetail{}, fmt.Errorf("không thể đọc tác giả/studio: %w", err)
 	}
+	defer creatorRows.Close()
 	for creatorRows.Next() {
 		var name string
 		if err := creatorRows.Scan(&name); err != nil {
-			creatorRows.Close()
 			return WorkDetail{}, err
 		}
 		d.Creators = append(d.Creators, name)
 	}
-	creatorRows.Close()
+	if err := creatorRows.Err(); err != nil {
+		return WorkDetail{}, err
+	}
+	_ = creatorRows.Close()
 
 	// Tìm các tác phẩm khác trong thư viện có chung ít nhất 1 tác giả/studio/hãng phát triển.
 	d.SameCreatorWorks = []WorkSummary{}
@@ -660,18 +678,21 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 	if err != nil {
 		return WorkDetail{}, fmt.Errorf("không thể đọc hệ máy: %w", err)
 	}
+	defer platRows.Close()
 	for platRows.Next() {
 		var p PlatformItem
 		var fromSrc, played int
 		if err := platRows.Scan(&p.Name, &fromSrc, &played); err != nil {
-			platRows.Close()
 			return WorkDetail{}, err
 		}
 		p.FromSource = fromSrc == 1
 		p.Played = played == 1
 		d.Platforms = append(d.Platforms, p)
 	}
-	platRows.Close()
+	if err := platRows.Err(); err != nil {
+		return WorkDetail{}, err
+	}
+	_ = platRows.Close()
 
 	// Đọc danh sách Vol / DLC checklist đang hiển thị.
 	parts, err := s.listVisibleParts(workUUID)
@@ -738,17 +759,20 @@ func (s *Store) GetCounts(activeCategory string) (CountsSummary, error) {
 	if err != nil {
 		return out, fmt.Errorf("không thể đếm số lượng theo mục: %w", err)
 	}
+	defer catRows.Close()
 	for catRows.Next() {
 		var cat string
 		var cnt int
 		if err := catRows.Scan(&cat, &cnt); err != nil {
-			catRows.Close()
 			return out, err
 		}
 		out.ByCategory[cat] = cnt
 		out.Total += cnt
 	}
-	catRows.Close()
+	if err := catRows.Err(); err != nil {
+		return out, err
+	}
+	_ = catRows.Close()
 
 	var statusRows *sql.Rows
 	if activeCategory != "" && activeCategory != "all" {
@@ -765,17 +789,20 @@ func (s *Store) GetCounts(activeCategory string) (CountsSummary, error) {
 	if err != nil {
 		return out, fmt.Errorf("không thể đếm số lượng theo trạng thái: %w", err)
 	}
+	defer statusRows.Close()
 	for statusRows.Next() {
 		var st string
 		var cnt int
 		if err := statusRows.Scan(&st, &cnt); err != nil {
-			statusRows.Close()
 			return out, err
 		}
 		out.ByStatus[st] = cnt
 		out.StatusAll += cnt
 	}
-	statusRows.Close()
+	if err := statusRows.Err(); err != nil {
+		return out, err
+	}
+	_ = statusRows.Close()
 
 	return out, nil
 }

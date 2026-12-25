@@ -3,7 +3,7 @@
 Ứng dụng desktop gọn nhẹ, **offline-first** và **portable** dành cho Windows 10/11 để lưu trữ và theo dõi thư viện **Game, Anime, Manga và Light Novel** cá nhân.
 
 - **Không tài khoản, không cloud, không quảng cáo** — toàn bộ dữ liệu nằm gọn trong thư mục `data/` ngay cạnh file `MediaVault.exe`.
-- **Ưu tiên lấy dữ liệu có sẵn** từ **AniList** (Anime, Manga, Light Novel) và **RAWG** (Game), nhập tay nhanh khi nguồn không có.
+- **Ưu tiên lấy dữ liệu có sẵn** từ **AniList** (Anime, Manga, Light Novel), **RanobeDB** (Light Novel) và **RAWG** (Game), nhập tay nhanh khi nguồn không có.
 - **Giao diện phẳng kiểu desktop** (lấy cảm hứng từ Playnite & Benri), để ảnh bìa làm màu sắc chính.
 
 ---
@@ -108,6 +108,8 @@ const (
 )
 ```
 
+4. *(Tùy chọn)* Nếu bạn muốn chạy song song bản fork và bản gốc trên cùng một máy Windows, hãy đổi `UniqueId` trong [`main.go`](main.go) và `preLaunchLockName` trong [`internal/paths/single_instance_windows.go`](internal/paths/single_instance_windows.go).
+
 ### 3. Chạy thử, chạy test và build file `.exe`
 
 ```powershell
@@ -164,8 +166,10 @@ Các máy đang dùng bản cũ chỉ cần vào **Cài đặt → Kiểm tra c�
 
 ```text
 MediaVault/
-├── main.go                       # Khởi tạo cửa sổ Wails, kiểm tra WebView2, AssetServer cho /covers/
+├── main.go                       # Khởi tạo cửa sổ Wails, single-instance lock, AssetServer cho /covers/
 ├── app.go                        # Các hàm Go expose sang frontend
+├── attach_search.go              # Tìm kiếm phục vụ gắn/đổi nguồn cho tác phẩm đã có
+├── batch_add.go                  # Tìm và thêm hàng loạt tác phẩm từ nguồn
 ├── covers.go                     # Xử lý đọc/ghi ảnh bìa an toàn (chống path traversal)
 ├── .github/workflows/release.yml # Tự động test, build, tạo SHA256SUMS.txt và đăng Release khi push tag
 ├── build/
@@ -175,10 +179,11 @@ MediaVault/
 ├── scripts/release.ps1           # Script đóng gói phát hành trên máy kèm SHA-256
 ├── docs/                         # Tài liệu đặc tả, UI, API, Database và kế hoạch 18 bước
 ├── internal/
-│   ├── paths/           # Đường dẫn portable theo vị trí file .exe
+│   ├── paths/           # Đường dẫn portable, replace file nguyên tử, single-instance lock
 │   ├── config/          # Đọc/ghi data/config.json
-│   ├── db/              # SQLite, migration tự backup, truy vấn, tiến độ, Series, refresh
-│   ├── sources/         # Adapter chung + AniList + RAWG + tải ảnh bìa
+│   ├── covers/          # Tối ưu ảnh bìa và kiểm tra an toàn trước khi giải mã
+│   ├── db/              # SQLite, migration (schema v6, tự backup), truy vấn, tiến độ, Series, refresh
+│   ├── sources/         # Adapter chung + AniList + RanobeDB + RAWG + tải ảnh bìa (chống SSRF)
 │   ├── backup/          # Sao lưu/khôi phục ZIP & JSON + logic Gộp (Merge)
 │   └── update/          # Kiểm tra GitHub Releases, xác thực SHA-256, đổi/rollback .exe
 └── frontend/src/        # Giao diện thuần TypeScript + CSS

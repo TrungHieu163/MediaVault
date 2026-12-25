@@ -26,6 +26,19 @@ func TestCompareVersions(t *testing.T) {
 		{"0.1.0", "v0.1.0", 0},
 		{"0.1.0", "0.2.0", -1},
 		{"1.2.3", "1.2.10", -1},
+		// SemVer pre-release
+		{"1.0.0", "1.0.0-beta.1", 1},
+		{"1.0.0-beta.1", "1.0.0", -1},
+		{"1.0.0-alpha", "1.0.0-alpha.1", -1},
+		{"1.0.0-alpha.1", "1.0.0-alpha.beta", -1},
+		{"1.0.0-beta.2", "1.0.0-beta.11", -1},
+		{"1.0.0-rc.1", "1.0.0-beta.11", 1},
+		{"1.0.0+build.1", "1.0.0+build.2", 0},
+		// Định danh pre-release toàn chữ số > 19 chữ số (không tràn strconv.Atoi)
+		{"1.0.0-beta.999999999999999999999", "1.0.0-beta.1000000000000000000000", -1},
+		{"1.0.0-beta.1000000000000000000000", "1.0.0-beta.999999999999999999999", 1},
+		{"1.0.0-beta.000123", "1.0.0-beta.123", 0},
+		{"1.0.0-999999999999999999999999", "1.0.0-alpha", -1},
 	}
 	for _, tc := range cases {
 		if got := CompareVersions(tc.a, tc.b); got != tc.want {
@@ -85,9 +98,10 @@ func TestCheckLatestAndDownloadVerifySHA256(t *testing.T) {
 	defer srv.Close()
 
 	checker := &Checker{
-		Repo:       DefaultRepo,
-		APIBaseURL: srv.URL,
-		Client:     srv.Client(),
+		Repo:                 DefaultRepo,
+		APIBaseURL:           srv.URL,
+		Client:               srv.Client(),
+		allowInsecureForTest: true,
 	}
 
 	res, err := checker.CheckLatest(context.Background(), "0.1.0")
@@ -209,5 +223,157 @@ func TestWaitForProcessExit(t *testing.T) {
 	// PID không tồn tại nữa phải trả nil ngay lập tức (không treo).
 	if err := WaitForProcessExit(pid, 1*time.Second); err != nil {
 		t.Fatalf("WaitForProcessExit on already exited pid failed: %v", err)
+	}
+}
+
+func TestUpdaterRejectsHTTPAndNonGitHubURLsAndRedirects(t *testing.T) {
+	checker := NewChecker(DefaultRepo)
+	validHash := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	dest := filepath.Join(t.TempDir(), "MediaVault.new.exe")
+
+	badURLs := []string{
+		"http://github.com/TrungHieu163/MediaVault/releases/download/v1.0.0/MediaVault.exe",
+		"https://evil.example.com/MediaVault.exe",
+		"https://github.com.evil.com/MediaVault.exe",
+		"https://github.com:8443/TrungHieu163/MediaVault/releases/download/v1.0.0/MediaVault.exe",
+		"ftp://github.com/file.exe",
+	}
+	for _, u := range badURLs {
+		if err := checker.DownloadAndVerify(context.Background(), u, validHash, 10, dest, nil); err == nil {
+			t.Errorf("DownloadAndVerify should reject %q", u)
+		}
+		if _, err := checker.fetchText(context.Background(), u, "1.0.0"); err == nil {
+			t.Errorf("fetchText should reject %q", u)
+		}
+	}
+
+	// Kiểm tra CheckRedirect cũng chặn chuyển hướng sang domain ngoài allowlist.
+	reqBad, _ := http.NewRequest(http.MethodGet, "https://evil.example/payload.exe", nil)
+	if err := checker.checkRedirect(reqBad, []*http.Request{reqBad}); err == nil {
+		t.Fatalf("checkRedirect should reject redirect to non-GitHub host")
+	}
+	for _, goodURL := range []string{
+		"https://objects.githubusercontent.com/release/MediaVault.exe",
+		"https://objects-origin.githubusercontent.com/release/MediaVault.exe",
+		"https://github-releases.githubusercontent.com/12345/MediaVault.exe",
+		"https://release-assets.githubusercontent.com/github-production-release-asset/MediaVault.exe",
+	} {
+		reqGood, _ := http.NewRequest(http.MethodGet, goodURL, nil)
+		if err := checker.checkRedirect(reqGood, []*http.Request{reqGood}); err != nil {
+			t.Fatalf("checkRedirect should allow %s, got %v", goodURL, err)
+		}
+	}
+}
+
+func TestCheckLatestReturnsErrorWhenChecksumFetchFails(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/TrungHieu163/MediaVault/releases/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v2.0.0",
+				"name":     "MediaVault v2.0.0",
+				"body":     "Không có SHA trong release notes",
+				"assets": []map[string]any{
+					{
+						"name":                 "MediaVault.exe",
+						"size":                 100,
+						"browser_download_url": srv.URL + "/download/MediaVault.exe",
+					},
+					{
+						"name":                 "SHA256SUMS.txt",
+						"size":                 64,
+						"browser_download_url": srv.URL + "/download/SHA256SUMS.txt",
+					},
+				},
+			})
+		case "/download/SHA256SUMS.txt":
+			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	checker := &Checker{
+		Repo:                 DefaultRepo,
+		APIBaseURL:           srv.URL,
+		Client:               srv.Client(),
+		allowInsecureForTest: true,
+	}
+
+	_, err := checker.CheckLatest(context.Background(), "1.0.0")
+	if err == nil {
+		t.Fatalf("expected error when SHA256SUMS.txt download fails and no fallback SHA exists")
+	}
+}
+
+func TestCheckLatestSkipsChecksumFetchWhenAlreadyUpToDate(t *testing.T) {
+	checksumFetched := false
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/TrungHieu163/MediaVault/releases/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v1.0.15",
+				"name":     "MediaVault v1.0.15",
+				"body":     "No hash in body",
+				"html_url": "https://github.com/TrungHieu163/MediaVault/releases/tag/v1.0.15",
+				"assets": []map[string]any{
+					{
+						"name":                 "MediaVault.exe",
+						"size":                 100,
+						"browser_download_url": srv.URL + "/download/MediaVault.exe",
+					},
+					{
+						"name":                 "SHA256SUMS.txt",
+						"size":                 64,
+						"browser_download_url": srv.URL + "/download/SHA256SUMS.txt",
+					},
+				},
+			})
+		case "/download/SHA256SUMS.txt":
+			checksumFetched = true
+			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	checker := &Checker{
+		Repo:                 DefaultRepo,
+		APIBaseURL:           srv.URL,
+		Client:               srv.Client(),
+		allowInsecureForTest: true,
+	}
+
+	res, err := checker.CheckLatest(context.Background(), "1.0.15")
+	if err != nil {
+		t.Fatalf("expected no error when already up to date, got %v", err)
+	}
+	if res.UpdateAvailable {
+		t.Fatalf("expected UpdateAvailable=false")
+	}
+	if checksumFetched {
+		t.Fatalf("expected CheckLatest not to fetch SHA256SUMS.txt when already up to date")
+	}
+}
+
+func TestRollbackSwapPreservesCurrentExeWhenOldMissing(t *testing.T) {
+	dir := t.TempDir()
+	curExe := filepath.Join(dir, "MediaVault.exe")
+	oldExe := filepath.Join(dir, "MediaVault.old.exe")
+	if err := os.WriteFile(curExe, []byte("current-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Nếu oldExe không tồn tại -> RollbackSwap báo lỗi nhưng TUYỆT ĐỐI không xóa currentExe!
+	if err := RollbackSwap(curExe, oldExe); err == nil {
+		t.Fatalf("expected error when oldExe is missing")
+	}
+	got, err := os.ReadFile(curExe)
+	if err != nil || string(got) != "current-binary" {
+		t.Fatalf("currentExe must remain untouched when rollback fails: err=%v got=%q", err, string(got))
 	}
 }

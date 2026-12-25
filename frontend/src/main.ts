@@ -258,6 +258,14 @@ function applyAppearance(theme: ThemeMode, accent: AccentColor): void {
 
 let searchDebounceTimer: number | undefined;
 let keyNavSelectTimer: number | undefined;
+let refreshSeq = 0;
+let restoreSeq = 0;
+
+function openExternalSafe(url: string): void {
+  void api.openExternalURL(url).catch((err) => {
+    alert(err instanceof Error ? err.message : "Không thể mở liên kết.");
+  });
+}
 
 interface NavSnapshot {
   viewMode: ViewMode;
@@ -344,8 +352,11 @@ function pushNavSnapshot(): void {
 async function restoreNavSnapshot(navId: number): Promise<void> {
   const snap = navSnapshots.get(navId);
   if (!snap) return;
+  const myRestoreSeq = ++restoreSeq;
   closeContextMenu();
+  window.clearTimeout(keyNavSelectTimer);
   await flushPendingNotes();
+  if (myRestoreSeq !== restoreSeq) return;
 
   isRestoringNav = true;
   currentNavId = navId;
@@ -387,9 +398,13 @@ async function restoreNavSnapshot(navId: number): Promise<void> {
     } else {
       renderActiveView();
     }
-    scrollSelectedIntoView();
+    if (myRestoreSeq === restoreSeq) {
+      scrollSelectedIntoView();
+    }
   } finally {
-    isRestoringNav = false;
+    if (myRestoreSeq === restoreSeq) {
+      isRestoringNav = false;
+    }
   }
 }
 
@@ -400,8 +415,15 @@ function blurActiveButton(): void {
   }
 }
 
-// Trạng thái tự lưu ghi chú để đảm bảo lưu trước khi chuyển tác phẩm khác.
+// Trạng thái tự lưu ghi chú để đảm bảo lưu trước khi chuyển tác phẩm khác và hủy timer tránh rò rỉ.
 let pendingNotesFlush: (() => Promise<void>) | null = null;
+let cancelPendingNotesTimer: (() => void) | null = null;
+
+function clearPendingNotesState(): void {
+  cancelPendingNotesTimer?.();
+  cancelPendingNotesTimer = null;
+  pendingNotesFlush = null;
+}
 
 async function flushPendingNotes(): Promise<void> {
   if (pendingNotesFlush) {
@@ -460,8 +482,11 @@ function buildShell(root: HTMLElement): void {
     syncSearchUI();
     window.clearTimeout(searchDebounceTimer);
     searchDebounceTimer = window.setTimeout(() => {
-      state.searchQuery = searchInputEl.value;
-      void refreshLibrary();
+      void (async () => {
+        await flushPendingNotes();
+        state.searchQuery = searchInputEl.value;
+        await refreshLibrary();
+      })();
     }, 180);
   });
   searchClearBtnEl.addEventListener("click", () => {
@@ -469,7 +494,10 @@ function buildShell(root: HTMLElement): void {
     searchInputEl.value = "";
     state.searchQuery = "";
     syncSearchUI();
-    void refreshLibrary();
+    void (async () => {
+      await flushPendingNotes();
+      await refreshLibrary();
+    })();
     searchInputEl.focus();
   });
 
@@ -516,7 +544,10 @@ function buildShell(root: HTMLElement): void {
   sortSelect.addEventListener("change", () => {
     state.sortBy = sortSelect.value as SortBy;
     state.listSort = null;
-    void refreshLibrary();
+    void (async () => {
+      await flushPendingNotes();
+      await refreshLibrary();
+    })();
   });
 
   filterToggleBtnEl = el("button", "btn btn-ghost");
@@ -679,6 +710,7 @@ function syncViewVisibility(): void {
 
 async function setViewMode(mode: ViewMode, focusUUID?: string): Promise<void> {
   closeContextMenu();
+  window.clearTimeout(keyNavSelectTimer);
   if (state.viewMode === "details" && mode !== "details") {
     await flushPendingNotes();
   }
@@ -834,11 +866,15 @@ function bindGlobalShortcuts(): void {
         syncFilterPanelUI();
       } else if (document.activeElement === searchInputEl && searchInputEl.value) {
         e.preventDefault();
+        window.clearTimeout(searchDebounceTimer);
         searchInputEl.value = "";
         state.searchQuery = "";
         searchClearBtnEl.hidden = true;
         searchKbdEl.hidden = false;
-        void refreshLibrary();
+        void (async () => {
+          await flushPendingNotes();
+          await refreshLibrary();
+        })();
       }
       return;
     }
@@ -890,7 +926,7 @@ function bindGlobalShortcuts(): void {
         window.clearTimeout(keyNavSelectTimer);
         keyNavSelectTimer = window.setTimeout(async () => {
           await flushPendingNotes();
-          if (state.selectedUUID === nextUUID) {
+          if (state.viewMode === "details" && state.selectedUUID === nextUUID) {
             await selectWork(nextUUID);
           }
         }, 60);
@@ -936,13 +972,19 @@ function syncFilterPanelUI(): void {
       },
       onChange: () => {
         syncFilterPanelUI();
-        void refreshLibrary();
+        void (async () => {
+          await flushPendingNotes();
+          await refreshLibrary();
+        })();
       },
       onClearAll: () => {
         state.filters = createEmptyFilterState();
         state.tagSearch = "";
         syncFilterPanelUI();
-        void refreshLibrary();
+        void (async () => {
+          await flushPendingNotes();
+          await refreshLibrary();
+        })();
       },
       onClose: () => {
         state.filterPanelOpen = false;
@@ -1190,7 +1232,11 @@ function handleWorkContextMenu(e: MouseEvent, item: WorkSummary): void {
     state.selectedUUID = item.uuid;
     updateSelectionVisualOnly(item.uuid);
     if (state.viewMode === "details") {
-      void flushPendingNotes().then(() => selectWork(item.uuid));
+      void flushPendingNotes().then(() => {
+        if (state.viewMode === "details" && state.selectedUUID === item.uuid) {
+          void selectWork(item.uuid);
+        }
+      });
     }
   }
 
@@ -1278,9 +1324,19 @@ function handleWorkContextMenu(e: MouseEvent, item: WorkSummary): void {
         openEditModal({
           work: detail,
           onUpdated: async (updated) => {
-            const finalWork = await maybePromptMarkProgressAfterEdit(prevStatus, updated);
-            if (state.selectedUUID === finalWork.uuid) state.selectedDetail = finalWork;
-            await refreshLibrary(finalWork.uuid);
+            let finalWork = updated;
+            try {
+              finalWork = await maybePromptMarkProgressAfterEdit(prevStatus, updated);
+            } catch (err) {
+              alert(
+                err instanceof Error
+                  ? err.message
+                  : "Đã lưu thay đổi nhưng không đánh dấu tiến độ hết được."
+              );
+            } finally {
+              if (state.selectedUUID === finalWork.uuid) state.selectedDetail = finalWork;
+              await refreshLibrary(finalWork.uuid);
+            }
           },
         });
       } catch (err) {
@@ -1291,13 +1347,20 @@ function handleWorkContextMenu(e: MouseEvent, item: WorkSummary): void {
       openConfirmDeleteModal({
         workTitle: w.title,
         onConfirm: async () => {
-          pendingNotesFlush = null;
+          const deletingSelected = state.selectedUUID === w.uuid;
+          if (deletingSelected) {
+            cancelPendingNotesTimer?.();
+          } else {
+            await flushPendingNotes();
+          }
           const displayed = getDisplayedWorks();
           const currentIdx = displayed.findIndex((x) => x.uuid === w.uuid);
-          const nextCandidate =
-            displayed[currentIdx + 1]?.uuid ?? displayed[currentIdx - 1]?.uuid;
+          const nextCandidate = deletingSelected
+            ? displayed[currentIdx + 1]?.uuid ?? displayed[currentIdx - 1]?.uuid
+            : state.selectedUUID ?? undefined;
           await api.deleteWork(w.uuid);
-          if (state.selectedUUID === w.uuid) {
+          if (deletingSelected) {
+            clearPendingNotesState();
             state.selectedUUID = null;
             state.selectedDetail = null;
           }
@@ -1443,7 +1506,7 @@ function renderMasterList(): void {
 }
 
 function renderDetailPane(): void {
-  pendingNotesFlush = null;
+  clearPendingNotesState();
 
   const work = state.selectedDetail;
   if (!work) {
@@ -1513,7 +1576,7 @@ function renderDetailPane(): void {
     srcLink.type = "button";
     srcLink.title = work.siteUrl;
     srcLink.addEventListener("click", () => {
-      void api.openExternalURL(work.siteUrl);
+      openExternalSafe(work.siteUrl);
     });
     metaLine.append(srcLink);
   } else {
@@ -1675,9 +1738,19 @@ function renderDetailPane(): void {
     openEditModal({
       work: targetWork,
       onUpdated: async (updated) => {
-        const finalWork = await maybePromptMarkProgressAfterEdit(prevStatus, updated);
-        state.selectedDetail = finalWork;
-        await refreshLibrary(finalWork.uuid);
+        let finalWork = updated;
+        try {
+          finalWork = await maybePromptMarkProgressAfterEdit(prevStatus, updated);
+        } catch (err) {
+          alert(
+            err instanceof Error
+              ? err.message
+              : "Đã lưu thay đổi nhưng không đánh dấu tiến độ hết được."
+          );
+        } finally {
+          state.selectedDetail = finalWork;
+          await refreshLibrary(finalWork.uuid);
+        }
       },
     });
   });
@@ -1689,11 +1762,12 @@ function renderDetailPane(): void {
     openConfirmDeleteModal({
       workTitle: work.title,
       onConfirm: async () => {
-        pendingNotesFlush = null;
+        cancelPendingNotesTimer?.();
         const currentIdx = state.works.findIndex((w) => w.uuid === work.uuid);
         const nextCandidate =
           state.works[currentIdx + 1]?.uuid ?? state.works[currentIdx - 1]?.uuid;
         await api.deleteWork(work.uuid);
+        clearPendingNotesState();
         state.selectedUUID = null;
         state.selectedDetail = null;
         await refreshLibrary(nextCandidate);
@@ -1738,7 +1812,7 @@ function renderDetailPane(): void {
     const srcBtn = el("button", "source-origin-link", sourceLabel(work.source));
     srcBtn.type = "button";
     srcBtn.title = work.siteUrl;
-    srcBtn.addEventListener("click", () => void api.openExternalURL(work.siteUrl));
+    srcBtn.addEventListener("click", () => openExternalSafe(work.siteUrl));
     srcDd.append(srcBtn);
     kv.append(srcDd);
   } else {
@@ -2265,9 +2339,16 @@ function renderDetailPane(): void {
     }
   };
 
-  pendingNotesFlush = saveNotesNow;
+  const bindPendingNotesHandlers = () => {
+    pendingNotesFlush = saveNotesNow;
+    cancelPendingNotesTimer = () => {
+      window.clearTimeout(notesTimer);
+    };
+  };
+  bindPendingNotesHandlers();
 
   notesArea.addEventListener("input", () => {
+    bindPendingNotesHandlers();
     window.clearTimeout(notesTimer);
     notesStatus.classList.remove("error");
     notesStatus.textContent = "Chưa lưu...";
@@ -2304,7 +2385,8 @@ function buildProgressSection(work: WorkDetail): HTMLElement {
     const actions = el("div", "complete-suggest-actions");
     const dismissBtn = el("button", "btn btn-ghost btn-sm", "Để sau");
     dismissBtn.type = "button";
-    dismissBtn.addEventListener("click", () => {
+    dismissBtn.addEventListener("click", async () => {
+      await flushPendingNotes();
       state.suggestCompleteUUID = null;
       renderDetailPane();
     });
@@ -2454,8 +2536,22 @@ function buildProgressSection(work: WorkDetail): HTMLElement {
     totalChapInput.value = maxChap ? String(maxChap) : "";
     totalChapInput.title = "Tổng số chap (nhấn Enter để lưu, để trống để xóa)";
 
+    let chapBusy = false;
+    let plusBtn: HTMLButtonElement | null = null;
+    let readAllBtn: HTMLButtonElement | null = null;
+    const setChapBusy = (busy: boolean) => {
+      chapBusy = busy;
+      minusBtn.disabled = busy || work.progress <= 0;
+      numInput.disabled = busy;
+      totalChapInput.disabled = busy;
+      if (plusBtn) plusBtn.disabled = busy;
+      if (readAllBtn) readAllBtn.disabled = busy || (maxChap !== null && work.progress >= maxChap);
+    };
+
     const applyChapter = async (nextVal: number) => {
+      if (chapBusy) return;
       const clamped = Math.max(0, nextVal);
+      setChapBusy(true);
       try {
         await flushPendingNotes();
         const res = await api.setWorkProgress(work.uuid, clamped, "chapter");
@@ -2464,11 +2560,13 @@ function buildProgressSection(work: WorkDetail): HTMLElement {
         await refreshLibrary(work.uuid);
       } catch (err) {
         numInput.value = String(work.progress);
+        setChapBusy(false);
         alert(err instanceof Error ? err.message : "Không cập nhật được số chương.");
       }
     };
 
     const applyTotalChapters = async () => {
+      if (chapBusy) return;
       const raw = totalChapInput.value.trim();
       const parsed = raw === "" ? 0 : Number.parseInt(raw, 10);
       if (Number.isNaN(parsed) || parsed < 0) {
@@ -2476,6 +2574,7 @@ function buildProgressSection(work: WorkDetail): HTMLElement {
         return;
       }
       if (parsed === (maxChap ?? 0)) return;
+      setChapBusy(true);
       try {
         await flushPendingNotes();
         const res = await api.setWorkTotalChapters(work.uuid, parsed);
@@ -2484,6 +2583,7 @@ function buildProgressSection(work: WorkDetail): HTMLElement {
         await refreshLibrary(work.uuid);
       } catch (err) {
         totalChapInput.value = maxChap ? String(maxChap) : "";
+        setChapBusy(false);
         alert(err instanceof Error ? err.message : "Không cập nhật được tổng số chap.");
       }
     };
@@ -2503,7 +2603,7 @@ function buildProgressSection(work: WorkDetail): HTMLElement {
     numInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
-        submitChapInput();
+        numInput.blur();
       }
     });
 
@@ -2511,7 +2611,7 @@ function buildProgressSection(work: WorkDetail): HTMLElement {
     totalChapInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
-        void applyTotalChapters();
+        totalChapInput.blur();
       }
     });
 
@@ -2524,13 +2624,13 @@ function buildProgressSection(work: WorkDetail): HTMLElement {
     );
 
     if (!maxChap || work.progress < maxChap) {
-      const plusBtn = el("button", "btn btn-primary btn-sm", "+1");
+      plusBtn = el("button", "btn btn-primary btn-sm", "+1");
       plusBtn.type = "button";
       plusBtn.addEventListener("click", () => void applyChapter(work.progress + 1));
       chapControls.append(plusBtn);
     }
     if (maxChap) {
-      const readAllBtn = el("button", "btn btn-ghost btn-sm", "Đọc hết");
+      readAllBtn = el("button", "btn btn-ghost btn-sm", "Đọc hết");
       readAllBtn.type = "button";
       readAllBtn.disabled = work.progress >= maxChap;
       readAllBtn.title = `Đặt số chương đã đọc thành ${maxChap}/${maxChap}`;
@@ -2708,8 +2808,19 @@ function buildProgressSection(work: WorkDetail): HTMLElement {
   if (work.total && work.total > 0) numInput.max = String(work.total);
   numInput.value = String(work.progress);
 
+  let epBusy = false;
+  let epPlusBtn: HTMLButtonElement | null = null;
+  const setEpBusy = (busy: boolean) => {
+    epBusy = busy;
+    minusBtn.disabled = busy || work.progress <= 0;
+    numInput.disabled = busy;
+    if (epPlusBtn) epPlusBtn.disabled = busy;
+  };
+
   const applyCounter = async (nextVal: number) => {
+    if (epBusy) return;
     const clamped = Math.max(0, nextVal);
+    setEpBusy(true);
     try {
       await flushPendingNotes();
       const res = await api.setWorkProgress(work.uuid, clamped, "episode");
@@ -2718,6 +2829,7 @@ function buildProgressSection(work: WorkDetail): HTMLElement {
       await refreshLibrary(work.uuid);
     } catch (err) {
       numInput.value = String(work.progress);
+      setEpBusy(false);
       alert(err instanceof Error ? err.message : "Không cập nhật được tiến độ.");
     }
   };
@@ -2737,7 +2849,7 @@ function buildProgressSection(work: WorkDetail): HTMLElement {
   numInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      submitAnimeInput();
+      numInput.blur();
     }
   });
 
@@ -2749,10 +2861,10 @@ function buildProgressSection(work: WorkDetail): HTMLElement {
 
   const canPlus = !(work.total && work.total > 0 && work.progress >= work.total);
   if (canPlus) {
-    const plusBtn = el("button", "btn btn-primary btn-sm", "+1");
-    plusBtn.type = "button";
-    plusBtn.addEventListener("click", () => void applyCounter(work.progress + 1));
-    controls.append(plusBtn);
+    epPlusBtn = el("button", "btn btn-primary btn-sm", "+1");
+    epPlusBtn.type = "button";
+    epPlusBtn.addEventListener("click", () => void applyCounter(work.progress + 1));
+    controls.append(epPlusBtn);
   }
 
   box.append(controls);
@@ -2938,7 +3050,9 @@ async function selectWork(uuid: string, skipHistory = false): Promise<void> {
       renderDetailPane();
     }
   } catch (err) {
+    if (state.selectedUUID !== uuid) return;
     state.selectedDetail = null;
+    clearPendingNotesState();
     detailPaneEl.replaceChildren(
       el(
         "div",
@@ -2950,6 +3064,8 @@ async function selectWork(uuid: string, skipHistory = false): Promise<void> {
 }
 
 async function refreshLibrary(preferUUID?: string): Promise<void> {
+  const mySeq = ++refreshSeq;
+  window.clearTimeout(keyNavSelectTimer);
   state.errorMessage = "";
   try {
     const [counts, works, filterOptions] = await Promise.all([
@@ -2971,6 +3087,8 @@ async function refreshLibrary(preferUUID?: string): Promise<void> {
       }),
       api.getFilterOptions(),
     ]);
+    if (mySeq !== refreshSeq) return;
+
     state.counts = counts;
     state.works = works;
     state.filterOptions = filterOptions;
@@ -2992,14 +3110,20 @@ async function refreshLibrary(preferUUID?: string): Promise<void> {
     syncFilterPanelUI();
 
     if (state.viewMode === "details") {
-      if (state.selectedUUID) {
-        state.selectedDetail = await api.getWorkDetail(state.selectedUUID);
+      const detailUUID = state.selectedUUID;
+      if (detailUUID) {
+        const detail = await api.getWorkDetail(detailUUID);
+        if (mySeq !== refreshSeq || state.selectedUUID !== detailUUID || state.viewMode !== "details") {
+          return;
+        }
+        state.selectedDetail = detail;
       }
       renderDetailPane();
     } else {
       state.selectedDetail = null;
     }
   } catch (err) {
+    if (mySeq !== refreshSeq) return;
     state.errorMessage =
       err instanceof Error ? err.message : "Không thể tải dữ liệu thư viện.";
     renderSidebar();

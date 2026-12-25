@@ -1,6 +1,100 @@
 package sources
 
-import "context"
+import (
+	"context"
+	"errors"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	defaultRetryAfter = 15 * time.Second
+	maxRetryAfter     = 1 * time.Hour
+)
+
+// parseRetryAfter phân tích header HTTP Retry-After ở cả dạng số giây (vd "45")
+// lẫn dạng HTTP-date (RFC1123/RFC850/ANSIC qua http.ParseTime), chống tràn int64
+// với trần tối đa 1 giờ và fallback về 15s nếu không hợp lệ.
+func parseRetryAfter(raw string, now time.Time) time.Duration {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return defaultRetryAfter
+	}
+	if sec, err := strconv.ParseInt(s, 10, 64); err == nil {
+		if sec <= 0 {
+			return defaultRetryAfter
+		}
+		maxSec := int64(maxRetryAfter / time.Second)
+		if sec > maxSec {
+			return maxRetryAfter
+		}
+		return time.Duration(sec) * time.Second
+	} else if errors.Is(err, strconv.ErrRange) {
+		if strings.HasPrefix(s, "-") {
+			return defaultRetryAfter
+		}
+		return maxRetryAfter
+	}
+	if t, err := http.ParseTime(s); err == nil {
+		d := t.Sub(now)
+		if d <= 0 {
+			return defaultRetryAfter
+		}
+		if d > maxRetryAfter {
+			return maxRetryAfter
+		}
+		return d
+	}
+	return defaultRetryAfter
+}
+
+// retryAfterDisplaySeconds làm tròn lên tối thiểu 1 giây để tránh in thông báo "sau 0 giây".
+func retryAfterDisplaySeconds(d time.Duration) int {
+	sec := int(math.Ceil(d.Seconds()))
+	if sec < 1 {
+		return 1
+	}
+	return sec
+}
+
+// cloneWorkData sao chép sâu WorkData (các con trỏ và slice) để dữ liệu cache không bị caller sửa ngầm.
+func cloneWorkData(in WorkData) WorkData {
+	out := in
+	if in.Year != nil {
+		v := *in.Year
+		out.Year = &v
+	}
+	if in.Total != nil {
+		v := *in.Total
+		out.Total = &v
+	}
+	if in.Chapters != nil {
+		v := *in.Chapters
+		out.Chapters = &v
+	}
+	if in.Aliases != nil {
+		out.Aliases = append([]string(nil), in.Aliases...)
+	}
+	if in.Tags != nil {
+		out.Tags = append([]string(nil), in.Tags...)
+	}
+	if in.Creators != nil {
+		out.Creators = append([]string(nil), in.Creators...)
+	}
+	if in.Platforms != nil {
+		out.Platforms = append([]string(nil), in.Platforms...)
+	}
+	if in.Parts != nil {
+		out.Parts = append([]SourcePart(nil), in.Parts...)
+	}
+	if in.Relations != nil {
+		out.Relations = append([]SourceRelation(nil), in.Relations...)
+	}
+	return out
+}
 
 // SearchItem là kết quả gọn hiển thị trong danh sách tìm kiếm từ nguồn ngoài.
 type SearchItem struct {

@@ -74,6 +74,10 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 	if in.Chapters != nil && *in.Chapters <= 0 {
 		return WorkDetail{}, nil, fmt.Errorf("số chương phải lớn hơn 0")
 	}
+	trimmedCoverFile := strings.TrimSpace(in.CoverFile)
+	if in.CoverAction == "replace" && trimmedCoverFile == "" {
+		return WorkDetail{}, nil, fmt.Errorf("chưa có ảnh bìa mới để thay thế")
+	}
 
 	var category string
 	var oldWTitle, oldWDesc, oldUserCover, oldWUnit sql.NullString
@@ -140,15 +144,21 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 			JOIN creators cr ON cr.id = wc.creator_id
 			WHERE wc.work_uuid = ? AND wc.origin = 'source'
 		`, in.UUID)
-		if err == nil {
-			for cRows.Next() {
-				var cname string
-				if cRows.Scan(&cname) == nil {
-					srcCreators = append(srcCreators, cname)
-				}
-			}
-			cRows.Close()
+		if err != nil {
+			return WorkDetail{}, nil, fmt.Errorf("không đọc được studio/tác giả gốc từ nguồn: %w", err)
 		}
+		defer cRows.Close()
+		for cRows.Next() {
+			var cname string
+			if err := cRows.Scan(&cname); err != nil {
+				return WorkDetail{}, nil, fmt.Errorf("lỗi đọc studio/tác giả gốc từ nguồn: %w", err)
+			}
+			srcCreators = append(srcCreators, cname)
+		}
+		if err := cRows.Err(); err != nil {
+			return WorkDetail{}, nil, fmt.Errorf("lỗi duyệt studio/tác giả gốc từ nguồn: %w", err)
+		}
+		_ = cRows.Close()
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -208,7 +218,8 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 					totalVal = *in.Total
 					unitVal = "volume"
 				}
-			} else if oldWUnit.Valid && oldWUnit.String == "chapter" {
+			}
+			if totalVal == nil && oldWUnit.Valid && oldWUnit.String == "chapter" {
 				unitVal = "chapter"
 			}
 			if in.Chapters != nil {
@@ -226,13 +237,11 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 	clearSourceCoverFile := false
 	switch in.CoverAction {
 	case "replace":
-		if c := strings.TrimSpace(in.CoverFile); c != "" {
-			coverVal = c
-		}
-		if oldUserCover.Valid && oldUserCover.String != "" && oldUserCover.String != in.CoverFile {
+		coverVal = trimmedCoverFile
+		if oldUserCover.Valid && oldUserCover.String != "" && oldUserCover.String != trimmedCoverFile {
 			oldCoversToRemove = append(oldCoversToRemove, oldUserCover.String)
 		}
-		if hasSource == 1 && srcCover.Valid && srcCover.String != "" && srcCover.String != in.CoverFile {
+		if hasSource == 1 && srcCover.Valid && srcCover.String != "" && srcCover.String != trimmedCoverFile {
 			oldCoversToRemove = append(oldCoversToRemove, srcCover.String)
 			clearSourceCoverFile = true
 		}
@@ -679,7 +688,7 @@ func (s *Store) listUserTags(workUUID string) ([]string, error) {
 		}
 		out = append(out, name)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // AddWorkUserTag thêm một tag tự đặt (origin='user') cho tác phẩm (không đụng tag từ nguồn).
@@ -688,6 +697,7 @@ func (s *Store) AddWorkUserTag(workUUID, tagName string) ([]string, error) {
 	if name == "" {
 		return nil, fmt.Errorf("tên tag không được để trống")
 	}
+	now := time.Now().UTC().Format(time.RFC3339)
 	tx, err := s.sqlDB.Begin()
 	if err != nil {
 		return nil, err
@@ -704,6 +714,9 @@ func (s *Store) AddWorkUserTag(workUUID, tagName string) ([]string, error) {
 	`, workUUID, tagID); err != nil {
 		return nil, fmt.Errorf("không thể gắn tag %q: %w", name, err)
 	}
+	if _, err := tx.Exec(`UPDATE works SET updated_at = ? WHERE uuid = ?`, now, workUUID); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -716,12 +729,28 @@ func (s *Store) RemoveWorkUserTag(workUUID, tagName string) ([]string, error) {
 	if name == "" {
 		return s.listUserTags(workUUID)
 	}
-	if _, err := s.sqlDB.Exec(`
+	now := time.Now().UTC().Format(time.RFC3339)
+	tx, err := s.sqlDB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.Exec(`
 		DELETE FROM work_tags
 		WHERE work_uuid = ? AND origin = 'user'
 		  AND tag_id IN (SELECT id FROM tags WHERE name = ? COLLATE NOCASE)
-	`, workUUID, name); err != nil {
+	`, workUUID, name)
+	if err != nil {
 		return nil, fmt.Errorf("không thể xóa tag %q: %w", name, err)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		if _, err := tx.Exec(`UPDATE works SET updated_at = ? WHERE uuid = ?`, now, workUUID); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	return s.listUserTags(workUUID)
 }

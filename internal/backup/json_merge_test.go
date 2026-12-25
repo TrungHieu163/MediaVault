@@ -667,7 +667,7 @@ func TestRedownloadMissingCovers_SkipsWorksWithUserCover(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dl, failed := RedownloadMissingCovers(context.Background(), store, coversDir)
+	dl, failed := RedownloadMissingCoversWithClient(context.Background(), store, coversDir, srv.Client())
 	if dl != 1 || failed != 0 {
 		t.Fatalf("got downloaded=%d failed=%d, want 1/0", dl, failed)
 	}
@@ -927,5 +927,266 @@ func TestPlanAndApplyMerge_CoverDifferenceIsConflict(t *testing.T) {
 	}
 	if !fileExists(filepath.Join(coversA, "w1_user_b.jpg")) {
 		t.Fatalf("expected w1_user_b.jpg copied into coversA")
+	}
+}
+
+func TestMergeDiffsSameSecondSourceConflictAndNoEmptySeries(t *testing.T) {
+	dirA := t.TempDir()
+	storeA, err := db.Open(filepath.Join(dirA, "a.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storeA.Close()
+
+	// 1. Tạo tác phẩm W1 và W2 ở local; W2 thuộc Series LocalSer và sở hữu nguồn anilist#555.
+	w1, err := storeA.CreateManualWork(db.CreateManualWorkInput{
+		UUID:     "w-1",
+		Category: "manga",
+		Status:   "active",
+		Title:    "Work One",
+		Creators: []string{"Author A"},
+		Aliases:  []string{"Alias A"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2, err := storeA.CreateWorkFromSource(db.CreateFromSourceInput{
+		UUID:       "w-2",
+		Category:   "manga",
+		Status:     "active",
+		Source:     "anilist",
+		SourceType: "manga",
+		SourceID:   "555",
+		Title:      "Work Two",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serLocal, err := storeA.CreateSeries("Local Series")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storeA.AddWorkToSeries(serLocal.UUID, w2.UUID, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. diffSnapshotWorks phát hiện khác Creators, Aliases, Unit, Part.Tooltip ngay cả khi CÙNG UpdatedAt.
+	snapBase, err := ReadLibrarySnapshot(storeA, "1.0.15")
+	if err != nil {
+		t.Fatal(err)
+	}
+	incDiff := snapBase
+	incDiff.Works = append([]SnapshotWork(nil), snapBase.Works...)
+	for i := range incDiff.Works {
+		if incDiff.Works[i].UUID == w1.UUID {
+			incDiff.Works[i].Creators = []SnapshotCreator{{Name: "Author B", Origin: "user"}}
+			incDiff.Works[i].Aliases = []SnapshotAlias{{Name: "Alias B", Origin: "user"}}
+			unitChap := "chapter"
+			incDiff.Works[i].Unit = &unitChap
+			incDiff.Works[i].Parts = []SnapshotPart{{UUID: "p1", Position: 1, Label: "Vol 1", Tooltip: "Subtitle"}}
+		}
+	}
+	plan, err := PlanMerge(storeA, incDiff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Conflicts) != 1 {
+		t.Fatalf("expected 1 conflict for same-second creators/aliases/unit/parts changes, got %+v", plan.Conflicts)
+	}
+
+	// 3. ApplyMerge không tạo Series rỗng nếu mọi member (w2) đã thuộc Series khác.
+	emptySerSnap := LibrarySnapshot{
+		FormatVersion: CurrentJSONFormatVersion,
+		SchemaVersion: db.LatestSchemaVersion,
+		Works:         []SnapshotWork{},
+		Series: []SnapshotSeries{
+			{
+				UUID: "incoming-empty-ser",
+				Name: "Should Not Be Created",
+				Members: []SnapshotSeriesMember{
+					{WorkUUID: w2.UUID, Role: "Chính"},
+				},
+			},
+		},
+	}
+	if _, err := ApplyMerge(storeA, "", emptySerSnap, "", MergeOptions{DefaultStrategy: MergeKeepLocal}); err != nil {
+		t.Fatalf("ApplyMerge empty series check failed: %v", err)
+	}
+	allSeries, err := storeA.ListSeries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(allSeries) != 1 || allSeries[0].UUID != serLocal.UUID {
+		t.Fatalf("expected no empty incoming series created, got %+v", allSeries)
+	}
+
+	// 4. Match theo UUID (w-1) nhưng incoming gán nguồn anilist#555 đang thuộc w-2 -> báo lỗi xung đột rõ ràng.
+	conflictSnap := LibrarySnapshot{
+		FormatVersion: CurrentJSONFormatVersion,
+		SchemaVersion: db.LatestSchemaVersion,
+		Works: []SnapshotWork{
+			{
+				UUID:      w1.UUID,
+				Category:  "manga",
+				Status:    "completed",
+				Title:     strPtr("Work One"),
+				UpdatedAt: "2099-01-01T00:00:00Z",
+				Source: &SnapshotSource{
+					Source:     "anilist",
+					SourceType: "manga",
+					SourceID:   "555",
+				},
+			},
+		},
+	}
+	if _, err := ApplyMerge(storeA, "", conflictSnap, "", MergeOptions{DefaultStrategy: MergeUseIncoming}); err == nil || !strings.Contains(err.Error(), "xung đột nguồn") {
+		t.Fatalf("expected descriptive source conflict error, got %v", err)
+	}
+}
+
+func TestMergePreservesLockedSourceTagsCaseInsensitivePlatformsAndChecksSourceConflictsOnInsert(t *testing.T) {
+	dir := t.TempDir()
+	store, err := db.Open(filepath.Join(dir, "lib.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// 1. Tạo novel có locked_source tags + user tag -> xuất JSON -> khôi phục JSON -> xác nhận giữ tách biệt hoàn toàn.
+	created, err := store.CreateWorkFromSource(db.CreateFromSourceInput{
+		UUID:       "w-locked-tags",
+		Category:   "novel",
+		Status:     "active",
+		Source:     "anilist",
+		SourceType: "novel",
+		SourceID:   "3001",
+		Title:      "Locked Tag Export Novel",
+		Tags:       []string{"Drama", "Mecha"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddWorkUserTag(created.UUID, "FavTag"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.AttachSourceToWork(db.AttachSourceInput{
+		WorkUUID:   created.UUID,
+		Source:     "ranobedb",
+		SourceType: "novel",
+		SourceID:   "4001",
+		Title:      "Locked Tag Export Novel",
+		Tags:       []string{"Sci-Fi"},
+		KeepFields: []string{"tags"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	jsonPath := filepath.Join(dir, "locked_tags.json")
+	if _, err := ExportJSON(store, jsonPath, "1.0.20"); err != nil {
+		t.Fatal(err)
+	}
+	snap, _, err := LoadJSONSnapshot(jsonPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Khôi phục sang DB mới (từ snapshot có locked_source + thêm 1 game có platform trùng hoa/thường v1-v4).
+	store2, err := db.Open(filepath.Join(t.TempDir(), "lib2.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store2.Close()
+
+	snap.Works = append(snap.Works, SnapshotWork{
+		UUID:     "w-plat-nocase",
+		Category: "game",
+		Status:   "completed",
+		Title:    strPtr("Platform Merge Game"),
+		Platforms: []SnapshotPlatform{
+			{Name: "PC", FromSource: true, Played: false},
+			{Name: "pc", FromSource: false, Played: true},
+		},
+	})
+	if _, err := RestoreJSONOverwrite(store2, "", snap); err != nil {
+		t.Fatalf("RestoreJSONOverwrite failed: %v", err)
+	}
+
+	gotNovel, err := store2.GetWorkDetail("w-locked-tags")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotNovel.Tags) != 2 || len(gotNovel.UserTags) != 1 || gotNovel.UserTags[0] != "FavTag" {
+		t.Fatalf("expected locked_source Tags=[Drama Mecha] and UserTags=[FavTag] restored, got Tags=%v UserTags=%v", gotNovel.Tags, gotNovel.UserTags)
+	}
+	unlocked, _, err := store2.UnlockWorkField("w-locked-tags", "tags")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unlocked.Tags) != 1 || unlocked.Tags[0] != "Sci-Fi" || len(unlocked.UserTags) != 1 || unlocked.UserTags[0] != "FavTag" {
+		t.Fatalf("after unlock expected Tags=[Sci-Fi] and UserTags=[FavTag], got Tags=%v UserTags=%v", unlocked.Tags, unlocked.UserTags)
+	}
+
+	gotGame, err := store2.GetWorkDetail("w-plat-nocase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotGame.Platforms) != 1 || !gotGame.Platforms[0].FromSource || !gotGame.Platforms[0].Played {
+		t.Fatalf("expected PC/pc merged with FromSource=true & Played=true, got %+v", gotGame.Platforms)
+	}
+
+	// 2. diffSnapshotWorks: phát hiện khác Source, Category và sameAliases không bị đánh lừa bởi duplicate.
+	if sameAliases(
+		[]SnapshotAlias{{Name: "A", Origin: "user"}, {Name: "a", Origin: "user"}},
+		[]SnapshotAlias{{Name: "A", Origin: "user"}, {Name: "B", Origin: "user"}},
+	) {
+		t.Fatalf("sameAliases must not treat duplicate ['A','a'] equal to ['A','B']")
+	}
+	d := diffSnapshotWorks(
+		SnapshotWork{Category: "manga", Status: "active", Title: strPtr("X"), Source: &SnapshotSource{Source: "anilist", SourceID: "1"}},
+		SnapshotWork{Category: "novel", Status: "active", Title: strPtr("X"), Source: &SnapshotSource{Source: "ranobedb", SourceID: "2"}},
+		true,
+	)
+	hasCat, hasSrc := false, false
+	for _, x := range d {
+		if x == "Mục" {
+			hasCat = true
+		}
+		if x == "Nguồn" {
+			hasSrc = true
+		}
+	}
+	if !hasCat || !hasSrc {
+		t.Fatalf("expected diffSnapshotWorks to report Category and Source diffs, got %v", d)
+	}
+
+	// 3. ApplyMerge cập nhật localBySource trong tx & kiểm tra xung đột UNIQUE cho nhánh chèn mới / RestoreDeleted.
+	// Hai tác phẩm incoming khác UUID nhưng dùng cùng nguồn anilist#9999 -> item 1 chèn vào localBySource,
+	// item 2 phải match theo localBySource (không đụng lỗi UNIQUE SQLite) và không gây crash.
+	dupIncomingSnap := LibrarySnapshot{
+		FormatVersion: CurrentJSONFormatVersion,
+		SchemaVersion: db.LatestSchemaVersion,
+		Works: []SnapshotWork{
+			{
+				UUID:     "inc-new-1",
+				Category: "anime",
+				Status:   "active",
+				Title:    strPtr("Same Source A"),
+				Source:   &SnapshotSource{Source: "anilist", SourceID: "9999"},
+			},
+			{
+				UUID:     "inc-new-2",
+				Category: "anime",
+				Status:   "completed",
+				Title:    strPtr("Same Source A"),
+				Source:   &SnapshotSource{Source: "anilist", SourceID: "9999"},
+			},
+		},
+	}
+	resDup, err := ApplyMerge(store2, "", dupIncomingSnap, "", MergeOptions{DefaultStrategy: MergeKeepLocal})
+	if err != nil {
+		t.Fatalf("ApplyMerge updating localBySource mid-tx failed: %v", err)
+	}
+	if resDup.Added != 1 || resDup.KeptLocal != 1 {
+		t.Fatalf("expected Added=1 KeptLocal=1 when second item matches newly inserted source, got %+v", resDup)
 	}
 }

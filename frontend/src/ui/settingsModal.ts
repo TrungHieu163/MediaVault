@@ -8,6 +8,7 @@ import {
 } from "../api/client";
 import { ACCENT_PRESETS, hexToRgb, normalizeAccentHex } from "./accent";
 import { createIcon, el } from "./dom";
+import { isTopmostModal } from "./modalGuard";
 
 export interface SettingsModalOptions {
   onSaved?: (info: SettingsInfo) => void;
@@ -48,6 +49,12 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
   keyInput.placeholder = "Dán RAWG API key của bạn...";
   keyInput.autocomplete = "off";
 
+  let keyDirty = false;
+  let appearanceDirty = false;
+  keyInput.addEventListener("input", () => {
+    keyDirty = true;
+  });
+
   let revealed = false;
   const toggleBtn = el("button", "btn btn-ghost btn-sm");
   toggleBtn.type = "button";
@@ -78,7 +85,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
   const rawgLink = el("button", "source-origin-link", "rawg.io/apidocs");
   rawgLink.type = "button";
   rawgLink.addEventListener("click", () => {
-    void api.openExternalURL("https://rawg.io/apidocs");
+    void api.openExternalURL("https://rawg.io/apidocs").catch(() => {});
   });
   guideLine.append(
     rawgLink,
@@ -169,6 +176,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
   syncAppearanceBtns();
 
   const applyAndSaveAppearance = async (theme: ThemeMode, accent: AccentColor) => {
+    appearanceDirty = true;
     selectedTheme = theme;
     selectedAccent = normalizeAccentHex(accent);
     syncAppearanceBtns();
@@ -185,6 +193,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
 
   // Kéo chọn màu trên bảng RGB: xem trước tức thì, thả chuột (change) mới ghi config.json.
   colorInput.addEventListener("input", () => {
+    appearanceDirty = true;
     const hex = normalizeAccentHex(colorInput.value);
     selectedAccent = hex;
     hexInput.value = hex;
@@ -394,7 +403,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
   repoLinkBtn.type = "button";
   let repoUrl = "https://github.com/TrungHieu163/MediaVault";
   repoLinkBtn.addEventListener("click", () => {
-    void api.openExternalURL(repoUrl);
+    void api.openExternalURL(repoUrl).catch(() => {});
   });
   repoDd.append(repoLinkBtn);
   const dataDd = el("dd", "mono", "—");
@@ -496,7 +505,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
       const relBtn = el("button", "btn btn-ghost btn-sm");
       relBtn.type = "button";
       relBtn.append(createIcon("externalLink", 12), el("span", undefined, "Xem trên GitHub"));
-      relBtn.addEventListener("click", () => void api.openExternalURL(res.releaseUrl));
+      relBtn.addEventListener("click", () => void api.openExternalURL(res.releaseUrl).catch(() => {}));
       actionsRow.append(relBtn);
     }
 
@@ -595,10 +604,14 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
   void (async () => {
     try {
       const info = await api.getSettings();
-      keyInput.value = info.rawgApiKey;
-      selectedTheme = info.theme === "light" ? "light" : "dark";
-      selectedAccent = normalizeAccentHex(info.accent);
-      syncAppearanceBtns();
+      if (!keyDirty) {
+        keyInput.value = info.rawgApiKey;
+      }
+      if (!appearanceDirty) {
+        selectedTheme = info.theme === "light" ? "light" : "dark";
+        selectedAccent = normalizeAccentHex(info.accent);
+        syncAppearanceBtns();
+      }
       syncAutoBackupUI(info);
       syncWebViewCacheUI(info.webViewSizeBytes, info.clearWebViewPending);
       verDd.textContent = `v${info.version}`;
@@ -643,7 +656,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
+    if (e.key === "Escape" && isTopmostModal(backdrop)) {
       e.preventDefault();
       cleanup();
     }

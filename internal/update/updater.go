@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"mediavault/internal/paths"
 )
 
 const (
@@ -23,7 +26,17 @@ const (
 	defaultAPIBaseURL  = "https://api.github.com"
 	maxExeDownloadSize = 250 * 1024 * 1024 // 250 MB
 	maxChecksumSize    = 256 * 1024        // 256 KB
+	maxUpdateRedirects = 10
 )
+
+var allowedUpdateHosts = map[string]bool{
+	"github.com":                           true,
+	"api.github.com":                       true,
+	"objects.githubusercontent.com":        true,
+	"objects-origin.githubusercontent.com": true,
+	"release-assets.githubusercontent.com": true,
+	"github-releases.githubusercontent.com": true,
+}
 
 var reHex64 = regexp.MustCompile(`(?i)\b([a-f0-9]{64})\b`)
 
@@ -54,9 +67,10 @@ type DownloadProgress struct {
 
 // Checker xử lý kiểm tra, tải và xác thực bản cập nhật từ GitHub Releases.
 type Checker struct {
-	Repo       string
-	APIBaseURL string
-	Client     *http.Client
+	Repo                 string
+	APIBaseURL           string
+	Client               *http.Client
+	allowInsecureForTest bool // chỉ bật trong unit test dùng httptest cục bộ
 }
 
 func NewChecker(repo string) *Checker {
@@ -170,14 +184,22 @@ func (c *Checker) CheckLatest(ctx context.Context, currentVersion string) (Check
 			res.ExpectedSHA256 = h
 		}
 		// Ưu tiên 2: file SHA256SUMS.txt / *.sha256 đính kèm trong Release.
-		if res.ExpectedSHA256 == "" && checksumAsset != nil && checksumAsset.BrowserDownloadURL != "" {
-			if rawSum, err := c.fetchText(ctx, checksumAsset.BrowserDownloadURL, curVer); err == nil {
+		// Chỉ tải file checksum khi thực sự có bản cập nhật mới để tránh lỗi mạng vô ích khi đã ở bản mới nhất.
+		var checksumErr error
+		if res.UpdateAvailable && res.ExpectedSHA256 == "" && checksumAsset != nil && checksumAsset.BrowserDownloadURL != "" {
+			rawSum, err := c.fetchText(ctx, checksumAsset.BrowserDownloadURL, curVer)
+			if err != nil {
+				checksumErr = err
+			} else {
 				res.ExpectedSHA256 = ParseSHA256Text(rawSum, exeAsset.Name)
 			}
 		}
 		// Ưu tiên 3: dòng SHA-256 ghi trong phần ghi chú Release.
 		if res.ExpectedSHA256 == "" && rel.Body != "" {
 			res.ExpectedSHA256 = ParseSHA256Text(rel.Body, exeAsset.Name)
+		}
+		if res.UpdateAvailable && res.ExpectedSHA256 == "" && checksumErr != nil {
+			return res, fmt.Errorf("không tải được file mã kiểm tra %s từ GitHub: %w", checksumAsset.Name, checksumErr)
 		}
 	}
 
@@ -197,14 +219,16 @@ func (c *Checker) DownloadAndVerify(
 	if len(expected) != 64 || !reHex64.MatchString(expected) {
 		return fmt.Errorf("bản phát hành thiếu mã kiểm tra SHA-256 hợp lệ — từ chối tự cập nhật để đảm bảo an toàn")
 	}
-	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(downloadURL)), "https://") &&
-		!strings.HasPrefix(strings.ToLower(strings.TrimSpace(downloadURL)), "http://") {
-		return fmt.Errorf("đường dẫn tải bản cập nhật không hợp lệ")
+	if err := c.validateURL(downloadURL); err != nil {
+		return fmt.Errorf("đường dẫn tải bản cập nhật không hợp lệ: %w", err)
 	}
 
 	_ = os.Remove(destNewExe)
 
-	dlClient := &http.Client{Timeout: 5 * time.Minute}
+	dlClient := &http.Client{
+		Timeout:       5 * time.Minute,
+		CheckRedirect: c.checkRedirect,
+	}
 	if c.Client != nil && c.Client.Transport != nil {
 		dlClient.Transport = c.Client.Transport
 	}
@@ -339,9 +363,40 @@ func SwapExecutables(currentExe, newExe, oldExe string) error {
 }
 
 // RollbackSwap hoàn tác lại bản .old.exe nếu bản mới không thể khởi động được.
+// Tuyệt đối không xóa currentExe trước khi đảm bảo oldExe đã được đưa về vị trí nguyên tử.
 func RollbackSwap(currentExe, oldExe string) error {
-	_ = os.Remove(currentExe)
-	return os.Rename(oldExe, currentExe)
+	if _, err := os.Stat(oldExe); err != nil {
+		return fmt.Errorf("không tìm thấy bản cũ %s để khôi phục: %w", filepath.Base(oldExe), err)
+	}
+
+	// Ưu tiên thay thế nguyên tử bằng MoveFileExW (không cần xóa currentExe trước).
+	if err := paths.ReplaceFileAtomic(oldExe, currentExe); err == nil {
+		return nil
+	}
+
+	// Dự phòng: đổi tên bản lỗi sang .failed.exe trước, đưa bản cũ về vị trí chạy rồi mới xóa .failed.exe.
+	failedExe := filepath.Join(filepath.Dir(currentExe), "MediaVault.failed.exe")
+	_ = os.Remove(failedExe)
+
+	movedCurrent := false
+	if _, err := os.Stat(currentExe); err == nil {
+		if err := os.Rename(currentExe, failedExe); err != nil {
+			return fmt.Errorf("không thể tách bản cập nhật lỗi sang %s: %w", filepath.Base(failedExe), err)
+		}
+		movedCurrent = true
+	}
+
+	if err := os.Rename(oldExe, currentExe); err != nil {
+		if movedCurrent {
+			_ = os.Rename(failedExe, currentExe)
+		}
+		return fmt.Errorf("không thể khôi phục bản cũ %s: %w", filepath.Base(oldExe), err)
+	}
+
+	if movedCurrent {
+		_ = os.Remove(failedExe)
+	}
+	return nil
 }
 
 // LaunchUpdatedExecutable khởi động bản MediaVault.exe mới vừa thay thế,
@@ -357,9 +412,11 @@ func LaunchUpdatedExecutable(exePath string) error {
 func CleanupOldExecutable(exeDir string) error {
 	oldExe := filepath.Join(exeDir, "MediaVault.old.exe")
 	newExe := filepath.Join(exeDir, "MediaVault.new.exe")
+	failedExe := filepath.Join(exeDir, "MediaVault.failed.exe")
 
-	// Dọn file .new.exe bị bỏ dở nếu có.
+	// Dọn file .new.exe / .failed.exe bị bỏ dở nếu có.
 	_ = os.Remove(newExe)
+	_ = os.Remove(failedExe)
 
 	if _, err := os.Stat(oldExe); os.IsNotExist(err) {
 		return nil
@@ -398,36 +455,126 @@ func NormalizeVersion(v string) string {
 	return s
 }
 
-// CompareVersions so sánh 2 chuỗi phiên bản semver (vd "1.0.2" vs "0.9.5").
+// CompareVersions so sánh 2 chuỗi phiên bản SemVer 2.0.0 (vd "1.0.2" vs "0.9.5", "1.0.0" > "1.0.0-beta.1").
 // Trả về >0 nếu a > b, <0 nếu a < b, 0 nếu bằng nhau.
 func CompareVersions(a, b string) int {
-	pa := parseSemverParts(a)
-	pb := parseSemverParts(b)
+	va := parseSemver(a)
+	vb := parseSemver(b)
 	for i := 0; i < 3; i++ {
-		if pa[i] > pb[i] {
+		if va.core[i] > vb.core[i] {
 			return 1
 		}
-		if pa[i] < pb[i] {
+		if va.core[i] < vb.core[i] {
 			return -1
 		}
+	}
+	// Theo SemVer 2.0.0: bản chính thức (không có pre-release) luôn lớn hơn bản pre-release cùng major.minor.patch.
+	if len(va.prerelease) == 0 && len(vb.prerelease) == 0 {
+		return 0
+	}
+	if len(va.prerelease) == 0 {
+		return 1
+	}
+	if len(vb.prerelease) == 0 {
+		return -1
+	}
+
+	n := len(va.prerelease)
+	if len(vb.prerelease) < n {
+		n = len(vb.prerelease)
+	}
+	for i := 0; i < n; i++ {
+		ia := va.prerelease[i]
+		ib := vb.prerelease[i]
+		if ia == ib {
+			continue
+		}
+		isNumA := isAllDigits(ia)
+		isNumB := isAllDigits(ib)
+		switch {
+		case isNumA && isNumB:
+			if cmp := compareNumericStrings(ia, ib); cmp != 0 {
+				return cmp
+			}
+		case isNumA && !isNumB:
+			// SemVer: định danh số luôn nhỏ hơn định danh chữ.
+			return -1
+		case !isNumA && isNumB:
+			return 1
+		default:
+			if ia > ib {
+				return 1
+			}
+			return -1
+		}
+	}
+	if len(va.prerelease) > len(vb.prerelease) {
+		return 1
+	}
+	if len(va.prerelease) < len(vb.prerelease) {
+		return -1
 	}
 	return 0
 }
 
-func parseSemverParts(v string) [3]int {
-	var out [3]int
+type parsedSemver struct {
+	core       [3]int
+	prerelease []string
+}
+
+func parseSemver(v string) parsedSemver {
+	var out parsedSemver
 	clean := NormalizeVersion(v)
-	// Cắt phần hậu tố pre-release hoặc build metadata nếu có (vd "1.0.0-beta.1").
-	if idx := strings.IndexAny(clean, "-+"); idx >= 0 {
+	// Bỏ build metadata (+...) theo chuẩn SemVer.
+	if idx := strings.IndexByte(clean, '+'); idx >= 0 {
 		clean = clean[:idx]
 	}
-	parts := strings.Split(clean, ".")
+	corePart := clean
+	if idx := strings.IndexByte(clean, '-'); idx >= 0 {
+		corePart = clean[:idx]
+		pre := strings.TrimSpace(clean[idx+1:])
+		if pre != "" {
+			out.prerelease = strings.Split(pre, ".")
+		}
+	}
+	parts := strings.Split(corePart, ".")
 	for i := 0; i < len(parts) && i < 3; i++ {
 		if n, err := strconv.Atoi(strings.TrimSpace(parts[i])); err == nil && n >= 0 {
-			out[i] = n
+			out.core[i] = n
 		}
 	}
 	return out
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// compareNumericStrings so sánh 2 chuỗi chữ số không âm có độ dài bất kỳ (tránh tràn int64).
+func compareNumericStrings(a, b string) int {
+	a = strings.TrimLeft(a, "0")
+	b = strings.TrimLeft(b, "0")
+	if len(a) != len(b) {
+		if len(a) > len(b) {
+			return 1
+		}
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	if a < b {
+		return -1
+	}
+	return 0
 }
 
 // ParseSHA256Text trích xuất mã SHA-256 (64 ký tự hex) ứng với targetFileName từ nội dung SHA256SUMS.txt hoặc ghi chú.
@@ -488,14 +635,59 @@ func pickReleaseAssets(assets []githubAsset) (*githubAsset, *githubAsset) {
 	return exeAsset, checksumAsset
 }
 
-func (c *Checker) httpClient() *http.Client {
-	if c.Client != nil {
-		return c.Client
+func (c *Checker) validateURL(rawURL string) error {
+	trimmed := strings.TrimSpace(rawURL)
+	u, err := url.Parse(trimmed)
+	if err != nil || u == nil || u.Host == "" {
+		return fmt.Errorf("URL không hợp lệ")
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	scheme := strings.ToLower(u.Scheme)
+	if c.allowInsecureForTest {
+		if scheme != "http" && scheme != "https" {
+			return fmt.Errorf("giao thức không được hỗ trợ: %q", u.Scheme)
+		}
+		return nil
+	}
+	if scheme != "https" {
+		return fmt.Errorf("chỉ cho phép tải bản cập nhật qua HTTPS")
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		return fmt.Errorf("cổng URL không được phép: %s", port)
+	}
+	host := strings.ToLower(u.Hostname())
+	if !allowedUpdateHosts[host] {
+		return fmt.Errorf("tên miền %q không nằm trong danh sách tin cậy của GitHub", host)
+	}
+	return nil
+}
+
+func (c *Checker) checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxUpdateRedirects {
+		return fmt.Errorf("quá nhiều lần chuyển hướng (tối đa %d)", maxUpdateRedirects)
+	}
+	if req.URL == nil {
+		return fmt.Errorf("URL chuyển hướng không hợp lệ")
+	}
+	return c.validateURL(req.URL.String())
+}
+
+func (c *Checker) httpClient() *http.Client {
+	base := c.Client
+	if base == nil {
+		base = &http.Client{Timeout: 30 * time.Second}
+	}
+	return &http.Client{
+		Transport:     base.Transport,
+		Jar:           base.Jar,
+		Timeout:       base.Timeout,
+		CheckRedirect: c.checkRedirect,
+	}
 }
 
 func (c *Checker) fetchText(ctx context.Context, rawURL, curVer string) (string, error) {
+	if err := c.validateURL(rawURL); err != nil {
+		return "", fmt.Errorf("URL checksum không hợp lệ: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", err

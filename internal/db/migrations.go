@@ -12,7 +12,7 @@ import (
 
 const (
 	// LatestSchemaVersion là phiên bản schema mới nhất mà bản app này hỗ trợ.
-	LatestSchemaVersion = 4
+	LatestSchemaVersion = 6
 	// MaxBackupFiles giới hạn số bản sao lưu an toàn (pre-restore, pre-delete, pre-migrate, pre-optimize)
 	// giữ lại trong data/backups/, tính chung cả nhóm.
 	MaxBackupFiles = 5
@@ -46,6 +46,16 @@ var defaultMigrations = []migrationStep{
 		version: 4,
 		name:    "add_part_tooltip",
 		sql:     schemaV4SQL,
+	},
+	{
+		version: 5,
+		name:    "work_platforms_nocase",
+		sql:     schemaV5SQL,
+	},
+	{
+		version: 6,
+		name:    "work_tags_locked_source_origin",
+		sql:     schemaV6SQL,
 	},
 }
 
@@ -197,6 +207,44 @@ ALTER TABLE work_sources ADD COLUMN chapters INTEGER;
 
 const schemaV4SQL = `
 ALTER TABLE parts ADD COLUMN tooltip TEXT NOT NULL DEFAULT '';
+`
+
+const schemaV5SQL = `
+CREATE TABLE work_platforms_new (
+  work_uuid   TEXT NOT NULL REFERENCES works(uuid) ON DELETE CASCADE,
+  name        TEXT NOT NULL COLLATE NOCASE,
+  from_source INTEGER NOT NULL DEFAULT 0,
+  played      INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (work_uuid, name)
+);
+
+INSERT INTO work_platforms_new (work_uuid, name, from_source, played)
+SELECT
+  work_uuid,
+  MIN(name),
+  MAX(from_source),
+  MAX(played)
+FROM work_platforms
+GROUP BY work_uuid, LOWER(name);
+
+DROP TABLE work_platforms;
+ALTER TABLE work_platforms_new RENAME TO work_platforms;
+`
+
+const schemaV6SQL = `
+CREATE TABLE work_tags_new (
+  work_uuid TEXT NOT NULL REFERENCES works(uuid) ON DELETE CASCADE,
+  tag_id    INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  origin    TEXT NOT NULL CHECK (origin IN ('source','user','locked_source')),
+  PRIMARY KEY (work_uuid, tag_id, origin)
+);
+
+INSERT INTO work_tags_new (work_uuid, tag_id, origin)
+SELECT work_uuid, tag_id, origin
+FROM work_tags;
+
+DROP TABLE work_tags;
+ALTER TABLE work_tags_new RENAME TO work_tags;
 `
 
 func readUserVersion(sqlDB *sql.DB) (int, error) {

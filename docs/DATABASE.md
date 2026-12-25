@@ -1,11 +1,11 @@
-# Database và cấu trúc code (Đã rà theo kết quả Bước 1 — chờ duyệt)
+# Database và cấu trúc code
 
 SQLite qua `modernc.org/sqlite` (thuần Go, không cần GCC).
 Cấu hình kết nối mỗi lần mở:
 - `PRAGMA foreign_keys = ON;`
 - `PRAGMA journal_mode = WAL;`
 - `PRAGMA busy_timeout = 5000;`
-- Quản lý phiên bản schema bằng `PRAGMA user_version` (hiện tại = `4`). Trước khi chạy migration luôn sao lưu `library.db` vào `data/backups/`.
+- Quản lý phiên bản schema bằng `PRAGMA user_version` (hiện tại = `6`). Trước khi chạy migration luôn sao lưu `library.db` vào `data/backups/`.
 - Toàn bộ mốc thời gian lưu dạng ISO 8601 UTC (ví dụ `2026-12-22T15:30:00Z`).
 
 ---
@@ -17,7 +17,7 @@ Cấu hình kết nối mỗi lần mở:
 - **Giá trị hiển thị:** `COALESCE(works.<trường>, work_sources.<trường>)`.
   - Khi tác phẩm có gắn nguồn: cột tương ứng trong `works` khác `NULL` nghĩa là **trường đó đã khóa** (ưu tiên bản sửa của người dùng; làm mới không ghi đè).
   - **Hoàn tác về nguồn (mở khóa):** đặt lại cột trong `works` về `NULL` (với ảnh bìa thì xóa file ảnh sửa tay `<uuid>_user.<ext>`, quay về `<uuid>_source.<ext>`).
-  - **Với `tags`:** khi `works.tags_locked = 0` hiển thị các tag `origin = 'source'`; khi người dùng sửa tag thì đặt `tags_locked = 1` và lưu danh sách tag mới vào `origin = 'user'` (giữ nguyên `origin = 'source'` để hoàn tác offline bất cứ lúc nào). Với tác phẩm nhập tay chưa gắn nguồn thì dùng trực tiếp `origin = 'user'`.
+  - **Với `tags`:** khi `works.tags_locked = 0` hiển thị các tag `origin = 'source'`; khi người dùng giữ/khóa tag khi đổi nguồn hoặc sửa tag nguồn thì đặt `tags_locked = 1` và tách riêng bản sao tag nguồn bị khóa (`origin = 'locked_source'`, schema v6) với tag cá nhân của người dùng (`origin = 'user'`). Nhờ đó khi **Hoàn tác** tag về nguồn (`tags_locked = 0`), hệ thống xóa sạch `locked_source` mà vẫn giữ nguyên toàn bộ tag cá nhân `user` (và không cần mạng). Với tác phẩm nhập tay chưa gắn nguồn thì dùng trực tiếp `origin = 'user'`.
   - **Với `aliases`:** làm mới chỉ cập nhật các dòng `origin = 'source'`, không bao giờ đụng các tên phụ người dùng tự thêm (`origin = 'user'`).
 - **Cập nhật thời gian:**
   - `works.updated_at` chỉ đổi khi **người dùng sửa** (dùng để sắp xếp và gộp dữ liệu).
@@ -83,7 +83,7 @@ CREATE TABLE tags (
 CREATE TABLE work_tags (
   work_uuid TEXT NOT NULL REFERENCES works(uuid) ON DELETE CASCADE,
   tag_id    INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
-  origin    TEXT NOT NULL CHECK (origin IN ('source','user')),
+  origin    TEXT NOT NULL CHECK (origin IN ('source','user','locked_source')), -- schema v6
   PRIMARY KEY (work_uuid, tag_id, origin)
 );
 
@@ -100,7 +100,7 @@ CREATE TABLE parts (                 -- checklist Vol (Manga/Novel) hoặc DLC (
 
 CREATE TABLE work_platforms (        -- chỉ dùng cho Game
   work_uuid   TEXT NOT NULL REFERENCES works(uuid) ON DELETE CASCADE,
-  name        TEXT NOT NULL,
+  name        TEXT NOT NULL COLLATE NOCASE, -- schema v5: chống trùng khác hoa/thường
   from_source INTEGER NOT NULL DEFAULT 0, -- 1 = nguồn báo game phát hành trên máy này
   played      INTEGER NOT NULL DEFAULT 0, -- 1 = người dùng tick đã chơi (làm mới không bao giờ bỏ tick)
   PRIMARY KEY (work_uuid, name)
@@ -175,6 +175,18 @@ CREATE INDEX idx_creators_search       ON creators(search);
 ```
 - Bảng `creators` dùng chung cho *Studio* (Game, Anime) và *Tác giả* (Manga, Novel), giúp bấm xem nhanh các tác phẩm cùng studio/tác giả và giữ nguyên cơ chế khóa/hoàn tác offline giống `work_tags`.
 
+**Migration v3:**
+- Thêm cột `chapters INTEGER` vào `works` và `work_sources` để tách riêng tổng số chương cho Manga/Novel (tham gia đầy đủ vào cơ chế khóa/mở khóa, lọc `HasLockedFields` và `PreviewAttachSource`).
+
+**Migration v4:**
+- Thêm cột `tooltip TEXT NOT NULL DEFAULT ''` vào `parts` để lưu tên đầy đủ của tập (vd tên sách RanobeDB).
+
+**Migration v5:**
+- Xây lại bảng `work_platforms` với `name TEXT NOT NULL COLLATE NOCASE`, tự gộp các dòng trùng khác hoa/thường và giữ lại `MAX(from_source)`, `MAX(played)`.
+
+**Migration v6:**
+- Mở rộng ràng buộc `work_tags.origin` thành `CHECK (origin IN ('source','user','locked_source'))` để tách biệt hoàn toàn tag nguồn bị khóa và tag cá nhân người dùng.
+
 **Đường mở rộng sau này (không làm ở bản này):**
 - Khi cần thêm chấm điểm: tạo bảng `ratings(work_uuid PRIMARY KEY REFERENCES works(uuid) ON DELETE CASCADE, score REAL, updated_at TEXT)` qua migration mới, không phải đụng cấu trúc các bảng cũ.
 
@@ -201,12 +213,13 @@ MediaVault/
 ├── go.mod / go.sum
 ├── docs/                    # tài liệu thiết kế & kế hoạch
 ├── internal/
-│   ├── paths/               # tính đường dẫn data/ theo vị trí file .exe, kiểm tra quyền ghi
-│   ├── config/              # đọc/ghi data/config.json (RAWG API key, theme, màu nhấn)
-│   ├── db/                  # mở SQLite, migration (PRAGMA user_version + tự backup), truy vấn + unit test
-│   ├── sources/             # source.go (interface chung), anilist.go, rawg.go, textutil.go (bỏ dấu, lọc HTML), cover.go
+│   ├── paths/               # tính đường dẫn data/ theo vị trí file .exe, khóa pre-launch single instance, replace nguyên tử
+│   ├── config/              # đọc/ghi data/config.json (RAWG API key, theme, màu nhấn, auto-backup)
+│   ├── covers/              # kiểm tra/tối ưu ảnh bìa (resize, nén JPEG, chặn decompression bomb)
+│   ├── db/                  # mở SQLite, migration (PRAGMA user_version v6 + tự backup), truy vấn + unit test
+│   ├── sources/             # source.go (interface chung), anilist.go, ranobedb.go, rawg.go, cover.go (chống SSRF)
 │   ├── backup/              # xuất/nhập ZIP (VACUUM INTO + manifest.json) & JSON, logic gộp + unit test
-│   └── update/              # kiểm tra GitHub Releases, xác thực SHA-256, đổi .exe an toàn
+│   └── update/              # kiểm tra GitHub Releases, xác thực SHA-256, đổi/rollback .exe an toàn
 └── frontend/
     ├── index.html
     ├── package.json         # Vite + TypeScript thuần (không framework)

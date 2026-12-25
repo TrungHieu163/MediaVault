@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -118,7 +119,7 @@ func PlanMerge(store *db.Store, incoming LibrarySnapshot) (MergePlan, error) {
 	localBySource := make(map[string]SnapshotWork, len(local.Works))
 	for _, w := range local.Works {
 		localByUUID[w.UUID] = w
-		if k := snapshotSourceKey(w.Source); k != "" {
+		if k := snapshotSourceKey(w.Source, w.Category); k != "" {
 			localBySource[k] = w
 		}
 	}
@@ -208,7 +209,7 @@ func ApplyMerge(
 	localBySource := make(map[string]SnapshotWork, len(local.Works))
 	for _, w := range local.Works {
 		localByUUID[w.UUID] = w
-		if k := snapshotSourceKey(w.Source); k != "" {
+		if k := snapshotSourceKey(w.Source, w.Category); k != "" {
 			localBySource[k] = w
 		}
 	}
@@ -226,13 +227,14 @@ func ApplyMerge(
 		activeUUIDs[w.UUID] = true
 	}
 
-	// Chuẩn bị bản ghi công việc với con trỏ ảnh bìa hợp lệ (chỉ giữ tên file nếu file tồn tại trong incomingCoversDir).
+	// Chuẩn bị bản ghi công việc với con trỏ ảnh bìa hợp lệ (chỉ chấp nhận tên phẳng an toàn, nằm gọn trong incomingCoversDir).
 	prepareCovers := func(w SnapshotWork) SnapshotWork {
 		clean := w
 		if clean.CoverFile != nil {
-			name := strings.TrimSpace(*clean.CoverFile)
-			if incomingCoversDir != "" && name != "" && fileExists(filepath.Join(incomingCoversDir, name)) {
-				coversToCopy[name] = true
+			if base, srcPath, ok := safeFlatCoverPath(incomingCoversDir, *clean.CoverFile); ok && fileExists(srcPath) {
+				b := base
+				clean.CoverFile = &b
+				coversToCopy[base] = true
 			} else {
 				clean.CoverFile = nil
 			}
@@ -240,9 +242,10 @@ func ApplyMerge(
 		if clean.Source != nil {
 			srcCopy := *clean.Source
 			if srcCopy.CoverFile != nil {
-				name := strings.TrimSpace(*srcCopy.CoverFile)
-				if incomingCoversDir != "" && name != "" && fileExists(filepath.Join(incomingCoversDir, name)) {
-					coversToCopy[name] = true
+				if base, srcPath, ok := safeFlatCoverPath(incomingCoversDir, *srcCopy.CoverFile); ok && fileExists(srcPath) {
+					b := base
+					srcCopy.CoverFile = &b
+					coversToCopy[base] = true
 				} else {
 					srcCopy.CoverFile = nil
 				}
@@ -317,8 +320,22 @@ func ApplyMerge(
 					prepared.Source.CoverFile = &v
 				}
 			}
+			// Kiểm tra xung đột UNIQUE(source, source_type, source_id) trước khi cập nhật.
+			if err := checkWorkSourceConflictTx(tx, prepared, localWork.UUID, inc.EffectiveTitle()); err != nil {
+				return MergeResult{}, err
+			}
 			if err := replaceSnapshotWorkTx(tx, prepared, localWork.UUID); err != nil {
 				return MergeResult{}, fmt.Errorf("không cập nhật được tác phẩm %q khi gộp: %w", inc.EffectiveTitle(), err)
+			}
+			// Đồng bộ lại localByUUID và localBySource sau khi cập nhật trong tx để tránh khớp nhầm vòng lặp sau.
+			if oldKey := snapshotSourceKey(localWork.Source, localWork.Category); oldKey != "" {
+				delete(localBySource, oldKey)
+			}
+			updatedLocal := prepared
+			updatedLocal.UUID = localWork.UUID
+			localByUUID[localWork.UUID] = updatedLocal
+			if newKey := snapshotSourceKey(updatedLocal.Source, updatedLocal.Category); newKey != "" {
+				localBySource[newKey] = updatedLocal
 			}
 			res.Updated++
 			continue
@@ -334,11 +351,18 @@ func ApplyMerge(
 				return MergeResult{}, err
 			}
 			prepared := prepareCovers(inc)
+			if err := checkWorkSourceConflictTx(tx, prepared, inc.UUID, inc.EffectiveTitle()); err != nil {
+				return MergeResult{}, err
+			}
 			if err := insertSnapshotWorkTx(tx, prepared, inc.UUID); err != nil {
 				return MergeResult{}, fmt.Errorf("không khôi phục được tác phẩm đã xóa %q: %w", inc.EffectiveTitle(), err)
 			}
 			uuidRemap[inc.UUID] = inc.UUID
 			activeUUIDs[inc.UUID] = true
+			localByUUID[inc.UUID] = prepared
+			if newKey := snapshotSourceKey(prepared.Source, prepared.Category); newKey != "" {
+				localBySource[newKey] = prepared
+			}
 			res.RestoredDeleted++
 			res.Added++
 			continue
@@ -346,33 +370,51 @@ func ApplyMerge(
 
 		// Tác phẩm mới hoàn toàn -> thêm vào thư viện.
 		prepared := prepareCovers(inc)
+		if err := checkWorkSourceConflictTx(tx, prepared, inc.UUID, inc.EffectiveTitle()); err != nil {
+			return MergeResult{}, err
+		}
 		if err := insertSnapshotWorkTx(tx, prepared, inc.UUID); err != nil {
 			return MergeResult{}, fmt.Errorf("không thêm được tác phẩm %q khi gộp: %w", inc.EffectiveTitle(), err)
 		}
 		uuidRemap[inc.UUID] = inc.UUID
 		activeUUIDs[inc.UUID] = true
+		localByUUID[inc.UUID] = prepared
+		if newKey := snapshotSourceKey(prepared.Source, prepared.Category); newKey != "" {
+			localBySource[newKey] = prepared
+		}
 		res.Added++
 	}
 
-	// Gộp các nhóm Series (chỉ gắn cho các tác phẩm hiện đang tồn tại và chưa thuộc Series khác).
+	// Gộp các nhóm Series (chỉ gắn cho các tác phẩm hiện đang tồn tại và chưa thuộc Series khác;
+	// không tạo Series rỗng nếu mọi thành viên đều đã thuộc Series khác).
 	for _, ser := range incoming.Series {
 		if strings.TrimSpace(ser.UUID) == "" || strings.TrimSpace(ser.Name) == "" {
 			continue
 		}
-		validMembers := []SnapshotSeriesMember{}
+		eligibleMembers := []SnapshotSeriesMember{}
 		for _, m := range ser.Members {
 			mappedUUID := m.WorkUUID
 			if remapped, ok := uuidRemap[m.WorkUUID]; ok {
 				mappedUUID = remapped
 			}
-			if activeUUIDs[mappedUUID] {
-				validMembers = append(validMembers, SnapshotSeriesMember{
-					WorkUUID: mappedUUID,
-					Role:     m.Role,
-				})
+			if !activeUUIDs[mappedUUID] {
+				continue
 			}
+			var existingSeries string
+			qErr := tx.QueryRow(`SELECT series_uuid FROM series_members WHERE work_uuid = ?`, mappedUUID).Scan(&existingSeries)
+			if qErr == nil && existingSeries != ser.UUID {
+				// Tác phẩm này đã thuộc một Series khác -> bỏ qua để tránh tạo Series rỗng.
+				continue
+			}
+			if qErr != nil && qErr != sql.ErrNoRows {
+				return MergeResult{}, qErr
+			}
+			eligibleMembers = append(eligibleMembers, SnapshotSeriesMember{
+				WorkUUID: mappedUUID,
+				Role:     m.Role,
+			})
 		}
-		if len(validMembers) == 0 {
+		if len(eligibleMembers) == 0 {
 			continue
 		}
 
@@ -383,8 +425,7 @@ func ApplyMerge(
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO series (uuid, name, updated_at) VALUES (?, ?, ?)`, ser.UUID, ser.Name, upd); err != nil {
 			return MergeResult{}, err
 		}
-		for _, m := range validMembers {
-			// Tôn trọng ràng buộc mỗi tác phẩm thuộc tối đa 1 Series (INSERT OR IGNORE).
+		for _, m := range eligibleMembers {
 			if _, err := tx.Exec(`
 				INSERT OR IGNORE INTO series_members (series_uuid, work_uuid, role)
 				VALUES (?, ?, ?)
@@ -416,9 +457,13 @@ func ApplyMerge(
 	if incomingCoversDir != "" && coversDir != "" && len(coversToCopy) > 0 {
 		if err := os.MkdirAll(coversDir, 0o755); err == nil {
 			for name := range coversToCopy {
-				src := filepath.Join(incomingCoversDir, name)
-				dst := filepath.Join(coversDir, name)
-				if err := copyFile(src, dst); err == nil {
+				_, src, okSrc := safeFlatCoverPath(incomingCoversDir, name)
+				_, dst, okDst := safeFlatCoverPath(coversDir, name)
+				if !okSrc || !okDst {
+					res.CoversFailed++
+					continue
+				}
+				if err := copyFileAtomic(src, dst); err == nil {
 					res.CoversRestored++
 				} else {
 					res.CoversFailed++
@@ -433,6 +478,11 @@ func ApplyMerge(
 // RedownloadMissingCovers tải lại ảnh bìa từ work_sources.cover_url cho các tác phẩm chưa có file ảnh cục bộ
 // (hữu ích ngay sau khi khôi phục/gộp từ file JSON khi máy có kết nối mạng). Không đổi works.updated_at.
 func RedownloadMissingCovers(ctx context.Context, store *db.Store, coversDir string) (int, int) {
+	return RedownloadMissingCoversWithClient(ctx, store, coversDir, nil)
+}
+
+// RedownloadMissingCoversWithClient cho phép truyền HTTP client tùy chọn (hữu ích cho unit test).
+func RedownloadMissingCoversWithClient(ctx context.Context, store *db.Store, coversDir string, client *http.Client) (int, int) {
 	if store == nil || coversDir == "" {
 		return 0, 0
 	}
@@ -469,7 +519,7 @@ func RedownloadMissingCovers(ctx context.Context, store *db.Store, coversDir str
 			break
 		}
 		itemCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-		saved, err := sources.DownloadCover(itemCtx, nil, it.coverURL, coversDir, it.workUUID, "source")
+		saved, err := sources.DownloadCover(itemCtx, client, it.coverURL, coversDir, it.workUUID, "source")
 		cancel()
 		if err != nil || saved == "" {
 			failed++
@@ -496,13 +546,44 @@ func normalizeMergeStrategy(raw string) string {
 	}
 }
 
-func snapshotSourceKey(src *SnapshotSource) string {
+func snapshotSourceKey(src *SnapshotSource, fallbackCategory string) string {
 	if src == nil || strings.TrimSpace(src.Source) == "" || strings.TrimSpace(src.SourceID) == "" {
 		return ""
 	}
+	srcType := strings.TrimSpace(src.SourceType)
+	if srcType == "" {
+		srcType = strings.TrimSpace(fallbackCategory)
+	}
 	return strings.ToLower(strings.TrimSpace(src.Source)) + "|" +
-		strings.ToLower(strings.TrimSpace(src.SourceType)) + "|" +
+		strings.ToLower(srcType) + "|" +
 		strings.TrimSpace(src.SourceID)
+}
+
+func checkWorkSourceConflictTx(tx *sql.Tx, w SnapshotWork, targetUUID, title string) error {
+	if w.Source == nil || strings.TrimSpace(w.Source.Source) == "" || strings.TrimSpace(w.Source.SourceID) == "" {
+		return nil
+	}
+	srcName := strings.TrimSpace(w.Source.Source)
+	srcID := strings.TrimSpace(w.Source.SourceID)
+	srcType := strings.TrimSpace(w.Source.SourceType)
+	if srcType == "" {
+		srcType = strings.TrimSpace(w.Category)
+	}
+	var existingOwner string
+	err := tx.QueryRow(`
+		SELECT work_uuid FROM work_sources
+		WHERE source = ? AND source_type = ? AND source_id = ?
+	`, srcName, srcType, srcID).Scan(&existingOwner)
+	if err == nil && existingOwner != targetUUID {
+		return fmt.Errorf(
+			"xung đột nguồn khi gộp %q: nguồn %s #%s đã thuộc về một tác phẩm khác trong thư viện hiện tại",
+			title, srcName, srcID,
+		)
+	}
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	return nil
 }
 
 func matchIncomingWork(
@@ -513,7 +594,7 @@ func matchIncomingWork(
 	if lw, ok := localByUUID[inc.UUID]; ok {
 		return lw, "uuid", true
 	}
-	if k := snapshotSourceKey(inc.Source); k != "" {
+	if k := snapshotSourceKey(inc.Source, inc.Category); k != "" {
 		if lw, ok := localBySource[k]; ok {
 			return lw, "source", true
 		}
@@ -544,6 +625,12 @@ func compareTimestamps(localISO, incomingISO string) string {
 
 func diffSnapshotWorks(a, b SnapshotWork, compareChapters bool) []string {
 	diffs := []string{}
+	if a.Category != b.Category {
+		diffs = append(diffs, "Mục")
+	}
+	if snapshotSourceKey(a.Source, a.Category) != snapshotSourceKey(b.Source, b.Category) {
+		diffs = append(diffs, "Nguồn")
+	}
 	if a.Status != b.Status {
 		diffs = append(diffs, "Trạng thái")
 	}
@@ -553,7 +640,7 @@ func diffSnapshotWorks(a, b SnapshotWork, compareChapters bool) []string {
 	if !equalIntPtrs(a.EffectiveYear(), b.EffectiveYear()) {
 		diffs = append(diffs, "Năm")
 	}
-	if a.Progress != b.Progress || a.ProgressSummary() != b.ProgressSummary() || !equalIntPtrs(a.EffectiveTotal(), b.EffectiveTotal()) {
+	if a.Progress != b.Progress || a.ProgressSummary() != b.ProgressSummary() || !equalIntPtrs(a.EffectiveTotal(), b.EffectiveTotal()) || a.EffectiveUnit() != b.EffectiveUnit() {
 		diffs = append(diffs, "Tiến độ")
 	}
 	if compareChapters && !equalIntPtrs(a.EffectiveChapters(), b.EffectiveChapters()) {
@@ -568,24 +655,56 @@ func diffSnapshotWorks(a, b SnapshotWork, compareChapters bool) []string {
 	if !samePlayedPlatforms(a.Platforms, b.Platforms) {
 		diffs = append(diffs, "Hệ máy")
 	}
-	if !sameUserTags(a.Tags, b.Tags) {
+	if !sameTagsByOrigin(a.Tags, b.Tags, "user") {
 		diffs = append(diffs, "Tag tự thêm")
+	}
+	if !sameCreators(a, b) {
+		diffs = append(diffs, "Studio / Tác giả")
 	}
 	if !sameCover(a, b) {
 		diffs = append(diffs, "Ảnh bìa")
 	}
-	if !sameStrPtrs(a.Description, b.Description) || a.TagsLocked != b.TagsLocked || a.CreatorsLocked != b.CreatorsLocked {
+	if !sameStrPtrs(a.Description, b.Description) || a.TagsLocked != b.TagsLocked || a.CreatorsLocked != b.CreatorsLocked || !sameTagsByOrigin(a.Tags, b.Tags, "locked_source") {
 		diffs = append(diffs, "Thông tin chi tiết")
 	}
-	// Nếu các trường chính giống hệt nhau nhưng updated_at khác biệt thì vẫn báo là khác thời điểm cập nhật.
-	if len(diffs) == 0 && a.UpdatedAt != b.UpdatedAt {
-		if !sameAliases(a.Aliases, b.Aliases) {
-			diffs = append(diffs, "Tên phụ")
-		} else if !sameParts(a.Parts, b.Parts) {
-			diffs = append(diffs, "Danh sách phần/DLC")
-		}
+	if !sameAliases(a.Aliases, b.Aliases) {
+		diffs = append(diffs, "Tên phụ")
+	}
+	if !sameParts(a.Parts, b.Parts) {
+		diffs = append(diffs, "Danh sách phần/DLC")
 	}
 	return diffs
+}
+
+func effectiveCreators(w SnapshotWork) []string {
+	origin := "user"
+	if w.Source != nil && !w.CreatorsLocked {
+		origin = "source"
+	}
+	out := []string{}
+	for _, c := range w.Creators {
+		if c.Origin == origin {
+			if n := strings.ToLower(strings.TrimSpace(c.Name)); n != "" {
+				out = append(out, n)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func sameCreators(a, b SnapshotWork) bool {
+	ca := effectiveCreators(a)
+	cb := effectiveCreators(b)
+	if len(ca) != len(cb) {
+		return false
+	}
+	for i := range ca {
+		if ca[i] != cb[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func ptrTrim(p *string) string {
@@ -629,26 +748,28 @@ func sameCover(a, b SnapshotWork) bool {
 	return false
 }
 
-func sameUserTags(a, b []SnapshotTag) bool {
-	ta := []string{}
+func sameTagsByOrigin(a, b []SnapshotTag, origin string) bool {
+	setA := map[string]bool{}
 	for _, t := range a {
-		if t.Origin == "user" {
-			ta = append(ta, strings.ToLower(strings.TrimSpace(t.Name)))
+		if t.Origin == origin {
+			if n := strings.ToLower(strings.TrimSpace(t.Name)); n != "" {
+				setA[n] = true
+			}
 		}
 	}
-	tb := []string{}
+	setB := map[string]bool{}
 	for _, t := range b {
-		if t.Origin == "user" {
-			tb = append(tb, strings.ToLower(strings.TrimSpace(t.Name)))
+		if t.Origin == origin {
+			if n := strings.ToLower(strings.TrimSpace(t.Name)); n != "" {
+				setB[n] = true
+			}
 		}
 	}
-	if len(ta) != len(tb) {
+	if len(setA) != len(setB) {
 		return false
 	}
-	sort.Strings(ta)
-	sort.Strings(tb)
-	for i := range ta {
-		if ta[i] != tb[i] {
+	for k := range setA {
+		if !setB[k] {
 			return false
 		}
 	}
@@ -714,15 +835,23 @@ func samePlayedPlatforms(a, b []SnapshotPlatform) bool {
 }
 
 func sameAliases(a, b []SnapshotAlias) bool {
-	if len(a) != len(b) {
+	setA := map[string]bool{}
+	for _, x := range a {
+		if n := strings.ToLower(strings.TrimSpace(x.Name)); n != "" {
+			setA[x.Origin+"|"+n] = true
+		}
+	}
+	setB := map[string]bool{}
+	for _, x := range b {
+		if n := strings.ToLower(strings.TrimSpace(x.Name)); n != "" {
+			setB[x.Origin+"|"+n] = true
+		}
+	}
+	if len(setA) != len(setB) {
 		return false
 	}
-	set := map[string]bool{}
-	for _, x := range a {
-		set[x.Origin+"|"+strings.ToLower(x.Name)] = true
-	}
-	for _, x := range b {
-		if !set[x.Origin+"|"+strings.ToLower(x.Name)] {
+	for k := range setA {
+		if !setB[k] {
 			return false
 		}
 	}
@@ -734,7 +863,7 @@ func sameParts(a, b []SnapshotPart) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].Label != b[i].Label || a[i].Done != b[i].Done || a[i].Hidden != b[i].Hidden {
+		if a[i].Label != b[i].Label || strings.TrimSpace(a[i].Tooltip) != strings.TrimSpace(b[i].Tooltip) || a[i].Done != b[i].Done || a[i].Hidden != b[i].Hidden {
 			return false
 		}
 	}
@@ -930,7 +1059,7 @@ func insertSnapshotChildrenTx(tx *sql.Tx, w SnapshotWork, targetUUID string) err
 		if syncedAt == "" {
 			syncedAt = now
 		}
-		srcType := s.SourceType
+		srcType := strings.TrimSpace(s.SourceType)
 		if srcType == "" {
 			srcType = w.Category
 		}
@@ -941,7 +1070,7 @@ func insertSnapshotChildrenTx(tx *sql.Tx, w SnapshotWork, targetUUID string) err
 				site_url, raw_json, synced_at
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`,
-			targetUUID, s.Source, srcType, s.SourceID, sTitle, sTitleSearch,
+			targetUUID, strings.TrimSpace(s.Source), srcType, strings.TrimSpace(s.SourceID), sTitle, sTitleSearch,
 			sYear, sDesc, sCoverFile, sCoverURL, sTotal, sChapters, sUnit,
 			sSiteURL, sRaw, syncedAt,
 		); err != nil {
@@ -967,14 +1096,14 @@ func insertSnapshotChildrenTx(tx *sql.Tx, w SnapshotWork, targetUUID string) err
 		}
 	}
 
-	// 3. tags
+	// 3. tags (hỗ trợ cả origin='source', 'locked_source' và 'user').
 	for _, t := range w.Tags {
 		name := strings.TrimSpace(t.Name)
 		if name == "" {
 			continue
 		}
 		origin := t.Origin
-		if origin != "source" {
+		if origin != "source" && origin != "locked_source" {
 			origin = "user"
 		}
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO tags (name) VALUES (?)`, name); err != nil {
@@ -1049,8 +1178,11 @@ func insertSnapshotChildrenTx(tx *sql.Tx, w SnapshotWork, targetUUID string) err
 			played = 1
 		}
 		if _, err := tx.Exec(`
-			INSERT OR IGNORE INTO work_platforms (work_uuid, name, from_source, played)
+			INSERT INTO work_platforms (work_uuid, name, from_source, played)
 			VALUES (?, ?, ?, ?)
+			ON CONFLICT(work_uuid, name) DO UPDATE SET
+				from_source = MAX(from_source, excluded.from_source),
+				played = MAX(played, excluded.played)
 		`, targetUUID, name, fs, played); err != nil {
 			return err
 		}

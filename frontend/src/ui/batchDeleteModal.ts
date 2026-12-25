@@ -8,6 +8,7 @@ import {
   WorkSummary,
 } from "../api/client";
 import { createIcon, el } from "./dom";
+import { isTopmostModal } from "./modalGuard";
 
 export interface BatchDeleteModalOptions {
   onFinished: (deletedCount: number) => void;
@@ -463,7 +464,7 @@ export function openBatchDeleteModal(opts: BatchDeleteModalOptions): void {
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Escape" && stage !== "deleting") {
+    if (e.key === "Escape" && isTopmostModal(backdrop) && stage !== "deleting") {
       e.preventDefault();
       handleClose();
     }

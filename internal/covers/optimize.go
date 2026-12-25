@@ -2,9 +2,11 @@ package covers
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
+	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
 	"math"
@@ -20,7 +22,46 @@ const (
 	MaxCoverDimension = 600
 	// CoverJPEGQuality là chất lượng nén JPEG (0–100) cho ảnh bìa đã tối ưu.
 	CoverJPEGQuality = 85
+
+	// MaxDecodedDimension và MaxDecodedPixels chống decompression bomb trước khi giải mã toàn bộ ảnh.
+	MaxDecodedDimension = 10000
+	MaxDecodedPixels    = 25_000_000
 )
+
+// ValidateImageBounds kiểm tra header ảnh bằng image.DecodeConfig để chặn decompression bomb
+// (ảnh kích thước pixel quá lớn) và ảnh hỏng/polyglot trước khi giải mã đầy đủ vào RAM.
+func ValidateImageBounds(raw []byte) (image.Config, string, error) {
+	if len(raw) == 0 {
+		return image.Config{}, "", fmt.Errorf("dữ liệu ảnh rỗng")
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return image.Config{}, "", fmt.Errorf("file ảnh không hợp lệ hoặc bị hỏng: %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return image.Config{}, "", fmt.Errorf("kích thước ảnh không hợp lệ (%dx%d)", cfg.Width, cfg.Height)
+	}
+	if cfg.Width > MaxDecodedDimension || cfg.Height > MaxDecodedDimension {
+		return image.Config{}, "", fmt.Errorf("kích thước ảnh quá lớn (%dx%d, tối đa %dx%d)", cfg.Width, cfg.Height, MaxDecodedDimension, MaxDecodedDimension)
+	}
+	if int64(cfg.Width)*int64(cfg.Height) > MaxDecodedPixels {
+		return image.Config{}, "", fmt.Errorf("tổng số điểm ảnh quá lớn (%dx%d vượt quá giới hạn an toàn)", cfg.Width, cfg.Height)
+	}
+	return cfg, format, nil
+}
+
+// ValidateAndDecodeImage kiểm tra kích thước pixel an toàn và xác nhận giải mã được toàn bộ ảnh
+// (từ chối ảnh hỏng/polyglot).
+func ValidateAndDecodeImage(raw []byte) (string, error) {
+	_, format, err := ValidateImageBounds(raw)
+	if err != nil {
+		return "", err
+	}
+	if _, _, err := image.Decode(bytes.NewReader(raw)); err != nil {
+		return "", fmt.Errorf("không giải mã được nội dung ảnh (file có thể bị hỏng): %w", err)
+	}
+	return format, nil
+}
 
 // darkBackdrop là màu nền tối (#141416, khớp --bg-main) phủ dưới ảnh có nền trong suốt trước khi lưu JPEG.
 var darkBackdrop = color.RGBA{R: 0x14, G: 0x14, B: 0x16, A: 0xFF}
@@ -38,6 +79,10 @@ func OptimizeImage(raw []byte, origExt string) ([]byte, string, bool) {
 	// Giữ nguyên ảnh GIF (có thể là ảnh động).
 	if strings.EqualFold(strings.TrimSpace(origExt), ".gif") || http.DetectContentType(raw) == "image/gif" {
 		return raw, ".gif", false
+	}
+
+	if _, _, err := ValidateImageBounds(raw); err != nil {
+		return raw, origExt, false
 	}
 
 	src, format, err := image.Decode(bytes.NewReader(raw))

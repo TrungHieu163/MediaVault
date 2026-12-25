@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"mediavault/internal/covers"
+	"mediavault/internal/paths"
 )
 
 const (
@@ -70,6 +71,15 @@ func saveBase64Cover(coversDir, workUUID, suffix, dataURL string) (string, error
 		return "", nil
 	}
 
+	cleanUUID, err := validateFlatSegment("workUUID", workUUID)
+	if err != nil {
+		return "", err
+	}
+	cleanSuffix, err := validateFlatSegment("suffix", suffix)
+	if err != nil {
+		return "", err
+	}
+
 	// Tách phần header "data:image/...;base64," nếu có.
 	payload := dataURL
 	if idx := strings.Index(dataURL, ","); idx >= 0 {
@@ -98,6 +108,11 @@ func saveBase64Cover(coversDir, workUUID, suffix, dataURL string) (string, error
 		return "", fmt.Errorf("chỉ hỗ trợ ảnh PNG, JPEG, WebP hoặc GIF (nhận được: %s)", mime)
 	}
 
+	// Kiểm tra kích thước pixel (chống decompression bomb) và xác nhận giải mã được ảnh hợp lệ.
+	if _, err := covers.ValidateAndDecodeImage(raw); err != nil {
+		return "", fmt.Errorf("ảnh bìa không hợp lệ: %w", err)
+	}
+
 	// Thu nhỏ cạnh dài tối đa 600px, nén JPEG chất lượng 85 (chỉ dùng nếu nhỏ hơn file gốc; GIF giữ nguyên).
 	raw, ext, _ = covers.OptimizeImage(raw, ext)
 
@@ -105,12 +120,61 @@ func saveBase64Cover(coversDir, workUUID, suffix, dataURL string) (string, error
 		return "", fmt.Errorf("không thể tạo thư mục ảnh bìa: %w", err)
 	}
 
-	filename := fmt.Sprintf("%s_%s%s", workUUID, suffix, ext)
-	dest := filepath.Join(coversDir, filename)
-	if err := os.WriteFile(dest, raw, 0o644); err != nil {
+	filename := fmt.Sprintf("%s_%s%s", cleanUUID, cleanSuffix, ext)
+	if filepath.Base(filename) != filename || strings.ContainsAny(filename, `/\`) {
+		return "", fmt.Errorf("tên file ảnh bìa không hợp lệ")
+	}
+	absCoversDir, err := filepath.Abs(coversDir)
+	if err != nil {
+		return "", fmt.Errorf("không xác định được thư mục ảnh bìa: %w", err)
+	}
+	dest, err := filepath.Abs(filepath.Join(absCoversDir, filename))
+	if err != nil {
+		return "", fmt.Errorf("không xác định được đường dẫn ảnh bìa: %w", err)
+	}
+	rel, err := filepath.Rel(absCoversDir, dest)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || strings.ContainsAny(rel, `/\`) {
+		return "", fmt.Errorf("đường dẫn ảnh bìa nằm ngoài thư mục covers")
+	}
+
+	tmp, err := os.CreateTemp(absCoversDir, ".mv-usercover-*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("không thể tạo file tạm cho ảnh bìa: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
 		return "", fmt.Errorf("không thể lưu file ảnh bìa: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("không thể đồng bộ file ảnh bìa: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", fmt.Errorf("không thể đóng file ảnh bìa tạm: %w", err)
+	}
+	if err := paths.ReplaceFileAtomic(tmpPath, dest); err != nil {
+		return "", fmt.Errorf("không thể lưu file ảnh bìa: %w", err)
+	}
+	cleanup = false
 	return filename, nil
+}
+
+func validateFlatSegment(label, raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "." || s == ".." ||
+		strings.Contains(s, "..") ||
+		strings.ContainsAny(s, `/\:`) ||
+		strings.ContainsRune(s, 0) {
+		return "", fmt.Errorf("%s không hợp lệ cho tên file ảnh bìa", label)
+	}
+	return s, nil
 }
 
 func extensionForImageMIME(mime string) (string, bool) {

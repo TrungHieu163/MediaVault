@@ -44,15 +44,37 @@ const STATUS_ORDER: Record<string, number> = {
   dropped: 3,
 };
 
-function progressSortValue(w: WorkSummary): number {
+function progressMetrics(w: WorkSummary): {
+  hasTotal: boolean;
+  done: number;
+  total: number;
+} {
   if (w.partsTotal > 0) {
-    return w.partsDone / w.partsTotal + w.partsDone * 0.0001;
+    return { hasTotal: true, done: Math.max(0, w.partsDone), total: w.partsTotal };
   }
   if (w.total && w.total > 0) {
-    return w.progress / w.total + w.progress * 0.0001;
+    return { hasTotal: true, done: Math.max(0, w.progress), total: w.total };
   }
-  if (w.progress > 0) {
-    return w.progress * 0.001;
+  return { hasTotal: false, done: Math.max(0, w.progress), total: 0 };
+}
+
+function progressSortValue(w: WorkSummary): number {
+  const { hasTotal, done, total } = progressMetrics(w);
+  if (hasTotal) {
+    const ratio = Math.min(1, done / total);
+    if (ratio >= 1) {
+      // Hoàn thành 100% luôn nằm trong [2, 3), vượt trên mọi tác phẩm chưa hoàn thành hoặc không có tổng.
+      return 2 + done / (done + 1_000_000);
+    }
+    if (done > 0) {
+      // Đang tiến độ có tổng: nằm chặt trong (1, 2) theo đúng tỷ lệ phần trăm.
+      return 1 + ratio;
+    }
+    return 0;
+  }
+  if (done > 0) {
+    // Có tiến độ nhưng chưa có tổng: nằm chặt trong (0, 1), không bao giờ vượt qua tỷ lệ có tổng.
+    return done / (done + 1_000_000);
   }
   return -1;
 }
@@ -77,9 +99,13 @@ export function sortWorksForListView(
       case "status":
         cmp = (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9);
         break;
-      case "progress":
+      case "progress": {
         cmp = progressSortValue(a) - progressSortValue(b);
+        if (cmp === 0) {
+          cmp = progressMetrics(a).done - progressMetrics(b).done;
+        }
         break;
+      }
       case "year":
         cmp = (a.year ?? -1) - (b.year ?? -1);
         break;

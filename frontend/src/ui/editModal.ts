@@ -192,15 +192,16 @@ export function openEditModal(opts: EditModalOptions): void {
 
   const chapGroup = el("div", "field");
   chapGroup.hidden = !showChap;
-  const chapLbl = el("label", "field-label", "Số chap");
-  chapLbl.htmlFor = "mv-edit-chapters";
   const chapInput = el("input", "input input-mono");
   chapInput.id = "mv-edit-chapters";
   chapInput.type = "number";
   chapInput.min = "1";
   chapInput.max = "99999";
   if (work.chapters) chapInput.value = String(work.chapters);
-  chapGroup.append(chapLbl, chapInput);
+  chapGroup.append(
+    createFieldLabel("Số chap", "chapters", "mv-edit-chapters"),
+    chapInput
+  );
 
   rowMeta.append(statusGroup, yearGroup, totalGroup, chapGroup);
 
@@ -339,6 +340,7 @@ export function openEditModal(opts: EditModalOptions): void {
   });
 
   const onPaste = async (e: ClipboardEvent) => {
+    if (!isTopmostModal(backdrop)) return;
     const items = e.clipboardData?.items;
     if (!items) return;
     for (const item of Array.from(items)) {
@@ -387,13 +389,18 @@ export function openEditModal(opts: EditModalOptions): void {
     cancelLabel: "Tiếp tục sửa",
   });
 
+  let saving = false;
+  let closed = false;
+
   const requestClose = () => {
+    if (saving) return;
     void guardClose(cleanup);
   };
 
   const unbindBackdrop = bindBackdropOutsideClose(backdrop, requestClose);
 
   const cleanup = () => {
+    closed = true;
     unbindBackdrop();
     window.removeEventListener("paste", onPaste);
     window.removeEventListener("keydown", onKeyDown);
@@ -414,6 +421,7 @@ export function openEditModal(opts: EditModalOptions): void {
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (saving || closed) return;
     errorBanner.hidden = true;
 
     const title = titleInput.value.trim();
@@ -490,7 +498,10 @@ export function openEditModal(opts: EditModalOptions): void {
       }
     }
 
+    saving = true;
     submitBtn.disabled = true;
+    cancelBtn.disabled = true;
+    closeBtn.disabled = true;
     submitBtn.textContent = "Đang lưu...";
     try {
       const updated = await api.updateWork({
@@ -508,13 +519,19 @@ export function openEditModal(opts: EditModalOptions): void {
         creators,
         platforms,
       });
+      saving = false;
+      if (closed) return;
       cleanup();
       opts.onUpdated(updated);
     } catch (err) {
+      saving = false;
+      if (closed) return;
       errorBanner.textContent =
         err instanceof Error ? err.message : "Không thể cập nhật tác phẩm.";
       errorBanner.hidden = false;
       submitBtn.disabled = false;
+      cancelBtn.disabled = false;
+      closeBtn.disabled = false;
       submitBtn.textContent = "Lưu thay đổi";
     }
   });

@@ -147,8 +147,8 @@ func (a *App) beginBatchTask() (context.Context, func(), error) {
 }
 
 func (a *App) emitBatchProgress(ev BatchProgressEvent) {
-	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "batch:progress", ev)
+	if appCtx := a.getCtx(); appCtx != nil {
+		runtime.EventsEmit(appCtx, "batch:progress", ev)
 	}
 }
 
@@ -361,10 +361,6 @@ func (a *App) BatchCommitAdd(req BatchCommitRequest) (BatchCommitResult, error) 
 	}
 
 	var lastSourceCallAt time.Time
-	sourceName := "anilist"
-	if req.Category == "game" {
-		sourceName = "rawg"
-	}
 
 	for i, row := range req.Rows {
 		if ctx.Err() != nil {
@@ -372,9 +368,9 @@ func (a *App) BatchCommitAdd(req BatchCommitRequest) (BatchCommitResult, error) 
 			break
 		}
 
-		cat := strings.TrimSpace(row.Category)
+		cat := strings.ToLower(strings.TrimSpace(row.Category))
 		if cat == "" {
-			cat = req.Category
+			cat = strings.ToLower(strings.TrimSpace(req.Category))
 		}
 		displayTitle := strings.TrimSpace(row.Title)
 		if displayTitle == "" {
@@ -413,11 +409,13 @@ func (a *App) BatchCommitAdd(req BatchCommitRequest) (BatchCommitResult, error) 
 				Failed:    res.Failed,
 			})
 
-			detail, addErr := a.store.CreateManualWork(db.CreateManualWorkInput{
-				Category:  cat,
-				Status:    row.Status,
-				Title:     displayTitle,
-				Platforms: row.PlayedPlatforms,
+			detail, addErr := withStoreVal(a, func(store *db.Store) (db.WorkDetail, error) {
+				return store.CreateManualWork(db.CreateManualWorkInput{
+					Category:  cat,
+					Status:    row.Status,
+					Title:     displayTitle,
+					Platforms: row.PlayedPlatforms,
+				})
 			})
 			if addErr != nil {
 				res.Failed++
@@ -432,7 +430,9 @@ func (a *App) BatchCommitAdd(req BatchCommitRequest) (BatchCommitResult, error) 
 				var markErr error
 				if req.MarkCompletedFull && row.Status == "completed" && cat != "game" {
 					var marked db.WorkDetail
-					marked, markErr = a.store.MarkWorkProgressComplete(detail.UUID)
+					marked, markErr = withStoreVal(a, func(store *db.Store) (db.WorkDetail, error) {
+						return store.MarkWorkProgressComplete(detail.UUID)
+					})
 					if markErr == nil {
 						detail = marked
 					}
@@ -452,9 +452,13 @@ func (a *App) BatchCommitAdd(req BatchCommitRequest) (BatchCommitResult, error) 
 			}
 
 		case "source":
-			rowSource := strings.TrimSpace(row.Source)
+			rowSource := strings.ToLower(strings.TrimSpace(row.Source))
 			if rowSource == "" {
-				rowSource = sourceName
+				if cat == "game" {
+					rowSource = "rawg"
+				} else {
+					rowSource = "anilist"
+				}
 			}
 
 			if !a.waitForBatchRateLimit(ctx, rowSource, lastSourceCallAt, "commit", i, len(req.Rows), displayTitle, res.Added, res.Skipped, res.Failed) {
@@ -516,25 +520,15 @@ func (a *App) BatchCommitAdd(req BatchCommitRequest) (BatchCommitResult, error) 
 
 			lastSourceCallAt = time.Now()
 
-			if ctx.Err() != nil {
-				res.Canceled = true
-				break
-			}
-
-			if addErr != nil {
-				res.Failed++
-				res.Items = append(res.Items, BatchCommitItemResult{
-					Index:   row.Index,
-					Query:   row.Query,
-					Title:   displayTitle,
-					Outcome: "failed",
-					Error:   addErr.Error(),
-				})
-			} else {
+			// Nếu đã thêm thành công vào DB (addErr == nil), phải hoàn tất MarkWorkProgressComplete
+			// và ghi nhận vào res.Items TRƯỚC khi kiểm tra ctx.Err() để thoát vòng lặp.
+			if addErr == nil {
 				var markErr error
 				if req.MarkCompletedFull && row.Status == "completed" && cat != "game" {
 					var marked db.WorkDetail
-					marked, markErr = a.store.MarkWorkProgressComplete(detail.UUID)
+					marked, markErr = withStoreVal(a, func(store *db.Store) (db.WorkDetail, error) {
+						return store.MarkWorkProgressComplete(detail.UUID)
+					})
 					if markErr == nil {
 						detail = marked
 					}
@@ -551,6 +545,21 @@ func (a *App) BatchCommitAdd(req BatchCommitRequest) (BatchCommitResult, error) 
 					itemRes.Error = fmt.Sprintf("Đã thêm nhưng không đánh dấu tiến độ hết được: %v", markErr)
 				}
 				res.Items = append(res.Items, itemRes)
+				if ctx.Err() != nil {
+					res.Canceled = true
+				}
+			} else if ctx.Err() != nil {
+				res.Canceled = true
+				break
+			} else {
+				res.Failed++
+				res.Items = append(res.Items, BatchCommitItemResult{
+					Index:   row.Index,
+					Query:   row.Query,
+					Title:   displayTitle,
+					Outcome: "failed",
+					Error:   addErr.Error(),
+				})
 			}
 
 		default:

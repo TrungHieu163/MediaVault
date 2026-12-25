@@ -50,6 +50,7 @@ func newBatchTestApp(t *testing.T, anilistEndpoint string) *App {
 	t.Cleanup(func() { _ = store.Close() })
 
 	app := NewApp(appPaths, store, "test", 2)
+	app.coverClient = &http.Client{Timeout: 5 * time.Second}
 	if anilistEndpoint != "" {
 		app.anilist = &sources.AniListAdapter{
 			Endpoint: anilistEndpoint,
@@ -548,5 +549,85 @@ func TestBatchCommitAdd_ReportsMarkWorkProgressCompleteError(t *testing.T) {
 		!strings.Contains(res.Items[0].Error, "Đã thêm nhưng không đánh dấu tiến độ hết được") ||
 		!strings.Contains(res.Items[0].Error, "simulated progress update error") {
 		t.Fatalf("expected added item with warning message, got %+v", res.Items)
+	}
+}
+
+func TestBatchCommitAdd_CancelRightAfterDBInsertStillMarksCompleteAndRecords(t *testing.T) {
+	withZeroBatchGaps(t)
+
+	var app *App
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"Media": map[string]any{
+					"id":       153518 + int(n),
+					"type":     "ANIME",
+					"format":   "TV",
+					"siteUrl":  "https://anilist.co/anime/153519",
+					"title":    map[string]any{"romaji": fmt.Sprintf("Anime %d", n)},
+					"episodes": 12,
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	app = newBatchTestApp(t, srv.URL)
+	// Gắn trigger SQLite để kích hoạt CancelBatchAdd ngay sau khi INSERT works dòng 1 hoàn tất -> mô phỏng hủy sát nút.
+	// Cách đơn giản hơn: hủy ngay sau khi đọc response ở HTTP handler (vẫn kịp ghi DB vì CreateWorkFromSource không dùng ctx).
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"Media": map[string]any{
+					"id":       200000 + int(n),
+					"type":     "ANIME",
+					"format":   "TV",
+					"siteUrl":  "https://anilist.co/anime/200001",
+					"title":    map[string]any{"romaji": "Race Cancel Anime"},
+					"episodes": 12,
+				},
+			},
+		})
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		if n == 1 {
+			// Gọi hủy ngay sau khi gửi xong HTTP response cho dòng 1.
+			go func() {
+				time.Sleep(1 * time.Millisecond)
+				app.CancelBatchAdd()
+			}()
+		}
+	}))
+	defer srv2.Close()
+	app.anilist = &sources.AniListAdapter{
+		Endpoint: srv2.URL,
+		Client:   srv2.Client(),
+	}
+
+	res, err := app.BatchCommitAdd(BatchCommitRequest{
+		Category:          "anime",
+		MarkCompletedFull: true,
+		Rows: []BatchCommitRow{
+			{Index: 0, Query: "First", Action: "source", Category: "anime", Status: "completed", Source: "anilist", SourceID: "200001"},
+			{Index: 1, Query: "Second", Action: "source", Category: "anime", Status: "completed", Source: "anilist", SourceID: "200002"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BatchCommitAdd failed: %v", err)
+	}
+
+	// Nếu dòng 1 đã được ghi vào DB thì res.Added PHẢI ghi nhận nó và tiến độ PHẢI được đánh dấu 12/12!
+	works, _ := app.store.ListWorks("anime", "all", "")
+	if len(works) != res.Added {
+		t.Fatalf("DB has %d works but BatchCommitResult reported Added=%d (items=%+v)", len(works), res.Added, res.Items)
+	}
+	for _, w := range works {
+		if w.Progress != 12 {
+			t.Errorf("expected work %q marked complete (12/12), got %d", w.Title, w.Progress)
+		}
 	}
 }

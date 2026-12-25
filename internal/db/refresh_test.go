@@ -322,3 +322,628 @@ func TestRefreshWorkSourcePreservesLocksUpdatedAtDonePartsAndPlayedPlatforms(t *
 		t.Fatalf("parts state mismatch after refresh: %+v", refreshed.Parts)
 	}
 }
+
+func TestChaptersLockUnlockFilterAttachAndIncrementCap(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(filepath.Join(dir, "library.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	chap50 := 50
+	created, err := store.CreateWorkFromSource(CreateFromSourceInput{
+		Category:   "manga",
+		Status:     "active",
+		Source:     "anilist",
+		SourceType: "manga",
+		SourceID:   "77701",
+		Title:      "Chapter Cap Manga",
+		Chapters:   &chap50,
+		Unit:       "chapter",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Khóa trường chapters qua UpdateWork -> phải xuất hiện trong LockedFields và HasLockedFields.
+	chap120 := 120
+	updated, _, err := store.UpdateWork(UpdateWorkInput{
+		UUID:        created.UUID,
+		Status:      "active",
+		Title:       "Chapter Cap Manga",
+		Chapters:    &chap120,
+		CoverAction: "keep",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundChapLock := false
+	for _, lf := range updated.LockedFields {
+		if lf.Field == "chapters" {
+			foundChapLock = true
+		}
+	}
+	if !foundChapLock {
+		t.Fatalf("expected 'chapters' in LockedFields, got %+v", updated.LockedFields)
+	}
+	locked, err := store.QueryWorks(ListWorksFilter{HasLockedFields: true})
+	if err != nil || len(locked) != 1 || locked[0].UUID != created.UUID {
+		t.Fatalf("expected HasLockedFields to match chapters lock, got %+v (err=%v)", locked, err)
+	}
+
+	// UnlockWorkField("chapters") -> hoàn tác về 50 chương của nguồn.
+	unlocked, _, err := store.UnlockWorkField(created.UUID, "chapters")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unlocked.Chapters == nil || *unlocked.Chapters != 50 {
+		t.Fatalf("expected chapters reverted to 50, got %v", unlocked.Chapters)
+	}
+
+	// IncrementWorkProgress ở chế độ chapter phải bị chặn khi đạt trần detail.Chapters (50).
+	if _, err := store.SetWorkProgress(created.UUID, 50, "chapter"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.IncrementWorkProgress(created.UUID); err == nil {
+		t.Fatalf("expected IncrementWorkProgress to cap at detail.Chapters=50")
+	}
+
+	// AttachSourceToWork phải xóa works.chapters trừ khi keep["chapters"] = true.
+	if _, err := store.SetWorkTotalChapters(created.UUID, 200); err != nil {
+		t.Fatal(err)
+	}
+	chap80 := 80
+	reattached, _, err := store.AttachSourceToWork(AttachSourceInput{
+		WorkUUID:   created.UUID,
+		Source:     "anilist",
+		SourceType: "manga",
+		SourceID:   "77702",
+		Title:      "Chapter Cap Manga v2",
+		Chapters:   &chap80,
+		Unit:       "chapter",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reattached.Chapters == nil || *reattached.Chapters != 80 {
+		t.Fatalf("expected AttachSourceToWork to clear works.chapters and use source chapters=80, got %v", reattached.Chapters)
+	}
+}
+
+func TestUnlockTagsPreservesUserTagsAndUpdateWorkEdgeCases(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(filepath.Join(dir, "library.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	vol5 := 5
+	created, err := store.CreateWorkFromSource(CreateFromSourceInput{
+		Category:   "novel",
+		Status:     "active",
+		Source:     "anilist",
+		SourceType: "novel",
+		SourceID:   "88801",
+		Title:      "Novel Edge",
+		CoverFile:  "orig_src.jpg",
+		Total:      &vol5,
+		Unit:       "volume",
+		Tags:       []string{"Fantasy"},
+		Aliases:    []string{"Alt One"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Thêm user tag -> cập nhật updated_at.
+	beforeTagUpd := created.UpdatedAt
+	time.Sleep(1100 * time.Millisecond)
+	if _, err := store.AddWorkUserTag(created.UUID, "Yêu thích"); err != nil {
+		t.Fatal(err)
+	}
+	afterAddTag, _ := store.GetWorkDetail(created.UUID)
+	if afterAddTag.UpdatedAt == beforeTagUpd {
+		t.Fatalf("expected AddWorkUserTag to update works.updated_at")
+	}
+
+	// Khóa tags rồi mở khóa tags -> KHÔNG được xóa tag cá nhân "Yêu thích"!
+	if _, err := store.DB().Exec(`UPDATE works SET tags_locked = 1 WHERE uuid = ?`, created.UUID); err != nil {
+		t.Fatal(err)
+	}
+	unlocked, _, err := store.UnlockWorkField(created.UUID, "tags")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundUserTag := false
+	for _, ut := range unlocked.UserTags {
+		if ut == "Yêu thích" {
+			foundUserTag = true
+		}
+	}
+	if !foundUserTag {
+		t.Fatalf("UnlockWorkField(tags) must preserve user tag 'Yêu thích', got %+v", unlocked.UserTags)
+	}
+
+	// UpdateWork với CoverAction="replace" và CoverFile rỗng -> phải báo lỗi và giữ nguyên ảnh bìa.
+	if _, _, err := store.UpdateWork(UpdateWorkInput{
+		UUID:        created.UUID,
+		Status:      "active",
+		Title:       "Novel Edge",
+		CoverAction: "replace",
+		CoverFile:   "   ",
+	}); err == nil {
+		t.Fatalf("expected error when CoverAction=replace with empty CoverFile")
+	}
+	stillHasCover, _ := store.GetWorkDetail(created.UUID)
+	if stillHasCover.CoverFile != "orig_src.jpg" {
+		t.Fatalf("expected original cover preserved, got %q", stillHasCover.CoverFile)
+	}
+
+	// Chuyển works.unit sang 'chapter', rồi sửa Title mà vẫn truyền Total=5 (bằng nguồn) -> phải giữ works.unit='chapter'.
+	if _, err := store.SetWorkProgress(created.UUID, 10, "chapter"); err != nil {
+		t.Fatal(err)
+	}
+	edited, _, err := store.UpdateWork(UpdateWorkInput{
+		UUID:        created.UUID,
+		Status:      "active",
+		Title:       "Novel Edge Edited",
+		Total:       &vol5,
+		CoverAction: "keep",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edited.Unit != "chapter" {
+		t.Fatalf("expected works.unit='chapter' preserved after editing sourced novel without changing Total, got %q", edited.Unit)
+	}
+}
+
+func TestWorkPlatformsCaseInsensitiveAndAttachKeepTotalCover(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(filepath.Join(dir, "library.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// 1. Game platforms: "PC" và "pc" không bao giờ được tạo thành 2 dòng trùng.
+	g, err := store.CreateWorkFromSource(CreateFromSourceInput{
+		Category:        "game",
+		Status:          "active",
+		Source:          "rawg",
+		SourceType:      "game",
+		SourceID:        "90123",
+		Title:           "Case Platform Game",
+		Platforms:       []string{"PC"},
+		PlayedPlatforms: []string{"pc"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g.Platforms) != 1 || !g.Platforms[0].Played || !g.Platforms[0].FromSource {
+		t.Fatalf("expected single merged PC platform (played=true, fromSource=true), got %+v", g.Platforms)
+	}
+	if _, err := store.ToggleWorkPlatform(g.UUID, "pc", false); err != nil {
+		t.Fatal(err)
+	}
+	afterToggle, _ := store.GetWorkDetail(g.UUID)
+	if len(afterToggle.Platforms) != 1 || afterToggle.Platforms[0].Played {
+		t.Fatalf("expected PC toggled off case-insensitively, got %+v", afterToggle.Platforms)
+	}
+
+	// 2. AttachSourceToWork: keep["total"] không ghi đè parts, keep["cover"] đưa newCoverFile vào oldCoversToRemove.
+	vol3 := 3
+	n, err := store.CreateManualWork(CreateManualWorkInput{
+		Category:  "novel",
+		Status:    "active",
+		Title:     "Keep Total Novel",
+		Total:     &vol3,
+		CoverFile: "my_custom.jpg",
+		Aliases:   []string{"Shared Alias"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vol10 := 10
+	attached, oldCovers, err := store.AttachSourceToWork(AttachSourceInput{
+		WorkUUID:   n.UUID,
+		Source:     "anilist",
+		SourceType: "novel",
+		SourceID:   "90124",
+		Title:      "Keep Total Novel",
+		Total:      &vol10,
+		Unit:       "volume",
+		CoverFile:  "downloaded_unused.jpg",
+		Aliases:    []string{"shared alias", "New Source Alias"},
+		KeepFields: []string{"total", "cover"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(attached.Parts) != 3 {
+		t.Fatalf("expected keep[total] to preserve 3 parts instead of overwriting with 10, got %d", len(attached.Parts))
+	}
+	foundCleanup := false
+	for _, c := range oldCovers {
+		if c == "downloaded_unused.jpg" {
+			foundCleanup = true
+		}
+	}
+	if !foundCleanup {
+		t.Fatalf("expected downloaded_unused.jpg returned in oldCoversToRemove when keep[cover]=true, got %v", oldCovers)
+	}
+	// Alias "Shared Alias" (user) không được bị trùng với "shared alias" (source).
+	aliasCount := 0
+	for _, al := range attached.Aliases {
+		if al.Name == "Shared Alias" || al.Name == "shared alias" {
+			aliasCount++
+		}
+	}
+	if aliasCount != 1 {
+		t.Fatalf("expected no duplicate alias across user and source, got %+v", attached.Aliases)
+	}
+}
+
+func TestRefreshWorkSourceDeduplicatesPartsAndAliases(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(filepath.Join(dir, "library.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	created, err := store.CreateWorkFromSource(CreateFromSourceInput{
+		Category:   "novel",
+		Status:     "active",
+		Source:     "ranobedb",
+		SourceType: "novel",
+		SourceID:   "3344",
+		Title:      "Dedup Novel",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Thêm alias user "My Alias".
+	if _, _, err := store.UpdateWork(UpdateWorkInput{
+		UUID:        created.UUID,
+		Status:      "active",
+		Title:       "Dedup Novel",
+		CoverAction: "keep",
+		Aliases:     []string{"My Alias"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	refreshed, _, err := store.RefreshWorkSource(RefreshSourceInput{
+		WorkUUID: created.UUID,
+		Title:    "Dedup Novel",
+		Aliases:  []string{"my alias", "Official Alias"},
+		Parts: []SourcePartInput{
+			{SourcePartID: "rdb-book-1", Label: "Vol 1"},
+			{SourcePartID: "rdb-book-1", Label: "Vol 1 Duplicate"},
+			{SourcePartID: "rdb-book-2", Label: "Vol 2"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refreshed.Parts) != 2 {
+		t.Fatalf("expected duplicate SourcePartID skipped (2 parts), got %+v", refreshed.Parts)
+	}
+	if len(refreshed.Aliases) != 2 {
+		t.Fatalf("expected 2 unique aliases (no dup across user/source), got %+v", refreshed.Aliases)
+	}
+}
+
+func TestSetWorkTotalChaptersDoesNotFalseLockWhenMatchingSource(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(filepath.Join(dir, "library.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	ch100 := 100
+	created, err := store.CreateWorkFromSource(CreateFromSourceInput{
+		Category:   "manga",
+		Status:     "active",
+		Source:     "anilist",
+		SourceType: "manga",
+		SourceID:   "77701",
+		Title:      "Chapter Lock Test",
+		Chapters:   &ch100,
+		Unit:       "chapter",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Đặt tổng số chap trùng giá trị nguồn (100) -> không được khóa "chapters".
+	res, err := store.SetWorkTotalChapters(created.UUID, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, lf := range res.Detail.LockedFields {
+		if lf.Field == "chapters" {
+			t.Fatalf("SetWorkTotalChapters matching source chapters should not lock chapters, got %+v", res.Detail.LockedFields)
+		}
+	}
+
+	// Đặt khác nguồn (120) -> phải khóa "chapters".
+	res, err = store.SetWorkTotalChapters(created.UUID, 120)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockedChap := false
+	for _, lf := range res.Detail.LockedFields {
+		if lf.Field == "chapters" {
+			lockedChap = true
+		}
+	}
+	if !lockedChap || res.Detail.Chapters == nil || *res.Detail.Chapters != 120 {
+		t.Fatalf("expected chapters locked at 120, got chapters=%v locked=%+v", res.Detail.Chapters, res.Detail.LockedFields)
+	}
+
+	// Đặt lại bằng giá trị nguồn (100) -> phải tự mở khóa "chapters" (ghi NULL).
+	res, err = store.SetWorkTotalChapters(created.UUID, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, lf := range res.Detail.LockedFields {
+		if lf.Field == "chapters" {
+			t.Fatalf("setting chapters back to source value should unlock chapters, got %+v", res.Detail.LockedFields)
+		}
+	}
+}
+
+func TestAttachSourceSwitchKeepTotalClearsOldSourcePartIDThenUnlockAndRefresh(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(filepath.Join(dir, "library.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	vol2 := 2
+	created, err := store.CreateWorkFromSource(CreateFromSourceInput{
+		Category:   "novel",
+		Status:     "active",
+		Source:     "ranobedb",
+		SourceType: "novel",
+		SourceID:   "88801",
+		Title:      "Switch Keep Total Novel",
+		Total:      &vol2,
+		Unit:       "volume",
+		Parts: []SourcePartInput{
+			{SourcePartID: "rdb-book-101", Label: "Vol 1"},
+			{SourcePartID: "rdb-book-102", Label: "Vol 2"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ToggleWorkPart(created.UUID, created.Parts[0].UUID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Đổi từ RanobeDB -> AniList (4 vol) nhưng tick giữ "total" (keep["total"]=true).
+	vol4 := 4
+	switched, _, err := store.AttachSourceToWork(AttachSourceInput{
+		WorkUUID:   created.UUID,
+		Source:     "anilist",
+		SourceType: "novel",
+		SourceID:   "99901",
+		Title:      "Switch Keep Total Novel",
+		Total:      &vol4,
+		Unit:       "volume",
+		KeepFields: []string{"total"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(switched.Parts) != 2 {
+		t.Fatalf("expected 2 preserved parts when keep[total]=true, got %d", len(switched.Parts))
+	}
+	for _, p := range switched.Parts {
+		if p.SourcePartID != "" {
+			t.Fatalf("expected old rdb-book-* source_part_id cleared to empty on source switch, got %+v", p)
+		}
+	}
+
+	// Mở khóa "total" -> phải sinh đủ Vol 1..4 mà không bị kẹt bởi rdb-book-* cũ và giữ nguyên Vol 1 đã tick.
+	unlocked, _, err := store.UnlockWorkField(created.UUID, "total")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unlocked.Parts) != 4 {
+		t.Fatalf("expected 4 vols after UnlockWorkField(total), got %+v", unlocked.Parts)
+	}
+	if !unlocked.Parts[0].Done {
+		t.Fatalf("expected Vol 1 done state preserved after unlock")
+	}
+
+	// Refresh AniList lên 5 vol -> phải khớp đúng Vol 1..4 và thêm Vol 5, không tạo trùng!
+	vol5 := 5
+	refreshed, _, err := store.RefreshWorkSource(RefreshSourceInput{
+		WorkUUID: created.UUID,
+		Title:    "Switch Keep Total Novel",
+		Total:    &vol5,
+		Unit:     "volume",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refreshed.Parts) != 5 {
+		t.Fatalf("expected 5 unique vols after refresh without duplicates, got %+v", refreshed.Parts)
+	}
+	if !refreshed.Parts[0].Done {
+		t.Fatalf("expected Vol 1 still done after refresh")
+	}
+}
+
+func TestLockedSourceTagsSeparatedFromUserTagsInQueryAndUnlock(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(filepath.Join(dir, "library.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	created, err := store.CreateWorkFromSource(CreateFromSourceInput{
+		Category:   "novel",
+		Status:     "active",
+		Source:     "anilist",
+		SourceType: "novel",
+		SourceID:   "77702",
+		Title:      "Locked Tags Novel",
+		Tags:       []string{"Fantasy", "Mystery"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddWorkUserTag(created.UUID, "MyPersonalTag"); err != nil {
+		t.Fatal(err)
+	}
+
+	switched, _, err := store.AttachSourceToWork(AttachSourceInput{
+		WorkUUID:   created.UUID,
+		Source:     "ranobedb",
+		SourceType: "novel",
+		SourceID:   "77703",
+		Title:      "Locked Tags Novel",
+		Tags:       []string{"Action", "Sci-Fi"},
+		KeepFields: []string{"tags"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(switched.Tags) != 2 || len(switched.UserTags) != 1 || switched.UserTags[0] != "MyPersonalTag" {
+		t.Fatalf("expected Tags=[Fantasy Mystery] and UserTags=[MyPersonalTag], got Tags=%v UserTags=%v", switched.Tags, switched.UserTags)
+	}
+
+	// Bộ lọc theo tag vẫn tìm thấy tag nguồn bị khóa ("Mystery") và FilterOptions cũng có.
+	found, err := store.QueryWorks(ListWorksFilter{Category: "all", Status: "all", Tags: []string{"Mystery"}})
+	if err != nil || len(found) != 1 {
+		t.Fatalf("expected QueryWorks to match locked_source tag Mystery, got len=%d err=%v", len(found), err)
+	}
+
+	// UnlockWorkField("tags") phải khôi phục tag nguồn mới và giữ nguyên UserTags, không sót tag nguồn cũ.
+	unlocked, _, err := store.UnlockWorkField(created.UUID, "tags")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unlocked.Tags) != 2 || unlocked.Tags[0] != "Action" || unlocked.Tags[1] != "Sci-Fi" {
+		t.Fatalf("expected unlocked Tags=[Action Sci-Fi], got %v", unlocked.Tags)
+	}
+	if len(unlocked.UserTags) != 1 || unlocked.UserTags[0] != "MyPersonalTag" {
+		t.Fatalf("expected UserTags strictly [MyPersonalTag] after unlock, got %v", unlocked.UserTags)
+	}
+}
+
+func TestAttachManualAndSameSourceSwitchToRanobeDBKeepTotalNoDuplicateVols(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(filepath.Join(dir, "library.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Case 1: Tác phẩm thủ công (có vol-1..vol-2) -> gắn RanobeDB với keep["total"] -> Unlock -> Refresh không nhân đôi Vol.
+	vol2 := 2
+	manual, err := store.CreateManualWork(CreateManualWorkInput{
+		Category: "novel",
+		Status:   "active",
+		Title:    "Manual To RanobeDB",
+		Total:    &vol2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ToggleWorkPart(manual.UUID, manual.Parts[0].UUID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	vol4 := 4
+	attached, _, err := store.AttachSourceToWork(AttachSourceInput{
+		WorkUUID:   manual.UUID,
+		Source:     "ranobedb",
+		SourceType: "novel",
+		SourceID:   "88001",
+		Title:      "Manual To RanobeDB",
+		Total:      &vol4,
+		Unit:       "volume",
+		Parts: []SourcePartInput{
+			{SourcePartID: "rdb-book-1", Label: "Vol 1"},
+			{SourcePartID: "rdb-book-2", Label: "Vol 2"},
+			{SourcePartID: "rdb-book-3", Label: "Vol 3"},
+			{SourcePartID: "rdb-book-4", Label: "Side Story"},
+		},
+		KeepFields: []string{"total"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range attached.Parts {
+		if p.SourcePartID != "" {
+			t.Fatalf("expected manual vol-* source_part_id cleared on attach to ranobedb, got %+v", p)
+		}
+	}
+
+	// UnlockWorkField("total") trên RanobeDB KHÔNG được tự sinh vol-3/vol-4 giả.
+	unlocked, _, err := store.UnlockWorkField(manual.UUID, "total")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unlocked.Parts) != 2 {
+		t.Fatalf("expected UnlockWorkField(total) on ranobedb not to synthesize fake vol-* parts, got %+v", unlocked.Parts)
+	}
+
+	// Refresh RanobeDB -> phải khớp Vol 1..2 đã có và thêm Vol 3 + Side Story, tổng đúng 4 mục không trùng.
+	refreshed, _, err := store.RefreshWorkSource(RefreshSourceInput{
+		WorkUUID: manual.UUID,
+		Title:    "Manual To RanobeDB",
+		Total:    &vol4,
+		Unit:     "volume",
+		Parts: []SourcePartInput{
+			{SourcePartID: "rdb-book-1", Label: "Vol 1"},
+			{SourcePartID: "rdb-book-2", Label: "Vol 2"},
+			{SourcePartID: "rdb-book-3", Label: "Vol 3"},
+			{SourcePartID: "rdb-book-4", Label: "Side Story"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refreshed.Parts) != 4 {
+		t.Fatalf("expected 4 unique parts after refresh, got %+v", refreshed.Parts)
+	}
+	if !refreshed.Parts[0].Done {
+		t.Fatalf("expected Vol 1 done preserved")
+	}
+
+	// Case 2: Đổi giữa 2 series cùng nguồn RanobeDB (#88001 -> #88002) với keep["total"] -> xóa rdb-book-* cũ.
+	switchedSame, _, err := store.AttachSourceToWork(AttachSourceInput{
+		WorkUUID:   manual.UUID,
+		Source:     "ranobedb",
+		SourceType: "novel",
+		SourceID:   "88002",
+		Title:      "Other RanobeDB Series",
+		Total:      &vol2,
+		Unit:       "volume",
+		Parts: []SourcePartInput{
+			{SourcePartID: "rdb-book-901", Label: "Vol 1"},
+			{SourcePartID: "rdb-book-902", Label: "Vol 2"},
+		},
+		KeepFields: []string{"total"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range switchedSame.Parts {
+		if p.SourcePartID != "" {
+			t.Fatalf("expected old rdb-book-* cleared when switching to different RanobeDB SourceID, got %+v", p)
+		}
+	}
+}

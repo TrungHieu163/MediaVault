@@ -11,7 +11,7 @@ import (
 
 // LockedFieldInfo mô tả một trường đang bị khóa (đã sửa tay đè lên dữ liệu nguồn).
 type LockedFieldInfo struct {
-	Field         string `json:"field"`         // "title" | "year" | "total" | "description" | "cover" | "creators" | "tags"
+	Field         string `json:"field"`         // "title" | "year" | "total" | "chapters" | "description" | "cover" | "creators" | "tags"
 	SourcePreview string `json:"sourcePreview"` // bản xem trước ngắn của dữ liệu gốc từ nguồn
 }
 
@@ -90,26 +90,26 @@ func truncatePreview(s string, maxRunes int) string {
 func (s *Store) listLockedFields(workUUID, category string) ([]LockedFieldInfo, error) {
 	var (
 		wTitle, wDesc, wCover        sql.NullString
-		wYear, wTotal                sql.NullInt64
+		wYear, wTotal, wChapters     sql.NullInt64
 		tagsLocked, creatorsLocked   int
 		wsTitle, wsDesc, wsCover     sql.NullString
 		wsCoverURL                   sql.NullString
-		wsYear, wsTotal              sql.NullInt64
+		wsYear, wsTotal, wsChapters  sql.NullInt64
 		wsUnit                       sql.NullString
 	)
 
 	err := s.sqlDB.QueryRow(`
 		SELECT
-			w.title, w.year, w.description, w.cover_file, w.total,
+			w.title, w.year, w.description, w.cover_file, w.total, w.chapters,
 			w.tags_locked, w.creators_locked,
-			ws.title, ws.year, ws.description, ws.cover_file, ws.cover_url, ws.total, ws.unit
+			ws.title, ws.year, ws.description, ws.cover_file, ws.cover_url, ws.total, ws.chapters, ws.unit
 		FROM works w
 		JOIN work_sources ws ON ws.work_uuid = w.uuid
 		WHERE w.uuid = ?
 	`, workUUID).Scan(
-		&wTitle, &wYear, &wDesc, &wCover, &wTotal,
+		&wTitle, &wYear, &wDesc, &wCover, &wTotal, &wChapters,
 		&tagsLocked, &creatorsLocked,
-		&wsTitle, &wsYear, &wsDesc, &wsCover, &wsCoverURL, &wsTotal, &wsUnit,
+		&wsTitle, &wsYear, &wsDesc, &wsCover, &wsCoverURL, &wsTotal, &wsChapters, &wsUnit,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -157,6 +157,16 @@ func (s *Store) listLockedFields(workUUID, category string) ([]LockedFieldInfo, 
 			SourcePreview: prev,
 		})
 	}
+	if wChapters.Valid {
+		prev := "Chưa rõ"
+		if wsChapters.Valid {
+			prev = fmt.Sprintf("%d chương", wsChapters.Int64)
+		}
+		out = append(out, LockedFieldInfo{
+			Field:         "chapters",
+			SourcePreview: prev,
+		})
+	}
 	if wDesc.Valid {
 		out = append(out, LockedFieldInfo{
 			Field:         "description",
@@ -183,15 +193,21 @@ func (s *Store) listLockedFields(workUUID, category string) ([]LockedFieldInfo, 
 			WHERE wc.work_uuid = ? AND wc.origin = 'source'
 			ORDER BY cr.name COLLATE NOCASE ASC
 		`, workUUID)
-		if err == nil {
-			for rows.Next() {
-				var name string
-				if rows.Scan(&name) == nil {
-					names = append(names, name)
-				}
-			}
-			rows.Close()
+		if err != nil {
+			return nil, fmt.Errorf("không đọc được studio/tác giả gốc từ nguồn: %w", err)
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				return nil, err
+			}
+			names = append(names, name)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		_ = rows.Close()
 		out = append(out, LockedFieldInfo{
 			Field:         "creators",
 			SourcePreview: truncatePreview(strings.Join(names, ", "), 50),
@@ -199,7 +215,9 @@ func (s *Store) listLockedFields(workUUID, category string) ([]LockedFieldInfo, 
 	}
 	if tagsLocked == 1 {
 		var cnt int
-		_ = s.sqlDB.QueryRow(`SELECT COUNT(*) FROM work_tags WHERE work_uuid = ? AND origin = 'source'`, workUUID).Scan(&cnt)
+		if err := s.sqlDB.QueryRow(`SELECT COUNT(*) FROM work_tags WHERE work_uuid = ? AND origin = 'source'`, workUUID).Scan(&cnt); err != nil {
+			return nil, err
+		}
 		prev := "Không có tag từ nguồn"
 		if cnt > 0 {
 			prev = fmt.Sprintf("%d tag từ nguồn", cnt)
@@ -429,11 +447,31 @@ func (s *Store) RefreshWorkSource(in RefreshSourceInput) (WorkDetail, []string, 
 		return WorkDetail{}, nil, fmt.Errorf("không thể cập nhật dữ liệu gốc từ nguồn: %w", err)
 	}
 
-	// 2. Tên phụ từ nguồn: chỉ thay origin='source', giữ nguyên toàn bộ origin='user'.
+	// 2. Tên phụ từ nguồn: chỉ thay origin='source', giữ nguyên toàn bộ origin='user' và tránh chèn trùng với tên phụ user đã có.
 	if _, err := tx.Exec(`DELETE FROM aliases WHERE work_uuid = ? AND origin = 'source'`, in.WorkUUID); err != nil {
 		return WorkDetail{}, nil, err
 	}
 	seenAliases := map[string]bool{}
+	uaRows, err := tx.Query(`SELECT name FROM aliases WHERE work_uuid = ? AND origin = 'user'`, in.WorkUUID)
+	if err != nil {
+		return WorkDetail{}, nil, err
+	}
+	for uaRows.Next() {
+		var uName string
+		if err := uaRows.Scan(&uName); err != nil {
+			_ = uaRows.Close()
+			return WorkDetail{}, nil, err
+		}
+		if k := strings.ToLower(strings.TrimSpace(uName)); k != "" {
+			seenAliases[k] = true
+		}
+	}
+	if err := uaRows.Err(); err != nil {
+		_ = uaRows.Close()
+		return WorkDetail{}, nil, err
+	}
+	_ = uaRows.Close()
+
 	for _, raw := range in.Aliases {
 		alias := strings.TrimSpace(raw)
 		if alias == "" {
@@ -549,28 +587,34 @@ func (s *Store) RefreshWorkSource(in RefreshSourceInput) (WorkDetail, []string, 
 	}
 	for pRows.Next() {
 		var row existingPartRow
-		if pRows.Scan(&row.uuid, &row.label, &row.spid, &row.pos, &row.done, &row.hidden) == nil {
-			existingOrdered = append(existingOrdered, row)
-			if row.spid != "" {
-				existingBySPID[row.spid] = row
-			} else if category == "manga" || category == "novel" {
-				// Cho cả dòng đã ẩn (hidden=1) tham gia khớp để tránh làm mới tạo lại Vol trùng;
-				// ưu tiên dòng chưa ẩn (hidden=0) nếu cùng số Vol / nhãn.
-				if volNum, ok := ExtractVolumeNumber("", row.label); ok {
-					prev, exists := unclaimedByVol[volNum]
-					if !exists || (prev.hidden == 1 && row.hidden == 0) {
-						unclaimedByVol[volNum] = row
-					}
-				} else if lk := strings.ToLower(strings.TrimSpace(row.label)); lk != "" {
-					prev, exists := unclaimedByLabel[lk]
-					if !exists || (prev.hidden == 1 && row.hidden == 0) {
-						unclaimedByLabel[lk] = row
-					}
+		if err := pRows.Scan(&row.uuid, &row.label, &row.spid, &row.pos, &row.done, &row.hidden); err != nil {
+			_ = pRows.Close()
+			return WorkDetail{}, nil, err
+		}
+		existingOrdered = append(existingOrdered, row)
+		if row.spid != "" {
+			existingBySPID[row.spid] = row
+		} else if category == "manga" || category == "novel" {
+			// Cho cả dòng đã ẩn (hidden=1) tham gia khớp để tránh làm mới tạo lại Vol trùng;
+			// ưu tiên dòng chưa ẩn (hidden=0) nếu cùng số Vol / nhãn.
+			if volNum, ok := ExtractVolumeNumber("", row.label); ok {
+				prev, exists := unclaimedByVol[volNum]
+				if !exists || (prev.hidden == 1 && row.hidden == 0) {
+					unclaimedByVol[volNum] = row
+				}
+			} else if lk := strings.ToLower(strings.TrimSpace(row.label)); lk != "" {
+				prev, exists := unclaimedByLabel[lk]
+				if !exists || (prev.hidden == 1 && row.hidden == 0) {
+					unclaimedByLabel[lk] = row
 				}
 			}
 		}
 	}
-	pRows.Close()
+	if err := pRows.Err(); err != nil {
+		_ = pRows.Close()
+		return WorkDetail{}, nil, err
+	}
+	_ = pRows.Close()
 
 	// Helper tìm mục cũ (source_part_id = NULL) khớp theo số Vol hoặc theo nhãn ngoại truyện.
 	findUnclaimedPart := func(spid, label string) (existingPartRow, bool) {
@@ -604,6 +648,7 @@ func (s *Store) RefreshWorkSource(in RefreshSourceInput) (WorkDetail, []string, 
 
 	if len(incomingParts) > 0 {
 		placedUUIDs := map[string]bool{}
+		seenIncomingSPID := map[string]bool{}
 		nextPos := 0
 
 		for _, p := range incomingParts {
@@ -612,6 +657,13 @@ func (s *Store) RefreshWorkSource(in RefreshSourceInput) (WorkDetail, []string, 
 			tooltip := strings.TrimSpace(p.Tooltip)
 			if label == "" {
 				continue
+			}
+			// Chống trùng SourcePartID trong cùng một payload từ nguồn.
+			if spid != "" {
+				if seenIncomingSPID[spid] {
+					continue
+				}
+				seenIncomingSPID[spid] = true
 			}
 			nextPos++
 
@@ -734,6 +786,7 @@ func (s *Store) UnlockWorkField(workUUID, field string) (WorkDetail, []string, e
 		srcCoverURL  sql.NullString
 		srcTotal     sql.NullInt64
 		srcUnit      sql.NullString
+		srcSource    sql.NullString
 	)
 	err := s.sqlDB.QueryRow(`
 		SELECT
@@ -742,11 +795,12 @@ func (s *Store) UnlockWorkField(workUUID, field string) (WorkDetail, []string, e
 			ws.cover_file,
 			ws.cover_url,
 			ws.total,
-			ws.unit
+			ws.unit,
+			ws.source
 		FROM works w
 		JOIN work_sources ws ON ws.work_uuid = w.uuid
 		WHERE w.uuid = ?
-	`, workUUID).Scan(&category, &oldUserCover, &srcCover, &srcCoverURL, &srcTotal, &srcUnit)
+	`, workUUID).Scan(&category, &oldUserCover, &srcCover, &srcCoverURL, &srcTotal, &srcUnit, &srcSource)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return WorkDetail{}, nil, fmt.Errorf("chỉ có thể hoàn tác về nguồn cho tác phẩm đã gắn nguồn")
@@ -774,13 +828,15 @@ func (s *Store) UnlockWorkField(workUUID, field string) (WorkDetail, []string, e
 		_, err = tx.Exec(`UPDATE works SET description = NULL, updated_at = ? WHERE uuid = ?`, now, workUUID)
 	case "total":
 		_, err = tx.Exec(`UPDATE works SET total = NULL, unit = NULL, updated_at = ? WHERE uuid = ?`, now, workUUID)
-		if err == nil && (category == "manga" || category == "novel") && srcUnit.String == "volume" && srcTotal.Valid && srcTotal.Int64 > 0 {
+		if err == nil && (category == "manga" || category == "novel") && srcUnit.String == "volume" && srcTotal.Valid && srcTotal.Int64 > 0 && !strings.EqualFold(strings.TrimSpace(srcSource.String), "ranobedb") {
 			var hasExplicitSourceParts int
 			_ = tx.QueryRow(`SELECT COUNT(*) FROM parts WHERE work_uuid = ? AND source_part_id LIKE 'rdb-book-%'`, workUUID).Scan(&hasExplicitSourceParts)
 			if hasExplicitSourceParts == 0 {
 				err = syncVolumeChecklistTx(tx, workUUID, int(srcTotal.Int64))
 			}
 		}
+	case "chapters":
+		_, err = tx.Exec(`UPDATE works SET chapters = NULL, updated_at = ? WHERE uuid = ?`, now, workUUID)
 	case "cover":
 		// Không bao giờ xóa ảnh riêng của người dùng nếu nguồn có ảnh (cover_url) nhưng chưa có file cục bộ thay thế.
 		if (!srcCover.Valid || strings.TrimSpace(srcCover.String) == "") &&
@@ -797,9 +853,11 @@ func (s *Store) UnlockWorkField(workUUID, field string) (WorkDetail, []string, e
 			_, err = tx.Exec(`DELETE FROM work_creators WHERE work_uuid = ? AND origin = 'user'`, workUUID)
 		}
 	case "tags":
+		// Mở khóa tags_locked và chỉ xóa các tag nguồn cũ bị khóa (origin='locked_source');
+		// tuyệt đối KHÔNG xóa tag cá nhân (origin='user') của người dùng.
 		_, err = tx.Exec(`UPDATE works SET tags_locked = 0, updated_at = ? WHERE uuid = ?`, now, workUUID)
 		if err == nil {
-			_, err = tx.Exec(`DELETE FROM work_tags WHERE work_uuid = ? AND origin = 'user'`, workUUID)
+			_, err = tx.Exec(`DELETE FROM work_tags WHERE work_uuid = ? AND origin = 'locked_source'`, workUUID)
 		}
 	default:
 		return WorkDetail{}, nil, fmt.Errorf("trường không hợp lệ để hoàn tác: %q", field)
@@ -858,6 +916,7 @@ func (s *Store) CleanupShadowedSourceCovers() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	type pair struct {
 		workUUID string
 		file     string
@@ -865,14 +924,15 @@ func (s *Store) CleanupShadowedSourceCovers() ([]string, error) {
 	var targets []pair
 	for rows.Next() {
 		var p pair
-		if rows.Scan(&p.workUUID, &p.file) == nil {
-			targets = append(targets, p)
+		if err := rows.Scan(&p.workUUID, &p.file); err != nil {
+			return nil, err
 		}
+		targets = append(targets, p)
 	}
-	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	_ = rows.Close()
 	if len(targets) == 0 {
 		return nil, nil
 	}

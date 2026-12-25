@@ -5,9 +5,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"mediavault/internal/db"
+	"mediavault/internal/paths"
 )
+
+// orphanGracePeriod bảo vệ các ảnh mới được thêm trong lúc (hoặc ngay trước khi) chạy tối ưu
+// khỏi bị dọn nhầm như file mồ côi.
+const orphanGracePeriod = 2 * time.Minute
 
 // OptimizeSummary tóm tắt kết quả một lần nén toàn bộ ảnh bìa đang có trong thư viện.
 type OptimizeSummary struct {
@@ -49,10 +55,12 @@ func OptimizeExistingLibrary(store *db.Store, coversDir string, createBackup fun
 		return OptimizeSummary{}, err
 	}
 
+	startedAt := time.Now()
 	summary := OptimizeSummary{
 		BackupPath:   backupPath,
 		TotalChecked: len(refList),
 	}
+	replacedOldNames := make(map[string]bool)
 
 	for _, oldName := range refList {
 		oldPath := filepath.Join(coversDir, oldName)
@@ -72,6 +80,14 @@ func OptimizeExistingLibrary(store *db.Store, coversDir string, createBackup fun
 
 		base := strings.TrimSuffix(oldName, origExt)
 		newName := base + newExt
+		sameTarget := strings.EqualFold(newName, oldName)
+		if sameTarget {
+			// Giữ đúng tên cũ nếu chỉ khác hoa/thường trên Windows (cùng 1 file vật lý).
+			newName = oldName
+		} else {
+			// Nếu file đích đã tồn tại (khác tên gốc), sinh tên không trùng để tuyệt đối không ghi đè ảnh khác.
+			newName = pickNonCollidingName(coversDir, base, newExt)
+		}
 		newPath := filepath.Join(coversDir, newName)
 
 		if err := writeCoverAtomic(coversDir, newPath, optBytes); err != nil {
@@ -80,13 +96,14 @@ func OptimizeExistingLibrary(store *db.Store, coversDir string, createBackup fun
 			continue
 		}
 
-		if newName != oldName {
+		if !sameTarget {
 			if err := renameCoverRefInDB(store, oldName, newName); err != nil {
 				// Cập nhật DB lỗi -> xóa file mới vừa ghi để giữ nguyên trạng thái cũ.
 				_ = os.Remove(newPath)
 				summary.Errors++
 				continue
 			}
+			replacedOldNames[strings.ToLower(oldName)] = true
 		}
 
 		summary.Optimized++
@@ -94,23 +111,49 @@ func OptimizeExistingLibrary(store *db.Store, coversDir string, createBackup fun
 	}
 
 	// Dọn các file không còn được tham chiếu trong works.cover_file hoặc work_sources.cover_file
-	// (bao gồm cả file .png/.webp cũ vừa đổi sang .jpg và các file mồ côi cũ).
+	// (bao gồm file .png/.webp cũ vừa đổi sang .jpg và các file mồ côi cũ).
+	// Bỏ qua các file không nằm trong danh sách vừa thay thế mà có ModTime mới (tránh xóa nhầm ảnh vừa thêm).
 	finalRefs, err := listReferencedCoverFiles(store)
 	if err == nil {
 		refSet := make(map[string]bool, len(finalRefs))
 		for _, name := range finalRefs {
 			refSet[strings.ToLower(name)] = true
 		}
+		orphanCutoff := startedAt.Add(-orphanGracePeriod)
 		for _, diskName := range listFlatCoverFiles(coversDir) {
-			if !refSet[strings.ToLower(diskName)] {
-				if rmErr := os.Remove(filepath.Join(coversDir, diskName)); rmErr == nil {
-					summary.RemovedOrphans++
+			low := strings.ToLower(diskName)
+			if refSet[low] {
+				continue
+			}
+			diskPath := filepath.Join(coversDir, diskName)
+			if !replacedOldNames[low] {
+				if info, statErr := os.Stat(diskPath); statErr == nil {
+					if info.ModTime().After(orphanCutoff) {
+						continue
+					}
 				}
+			}
+			if rmErr := os.Remove(diskPath); rmErr == nil {
+				summary.RemovedOrphans++
 			}
 		}
 	}
 
 	return summary, nil
+}
+
+func pickNonCollidingName(coversDir, base, ext string) string {
+	candidate := base + ext
+	if _, err := os.Stat(filepath.Join(coversDir, candidate)); os.IsNotExist(err) {
+		return candidate
+	}
+	for i := 1; i <= 10000; i++ {
+		cand := fmt.Sprintf("%s_opt_%d%s", base, i, ext)
+		if _, err := os.Stat(filepath.Join(coversDir, cand)); os.IsNotExist(err) {
+			return cand
+		}
+	}
+	return fmt.Sprintf("%s_opt_%d%s", base, time.Now().UnixNano(), ext)
 }
 
 func listReferencedCoverFiles(store *db.Store) ([]string, error) {
@@ -206,16 +249,8 @@ func writeCoverAtomic(dir, destPath string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, destPath); err != nil {
-		// Trên Windows, os.Rename lỗi nếu destPath đã tồn tại -> xóa bản cũ rồi rename lại.
-		if _, statErr := os.Stat(destPath); statErr == nil {
-			_ = os.Remove(destPath)
-			if err2 := os.Rename(tmpPath, destPath); err2 != nil {
-				return err2
-			}
-		} else {
-			return err
-		}
+	if err := paths.ReplaceFileAtomic(tmpPath, destPath); err != nil {
+		return err
 	}
 	cleanup = false
 	return nil

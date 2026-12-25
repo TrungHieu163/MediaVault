@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRAWGMissingKeyReturnsClearError(t *testing.T) {
@@ -321,5 +322,81 @@ func TestRAWGPaginationForAdditionsAndSeriesAndRedactsKeyInStoredData(t *testing
 	}
 	if strings.Contains(netErr.Error(), secret) || strings.Contains(netErr.Error(), "SECRET_RAWG_KEY") {
 		t.Fatalf("RAWG API key leaked into network error: %v", netErr)
+	}
+}
+
+func TestRAWG429RateLimitContextErrorsAndIDValidation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/games":
+			w.Header().Set("Retry-After", "25")
+			w.WriteHeader(http.StatusTooManyRequests)
+		case "/games/10":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":0,"name":"Invalid Zero ID"}`))
+		default:
+			time.Sleep(200 * time.Millisecond)
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	secret := "MY_RAWG_SECRET_429"
+	adapter := &RAWGAdapter{BaseURL: srv.URL, APIKey: secret, Client: srv.Client()}
+
+	// 1. HTTP 429 trả *RateLimitError với RetryAfter = 25s.
+	_, err := adapter.Search(context.Background(), "game", "Elden")
+	var rlErr *RateLimitError
+	if !errors.As(err, &rlErr) || rlErr.RetryAfter != 25*time.Second {
+		t.Fatalf("expected *RateLimitError(25s), got %v", err)
+	}
+
+	// 2. Context canceled phải được giữ nguyên qua errors.Is và không lộ API key.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = adapter.Search(cctx, "game", "Elden")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled preserved, got %v", err)
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("API key leaked on cancel error: %v", err)
+	}
+
+	// 3. GetDetail với ID <= 0 trong JSON trả lỗi.
+	if _, err := adapter.GetDetail(context.Background(), "game", "10"); err == nil {
+		t.Fatalf("expected error when RAWG detail response has id <= 0")
+	}
+
+	// 4. rawgSiteURL escape các ký tự đặc biệt trong slug.
+	if got := rawgSiteURL("game name/foo", 1); got != "https://rawg.io/games/game%20name%2Ffoo" {
+		t.Fatalf("unexpected escaped rawgSiteURL: %q", got)
+	}
+}
+
+func TestRAWGReadBodyCancelPreservesContextErrorWithoutKeyLeak(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"results": [`))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		// Giữ kết nối mở tới khi client hủy context giữa lúc đọc body.
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	secret := "MY_RAWG_SECRET_BODY_CANCEL"
+	adapter := &RAWGAdapter{BaseURL: srv.URL, APIKey: secret, Client: srv.Client()}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+
+	_, err := adapter.Search(ctx, "game", "SlowBody")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded preserved on body read error, got %v", err)
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("API key leaked on body read error: %v", err)
 	}
 }

@@ -223,6 +223,7 @@ func buildWorksWhereAndOrder(f ListWorksFilter) (string, []any, string, error) {
 				OR w.description IS NOT NULL
 				OR w.cover_file IS NOT NULL
 				OR w.total IS NOT NULL
+				OR w.chapters IS NOT NULL
 				OR w.tags_locked = 1
 				OR w.creators_locked = 1
 			)
@@ -288,6 +289,7 @@ func buildWorksWhereAndOrder(f ListWorksFilter) (string, []any, string, error) {
 			  AND (
 				wt.origin = 'user'
 				OR (wt.origin = 'source' AND w.tags_locked = 0 AND ws.work_uuid IS NOT NULL)
+				OR (wt.origin = 'locked_source' AND w.tags_locked = 1 AND ws.work_uuid IS NOT NULL)
 			  )
 			  AND tg.name = ? COLLATE NOCASE
 		)`)
@@ -344,13 +346,18 @@ func (s *Store) GetFilterOptions() (FilterOptions, error) {
 	if err != nil {
 		return out, fmt.Errorf("không đọc được danh sách năm: %w", err)
 	}
+	defer yRows.Close()
 	for yRows.Next() {
 		var y int
-		if err := yRows.Scan(&y); err == nil {
-			out.Years = append(out.Years, y)
+		if err := yRows.Scan(&y); err != nil {
+			return out, fmt.Errorf("lỗi đọc năm: %w", err)
 		}
+		out.Years = append(out.Years, y)
 	}
-	yRows.Close()
+	if err := yRows.Err(); err != nil {
+		return out, fmt.Errorf("lỗi duyệt danh sách năm: %w", err)
+	}
+	_ = yRows.Close()
 
 	// 2. Hệ máy đã chơi (played = 1).
 	pRows, err := s.sqlDB.Query(`
@@ -361,26 +368,36 @@ func (s *Store) GetFilterOptions() (FilterOptions, error) {
 	if err != nil {
 		return out, fmt.Errorf("không đọc được danh sách hệ máy: %w", err)
 	}
+	defer pRows.Close()
 	for pRows.Next() {
 		var name string
-		if err := pRows.Scan(&name); err == nil {
-			out.Platforms = append(out.Platforms, name)
+		if err := pRows.Scan(&name); err != nil {
+			return out, fmt.Errorf("lỗi đọc hệ máy: %w", err)
 		}
+		out.Platforms = append(out.Platforms, name)
 	}
-	pRows.Close()
+	if err := pRows.Err(); err != nil {
+		return out, fmt.Errorf("lỗi duyệt danh sách hệ máy: %w", err)
+	}
+	_ = pRows.Close()
 
 	// 3. Nhóm Series.
 	sRows, err := s.sqlDB.Query(`SELECT uuid, name FROM series ORDER BY name COLLATE NOCASE ASC`)
 	if err != nil {
 		return out, fmt.Errorf("không đọc được danh sách Series: %w", err)
 	}
+	defer sRows.Close()
 	for sRows.Next() {
 		var item SeriesOption
-		if err := sRows.Scan(&item.UUID, &item.Name); err == nil {
-			out.Series = append(out.Series, item)
+		if err := sRows.Scan(&item.UUID, &item.Name); err != nil {
+			return out, fmt.Errorf("lỗi đọc Series: %w", err)
 		}
+		out.Series = append(out.Series, item)
 	}
-	sRows.Close()
+	if err := sRows.Err(); err != nil {
+		return out, fmt.Errorf("lỗi duyệt danh sách Series: %w", err)
+	}
+	_ = sRows.Close()
 
 	// 4. Studio / Tác giả đang gắn trên tác phẩm.
 	cRows, err := s.sqlDB.Query(`
@@ -395,13 +412,18 @@ func (s *Store) GetFilterOptions() (FilterOptions, error) {
 	if err != nil {
 		return out, fmt.Errorf("không đọc được danh sách Studio/Tác giả: %w", err)
 	}
+	defer cRows.Close()
 	for cRows.Next() {
 		var name string
-		if err := cRows.Scan(&name); err == nil {
-			out.Creators = append(out.Creators, name)
+		if err := cRows.Scan(&name); err != nil {
+			return out, fmt.Errorf("lỗi đọc Studio/Tác giả: %w", err)
 		}
+		out.Creators = append(out.Creators, name)
 	}
-	cRows.Close()
+	if err := cRows.Err(); err != nil {
+		return out, fmt.Errorf("lỗi duyệt danh sách Studio/Tác giả: %w", err)
+	}
+	_ = cRows.Close()
 
 	// 5. Thể loại / Tag đang có hiệu lực trên ít nhất 1 tác phẩm (cả tag nguồn và tag tự thêm).
 	tRows, err := s.sqlDB.Query(`
@@ -412,6 +434,7 @@ func (s *Store) GetFilterOptions() (FilterOptions, error) {
 			AND (
 				wt.origin = 'user'
 				OR (wt.origin = 'source' AND w.tags_locked = 0 AND ws.work_uuid IS NOT NULL)
+				OR (wt.origin = 'locked_source' AND w.tags_locked = 1 AND ws.work_uuid IS NOT NULL)
 			)
 		JOIN tags tg ON tg.id = wt.tag_id
 		ORDER BY tg.name COLLATE NOCASE ASC
@@ -419,13 +442,18 @@ func (s *Store) GetFilterOptions() (FilterOptions, error) {
 	if err != nil {
 		return out, fmt.Errorf("không đọc được danh sách tag: %w", err)
 	}
+	defer tRows.Close()
 	for tRows.Next() {
 		var name string
-		if err := tRows.Scan(&name); err == nil {
-			out.Tags = append(out.Tags, name)
+		if err := tRows.Scan(&name); err != nil {
+			return out, fmt.Errorf("lỗi đọc tag: %w", err)
 		}
+		out.Tags = append(out.Tags, name)
 	}
-	tRows.Close()
+	if err := tRows.Err(); err != nil {
+		return out, fmt.Errorf("lỗi duyệt danh sách tag: %w", err)
+	}
+	_ = tRows.Close()
 
 	// 6. Tag tự thêm của người dùng (origin='user') để ưu tiên gợi ý tick nhanh.
 	utRows, err := s.sqlDB.Query(`
@@ -438,13 +466,18 @@ func (s *Store) GetFilterOptions() (FilterOptions, error) {
 	if err != nil {
 		return out, fmt.Errorf("không đọc được danh sách tag tự thêm: %w", err)
 	}
+	defer utRows.Close()
 	for utRows.Next() {
 		var name string
-		if err := utRows.Scan(&name); err == nil {
-			out.UserTags = append(out.UserTags, name)
+		if err := utRows.Scan(&name); err != nil {
+			return out, fmt.Errorf("lỗi đọc tag tự thêm: %w", err)
 		}
+		out.UserTags = append(out.UserTags, name)
 	}
-	utRows.Close()
+	if err := utRows.Err(); err != nil {
+		return out, fmt.Errorf("lỗi duyệt danh sách tag tự thêm: %w", err)
+	}
+	_ = utRows.Close()
 
 	return out, nil
 }

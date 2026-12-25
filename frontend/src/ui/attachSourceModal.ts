@@ -8,6 +8,7 @@ import {
   WorkDetail,
 } from "../api/client";
 import { createIcon, el } from "./dom";
+import { isTopmostModal } from "./modalGuard";
 import { openSettingsModal } from "./settingsModal";
 
 export interface AttachSourceModalOptions {
@@ -30,6 +31,9 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
         : "anilist"
       : "anilist";
   let searchSeq = 0;
+  let previewSeq = 0;
+  let closed = false;
+  let inFlight = false;
 
   const activeSourceTitle = () => sourceLabel(activeSource);
 
@@ -129,12 +133,12 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
     if (activeSource === "rawg") {
       const attrLink = el("button", "source-origin-link", "Dữ liệu từ RAWG");
       attrLink.type = "button";
-      attrLink.addEventListener("click", () => void api.openExternalURL("https://rawg.io"));
+      attrLink.addEventListener("click", () => void api.openExternalURL("https://rawg.io").catch(() => {}));
       searchHint.replaceChildren(attrLink, document.createTextNode(" · Chọn kết quả để xem trước thay đổi"));
     } else if (activeSource === "ranobedb") {
       const attrLink = el("button", "source-origin-link", "Dữ liệu từ RanobeDB");
       attrLink.type = "button";
-      attrLink.addEventListener("click", () => void api.openExternalURL("https://ranobedb.org"));
+      attrLink.addEventListener("click", () => void api.openExternalURL("https://ranobedb.org").catch(() => {}));
       searchHint.replaceChildren(
         attrLink,
         document.createTextNode(" (ODbL) · Tự tìm theo tên Nhật, Romaji, Anh · Chọn kết quả để xem trước")
@@ -175,7 +179,7 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
       meta.append(document.createTextNode(" · "));
       const link = el("button", "source-origin-link", `Mở trên ${srcName}`);
       link.type = "button";
-      link.addEventListener("click", () => void api.openExternalURL(pv.siteUrl));
+      link.addEventListener("click", () => void api.openExternalURL(pv.siteUrl).catch(() => {}));
       meta.append(link);
     }
     sumInfo.append(meta);
@@ -363,19 +367,35 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
         const pickBtn = el("button", "btn btn-primary btn-sm", "Xem trước");
         pickBtn.type = "button";
         pickBtn.addEventListener("click", async () => {
+          if (inFlight || closed) return;
+          inFlight = true;
+          const myPreviewSeq = ++previewSeq;
           searchErr.hidden = true;
           pickBtn.disabled = true;
           pickBtn.textContent = "Đang tải...";
+          closeBtn.disabled = true;
+          cancelBtn1.disabled = true;
+          searchBtn.disabled = true;
+          sourceSelect.disabled = true;
           try {
             const pv = await api.previewAttachSource(work.uuid, item.source, item.sourceId);
+            if (closed || myPreviewSeq !== previewSeq) return;
             renderPreview(pv);
           } catch (err) {
+            if (closed || myPreviewSeq !== previewSeq) return;
             searchErr.textContent =
               err instanceof Error ? err.message : "Không tải được dữ liệu xem trước.";
             searchErr.hidden = false;
           } finally {
-            pickBtn.disabled = false;
-            pickBtn.textContent = "Xem trước";
+            inFlight = false;
+            if (!closed) {
+              closeBtn.disabled = false;
+              cancelBtn1.disabled = false;
+              searchBtn.disabled = false;
+              sourceSelect.disabled = false;
+              pickBtn.disabled = false;
+              pickBtn.textContent = "Xem trước";
+            }
           }
         });
         right.append(pickBtn);
@@ -409,12 +429,14 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
   };
 
   const runSearch = async (autoMultiTitle: boolean) => {
+    if (inFlight || closed) return;
     searchErr.hidden = true;
     const manualQuery = autoMultiTitle ? "" : searchInput.value.trim();
     if (!autoMultiTitle && !manualQuery) return;
 
     if (isGame) {
       const cfg = await api.getSettings().catch(() => null);
+      if (inFlight || closed) return;
       if (cfg && !cfg.hasRawgKey) {
         renderMissingKeyState();
         return;
@@ -423,6 +445,7 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
 
     const srcName = activeSourceTitle();
     const mySeq = ++searchSeq;
+    previewSeq++;
     searchBtn.disabled = true;
     searchBtn.textContent = "Đang tìm...";
     resultsEl.replaceChildren(
@@ -436,10 +459,10 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
     );
     try {
       const items = await api.searchSourceForAttach(work.uuid, activeSource, manualQuery);
-      if (mySeq !== searchSeq) return;
+      if (closed || mySeq !== searchSeq) return;
       renderResults(items, manualQuery);
     } catch (err) {
-      if (mySeq !== searchSeq) return;
+      if (closed || mySeq !== searchSeq) return;
       const msg = err instanceof Error ? err.message : "Tìm kiếm thất bại.";
       if (isGame && msg.toLowerCase().includes("api key")) {
         renderMissingKeyState();
@@ -449,7 +472,7 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
         resultsEl.replaceChildren();
       }
     } finally {
-      if (mySeq === searchSeq) {
+      if (!closed && mySeq === searchSeq) {
         searchBtn.disabled = false;
         searchBtn.textContent = "Tìm";
       }
@@ -458,11 +481,16 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
 
   searchBar.addEventListener("submit", (e) => {
     e.preventDefault();
+    if (inFlight || closed) return;
     void runSearch(false);
   });
 
   if (isNovel) {
     sourceSelect.addEventListener("change", () => {
+      if (inFlight || closed) {
+        sourceSelect.value = activeSource;
+        return;
+      }
       activeSource = sourceSelect.value === "ranobedb" ? "ranobedb" : "anilist";
       updateSearchUI();
       // Khi đổi nguồn (vd AniList -> RanobeDB): tự tìm theo tên Nhật, Romaji, Anh có sẵn, không tự đổi.
@@ -473,7 +501,8 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
   backBtn.addEventListener("click", () => showStep("search"));
 
   confirmBtn.addEventListener("click", async () => {
-    if (!currentPreview) return;
+    if (inFlight || closed || !currentPreview) return;
+    inFlight = true;
     previewErr.hidden = true;
 
     const keepFields: string[] = [];
@@ -484,6 +513,7 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
     confirmBtn.disabled = true;
     confirmBtn.textContent = "Đang gắn nguồn...";
     backBtn.disabled = true;
+    closeBtn.disabled = true;
     try {
       const updated = await api.attachSourceToWork({
         workUuid: work.uuid,
@@ -492,26 +522,34 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
         keepFields,
         unmatchedPartAction: unmatchedAction,
       });
+      inFlight = false;
+      if (closed) return;
       cleanup();
       opts.onAttached(updated);
     } catch (err) {
+      inFlight = false;
+      if (closed) return;
       previewErr.textContent =
         err instanceof Error ? err.message : "Không thể gắn nguồn.";
       previewErr.hidden = false;
       confirmBtn.disabled = false;
       confirmBtn.textContent = work.source ? "Xác nhận đổi nguồn" : "Xác nhận gắn nguồn";
       backBtn.disabled = false;
+      closeBtn.disabled = false;
     }
   });
 
   const cleanup = () => {
+    if (inFlight) return;
+    closed = true;
     searchSeq++;
+    previewSeq++;
     window.removeEventListener("keydown", onKeyDown);
     backdrop.remove();
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
+    if (e.key === "Escape" && isTopmostModal(backdrop) && !inFlight) {
       e.preventDefault();
       cleanup();
     }
@@ -521,7 +559,7 @@ export function openAttachSourceModal(opts: AttachSourceModalOptions): void {
   closeBtn.addEventListener("click", cleanup);
   cancelBtn1.addEventListener("click", cleanup);
   backdrop.addEventListener("click", (e) => {
-    if (e.target === backdrop) cleanup();
+    if (e.target === backdrop && !inFlight) cleanup();
   });
 
   document.body.append(backdrop);

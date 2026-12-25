@@ -232,23 +232,29 @@ func syncVolumeChecklistTx(tx *sql.Tx, workUUID string, totalVol int) error {
 	for rows.Next() {
 		var u, lbl, spid string
 		var pos, hidden int
-		if err := rows.Scan(&u, &lbl, &spid, &pos, &hidden); err == nil {
-			row := existingVolRow{uuid: u, spid: spid, pos: pos, hidden: hidden}
-			if spid != "" {
-				existingBySPID[spid] = row
-			}
-			if vn, ok := ExtractVolumeNumber(spid, lbl); ok {
-				prev, exists := existingByVolNum[vn]
-				if !exists || (prev.hidden == 1 && hidden == 0) {
-					existingByVolNum[vn] = row
-				}
-			}
-			if pos > maxPos {
-				maxPos = pos
+		if err := rows.Scan(&u, &lbl, &spid, &pos, &hidden); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		row := existingVolRow{uuid: u, spid: spid, pos: pos, hidden: hidden}
+		if spid != "" {
+			existingBySPID[spid] = row
+		}
+		if vn, ok := ExtractVolumeNumber(spid, lbl); ok {
+			prev, exists := existingByVolNum[vn]
+			if !exists || (prev.hidden == 1 && hidden == 0) {
+				existingByVolNum[vn] = row
 			}
 		}
+		if pos > maxPos {
+			maxPos = pos
+		}
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
 
 	for i := 1; i <= totalVol; i++ {
 		spid := fmt.Sprintf("vol-%d", i)
@@ -296,13 +302,19 @@ func syncVolumeChecklistTx(tx *sql.Tx, workUUID string, totalVol int) error {
 	var toDelete []string
 	for delRows.Next() {
 		var u, lbl, spid string
-		if delRows.Scan(&u, &lbl, &spid) == nil {
-			if vn, ok := ExtractVolumeNumber(spid, lbl); ok && vn > totalVol {
-				toDelete = append(toDelete, u)
-			}
+		if err := delRows.Scan(&u, &lbl, &spid); err != nil {
+			_ = delRows.Close()
+			return err
+		}
+		if vn, ok := ExtractVolumeNumber(spid, lbl); ok && vn > totalVol {
+			toDelete = append(toDelete, u)
 		}
 	}
-	delRows.Close()
+	if err := delRows.Err(); err != nil {
+		_ = delRows.Close()
+		return err
+	}
+	_ = delRows.Close()
 	for _, u := range toDelete {
 		if _, err := tx.Exec(`DELETE FROM parts WHERE uuid = ? AND work_uuid = ?`, u, workUUID); err != nil {
 			return err
@@ -368,22 +380,39 @@ func (s *Store) SetWorkProgress(workUUID string, progress int, unit string) (Pro
 
 // SetWorkTotalChapters cập nhật trực tiếp tổng số chap cho Manga/Novel ngay từ vùng Tiến độ.
 // Truyền <= 0 để xóa giới hạn tổng số chap.
+// Với tác phẩm có nguồn, nếu totalChapters trùng với work_sources.chapters thì ghi NULL để không tự khóa giả "chapters".
 func (s *Store) SetWorkTotalChapters(workUUID string, totalChapters int) (ProgressActionResult, error) {
 	if totalChapters < 0 || totalChapters > 99999 {
 		return ProgressActionResult{}, fmt.Errorf("tổng số chap phải nằm trong khoảng 0–99999")
 	}
-	detail, err := s.GetWorkDetail(workUUID)
-	if err != nil {
-		return ProgressActionResult{}, err
+	var (
+		category    string
+		hasSource   int
+		srcChapters sql.NullInt64
+	)
+	if err := s.sqlDB.QueryRow(`
+		SELECT w.category,
+		       CASE WHEN ws.work_uuid IS NOT NULL THEN 1 ELSE 0 END,
+		       ws.chapters
+		FROM works w
+		LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
+		WHERE w.uuid = ?
+	`, workUUID).Scan(&category, &hasSource, &srcChapters); err != nil {
+		if err == sql.ErrNoRows {
+			return ProgressActionResult{}, fmt.Errorf("không tìm thấy tác phẩm")
+		}
+		return ProgressActionResult{}, fmt.Errorf("không đọc được tác phẩm: %w", err)
 	}
-	if detail.Category != "manga" && detail.Category != "novel" {
+	if category != "manga" && category != "novel" {
 		return ProgressActionResult{}, fmt.Errorf("tổng số chap chỉ áp dụng cho Manga và Novel")
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	var chapVal any
 	if totalChapters > 0 {
-		chapVal = totalChapters
+		if !(hasSource == 1 && srcChapters.Valid && int(srcChapters.Int64) == totalChapters) {
+			chapVal = totalChapters
+		}
 	}
 	if _, err := s.sqlDB.Exec(`
 		UPDATE works SET chapters = ?, updated_at = ? WHERE uuid = ?
@@ -526,11 +555,20 @@ func (s *Store) AddWorkPart(workUUID, label string) (WorkDetail, error) {
 }
 
 // RemoveWorkPart ẩn mục thừa từ nguồn (vd bản GOTY/Complete Edition từ RAWG để làm mới không tự thêm lại)
-// hoặc xóa mục thủ công. Chặn xóa mục đang được đánh dấu hoàn thành (done = 1) để tránh mất tiến độ nhầm.
+// hoặc xóa mục thủ công. Chặn xóa mục đang được đánh dấu hoàn thành (done = 1) ngay trong transaction.
 func (s *Store) RemoveWorkPart(workUUID, partUUID string) (WorkDetail, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	tx, err := s.sqlDB.Begin()
+	if err != nil {
+		return WorkDetail{}, err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
 	var sourcePartID sql.NullString
 	var done int
-	err := s.sqlDB.QueryRow(`
+	err = tx.QueryRow(`
 		SELECT source_part_id, done FROM parts WHERE uuid = ? AND work_uuid = ? AND hidden = 0
 	`, partUUID, workUUID).Scan(&sourcePartID, &done)
 	if err != nil {
@@ -543,23 +581,17 @@ func (s *Store) RemoveWorkPart(workUUID, partUUID string) (WorkDetail, error) {
 		return WorkDetail{}, fmt.Errorf("hãy bỏ đánh dấu mục này trước khi xóa/ẩn để tránh mất tiến độ nhầm")
 	}
 
-	now := time.Now().UTC().Format(time.RFC3339)
-	tx, err := s.sqlDB.Begin()
+	var res sql.Result
+	if sourcePartID.Valid && strings.TrimSpace(sourcePartID.String) != "" {
+		res, err = tx.Exec(`UPDATE parts SET hidden = 1 WHERE uuid = ? AND work_uuid = ? AND hidden = 0 AND done = 0`, partUUID, workUUID)
+	} else {
+		res, err = tx.Exec(`DELETE FROM parts WHERE uuid = ? AND work_uuid = ? AND hidden = 0 AND done = 0`, partUUID, workUUID)
+	}
 	if err != nil {
 		return WorkDetail{}, err
 	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-
-	if sourcePartID.Valid && strings.TrimSpace(sourcePartID.String) != "" {
-		if _, err := tx.Exec(`UPDATE parts SET hidden = 1 WHERE uuid = ? AND work_uuid = ?`, partUUID, workUUID); err != nil {
-			return WorkDetail{}, err
-		}
-	} else {
-		if _, err := tx.Exec(`DELETE FROM parts WHERE uuid = ? AND work_uuid = ?`, partUUID, workUUID); err != nil {
-			return WorkDetail{}, err
-		}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return WorkDetail{}, fmt.Errorf("không thể xóa/ẩn mục này vì trạng thái đã thay đổi")
 	}
 	if _, err := tx.Exec(`UPDATE works SET updated_at = ? WHERE uuid = ?`, now, workUUID); err != nil {
 		return WorkDetail{}, err
@@ -595,10 +627,6 @@ func (s *Store) IncrementWorkProgress(workUUID string) (ProgressActionResult, er
 	}
 
 	// Chế độ bộ đếm.
-	if detail.Total != nil && *detail.Total > 0 && detail.Progress >= *detail.Total {
-		return ProgressActionResult{}, fmt.Errorf("đã đạt đủ tổng tiến độ (%d/%d)", detail.Progress, *detail.Total)
-	}
-
 	nextUnit := detail.Unit
 	if nextUnit == "" {
 		if detail.Category == "anime" {
@@ -607,6 +635,15 @@ func (s *Store) IncrementWorkProgress(workUUID string) (ProgressActionResult, er
 			nextUnit = "chapter"
 		}
 	}
+
+	if (detail.Category == "manga" || detail.Category == "novel") && nextUnit == "chapter" {
+		if detail.Chapters != nil && *detail.Chapters > 0 && detail.Progress >= *detail.Chapters {
+			return ProgressActionResult{}, fmt.Errorf("đã đạt đủ tổng số chương (%d/%d)", detail.Progress, *detail.Chapters)
+		}
+	} else if detail.Total != nil && *detail.Total > 0 && detail.Progress >= *detail.Total {
+		return ProgressActionResult{}, fmt.Errorf("đã đạt đủ tổng tiến độ (%d/%d)", detail.Progress, *detail.Total)
+	}
+
 	return s.SetWorkProgress(workUUID, detail.Progress+1, nextUnit)
 }
 

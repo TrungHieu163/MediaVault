@@ -75,4 +75,20 @@ func TestSaveBase64CoverValidAndRejected(t *testing.T) {
 	if _, err := saveBase64Cover(coversDir, "work-456", "user", fake); err == nil {
 		t.Fatalf("expected non-image payload to be rejected")
 	}
+
+	// Ảnh PNG bị cắt cụt (header PNG nhưng thân hỏng / polyglot) phải bị từ chối.
+	corruptPNG := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00})
+	if _, err := saveBase64Cover(coversDir, "work-456", "user", corruptPNG); err == nil {
+		t.Fatalf("expected corrupt PNG payload to be rejected")
+	}
+
+	// Path traversal trong workUUID hoặc suffix phải bị chặn tuyệt đối.
+	for _, bad := range []string{"", ".", "..", "../evil", `..\evil`, "a/b", `a\b`, "c:evil"} {
+		if _, err := saveBase64Cover(coversDir, bad, "user", png1x1); err == nil {
+			t.Errorf("expected invalid workUUID %q rejected", bad)
+		}
+		if _, err := saveBase64Cover(coversDir, "work-123", bad, png1x1); err == nil {
+			t.Errorf("expected invalid suffix %q rejected", bad)
+		}
+	}
 }

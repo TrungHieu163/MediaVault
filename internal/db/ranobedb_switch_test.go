@@ -806,23 +806,31 @@ func TestAttachSourceSwitch_KeepTagsPreservesOldSourceTags(t *testing.T) {
 		t.Fatalf("AttachSourceToWork: %v", err)
 	}
 
-	// Toàn bộ 4 tag AniList + 1 tag tự đặt "Yêu thích" phải vẫn hiển thị (trong UserTags vì tags_locked=1).
-	gotSet := map[string]bool{}
-	for _, tg := range switched.UserTags {
-		gotSet[tg] = true
+	// Toàn bộ 4 tag AniList phải được giữ riêng trong Tags (origin='locked_source'),
+	// còn tag tự đặt "Yêu thích" phải nằm tách biệt trong UserTags (origin='user').
+	gotTags := map[string]bool{}
+	for _, tg := range switched.Tags {
+		gotTags[tg] = true
 	}
-	for _, want := range []string{"Action", "Drama", "Dystopian", "Class Struggle", "Yêu thích"} {
-		if !gotSet[want] {
-			t.Errorf("expected kept tag %q visible after switch, got UserTags=%v Tags=%v", want, switched.UserTags, switched.Tags)
+	for _, want := range []string{"Action", "Drama", "Dystopian", "Class Struggle"} {
+		if !gotTags[want] {
+			t.Errorf("expected kept source tag %q in Tags after switch, got Tags=%v UserTags=%v", want, switched.Tags, switched.UserTags)
 		}
 	}
+	if len(switched.UserTags) != 1 || switched.UserTags[0] != "Yêu thích" {
+		t.Errorf("expected UserTags to remain strictly personal ['Yêu thích'], got %v", switched.UserTags)
+	}
 
-	// Khi hoàn tác trường tags (offline): phải quay về đúng 3 tag gốc của RanobeDB.
+	// Khi hoàn tác trường tags (offline): phải quay về đúng 3 tag gốc của RanobeDB,
+	// xóa sạch tag nguồn cũ bị khóa và giữ nguyên tag cá nhân "Yêu thích".
 	unlocked, _, err := store.UnlockWorkField(created.UUID, "tags")
 	if err != nil {
 		t.Fatalf("UnlockWorkField(tags): %v", err)
 	}
 	if len(unlocked.Tags) != 3 {
 		t.Errorf("expected 3 RanobeDB tags after unlock, got %v", unlocked.Tags)
+	}
+	if len(unlocked.UserTags) != 1 || unlocked.UserTags[0] != "Yêu thích" {
+		t.Errorf("expected UserTags ['Yêu thích'] preserved without leaked old source tags after unlock, got %v", unlocked.UserTags)
 	}
 }

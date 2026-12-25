@@ -303,19 +303,53 @@ func (s *Store) AcceptSeriesSuggestion(workUUID, targetWorkUUID, suggestedRole s
 		return s.AddWorkToSeries(w2.Series.UUID, workUUID, "")
 	}
 
-	// Trường hợp 3: cả 2 đều chưa có Series -> tạo Series mới và thêm cả 2 vào.
-	seriesName := w1.Title
+	// Trường hợp 3: cả 2 đều chưa có Series -> tạo Series mới và thêm cả 2 thành viên trong 1 transaction duy nhất.
+	seriesName := strings.TrimSpace(w1.Title)
 	if strings.EqualFold(role, "Nguyên tác") || strings.EqualFold(role, "Bản gốc") {
-		seriesName = w2.Title
+		seriesName = strings.TrimSpace(w2.Title)
 	}
-	created, err := s.CreateSeries(seriesName)
+	if seriesName == "" {
+		return SeriesDetail{}, fmt.Errorf("tên Series không được để trống")
+	}
+
+	seriesID := uuid.NewString()
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	tx, err := s.sqlDB.Begin()
 	if err != nil {
 		return SeriesDetail{}, err
 	}
-	if _, err := s.AddWorkToSeries(created.UUID, workUUID, ""); err != nil {
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if _, err := tx.Exec(`INSERT INTO series (uuid, name, updated_at) VALUES (?, ?, ?)`, seriesID, seriesName, now); err != nil {
+		return SeriesDetail{}, fmt.Errorf("không thể tạo Series: %w", err)
+	}
+	for _, member := range []struct {
+		workUUID string
+		role     string
+	}{
+		{workUUID: workUUID, role: ""},
+		{workUUID: targetWorkUUID, role: role},
+	} {
+		if _, err := tx.Exec(`DELETE FROM series_members WHERE work_uuid = ?`, member.workUUID); err != nil {
+			return SeriesDetail{}, err
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO series_members (series_uuid, work_uuid, role)
+			VALUES (?, ?, ?)
+		`, seriesID, member.workUUID, member.role); err != nil {
+			return SeriesDetail{}, fmt.Errorf("không thể thêm tác phẩm vào Series: %w", err)
+		}
+		if _, err := tx.Exec(`UPDATE works SET updated_at = ? WHERE uuid = ?`, now, member.workUUID); err != nil {
+			return SeriesDetail{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return SeriesDetail{}, err
 	}
-	return s.AddWorkToSeries(created.UUID, targetWorkUUID, role)
+	return s.GetSeriesDetail(seriesID)
 }
 
 func (s *Store) getWorkSeriesDetail(workUUID string) (*SeriesDetail, error) {

@@ -1,8 +1,13 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -10,6 +15,8 @@ import (
 	"mediavault/internal/config"
 	"mediavault/internal/db"
 	"mediavault/internal/paths"
+	"mediavault/internal/sources"
+	"mediavault/internal/update"
 )
 
 func TestAutoBackupErrorRecordedExposedDismissedAndClearedOnSuccess(t *testing.T) {
@@ -225,5 +232,244 @@ func TestClearWebViewCacheFreesCacheAndSchedulesFullClean(t *testing.T) {
 	}
 	if settings.WebViewSizeBytes != 0 {
 		t.Fatalf("expected WebViewSizeBytes=0, got %d", settings.WebViewSizeBytes)
+	}
+}
+
+func TestConfigLoadErrorNotOverwrittenOnSave(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	corruptRaw := `{"rawg_api_key":"KEEP_MY_KEY", broken_json`
+	if err := os.WriteFile(cfgPath, []byte(corruptRaw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	app := NewApp(paths.AppPaths{
+		BaseDir:    dir,
+		DataDir:    dir,
+		ConfigPath: cfgPath,
+		WebviewDir: filepath.Join(dir, "webview"),
+	}, nil, "test", 4)
+
+	if _, err := app.SaveAppearance("light", "orange"); err == nil {
+		t.Fatalf("SaveAppearance must return error when config.json is corrupt")
+	}
+	if _, err := app.SaveRAWGAPIKey("new-key"); err == nil {
+		t.Fatalf("SaveRAWGAPIKey must return error when config.json is corrupt")
+	}
+	if _, err := app.SaveAutoBackupSettings(false, ""); err == nil {
+		t.Fatalf("SaveAutoBackupSettings must return error when config.json is corrupt")
+	}
+	if _, err := app.ClearWebViewCache(); err == nil {
+		t.Fatalf("ClearWebViewCache must return error when config.json is corrupt")
+	}
+
+	got, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != corruptRaw {
+		t.Fatalf("corrupt config.json was overwritten: got %q", string(got))
+	}
+}
+
+func TestConcurrentStoreAccessAndShutdownRaceFree(t *testing.T) {
+	app := newBatchTestApp(t, "")
+	if _, err := app.CreateManualWork(CreateManualRequest{
+		Category: "anime",
+		Status:   "active",
+		Title:    "Concurrent Anime",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			for j := 0; j < 25; j++ {
+				_, _ = app.ListWorks("all", "all", "")
+				_ = app.GetAppInfo()
+				_, _ = app.SaveAppearance("dark", "blue")
+			}
+		}()
+	}
+
+	time.Sleep(5 * time.Millisecond)
+	app.shutdown(nil)
+
+	for i := 0; i < 4; i++ {
+		<-done
+	}
+
+	// Sau shutdown, a.store == nil -> mọi RPC DB / backup phải trả lỗi gọn thay vì panic.
+	if _, err := app.ListWorks("all", "all", ""); err == nil {
+		t.Fatalf("expected error from ListWorks after shutdown")
+	}
+	if _, err := app.CreatePreDeleteBackup(); err == nil {
+		t.Fatalf("expected error from CreatePreDeleteBackup after shutdown")
+	}
+	if _, err := app.RestoreBackupZIPOverwrite("missing.zip"); err == nil {
+		t.Fatalf("expected error from RestoreBackupZIPOverwrite after shutdown")
+	}
+}
+
+func TestDownloadAndApplyUpdateValidatesCachedCheckResult(t *testing.T) {
+	app := newBatchTestApp(t, "")
+
+	// Chưa gọi CheckForUpdate -> phải từ chối ngay.
+	if err := app.DownloadAndApplyUpdate("https://evil.example/a.exe", strings.Repeat("a", 64), 100); err == nil {
+		t.Fatalf("expected rejection when no cached CheckResult exists")
+	}
+
+	// Giả lập đã cache 1 CheckResult hợp lệ.
+	app.updateMu.Lock()
+	app.lastUpdateCheck = &update.CheckResult{
+		UpdateAvailable: true,
+		DownloadURL:     "https://github.com/TrungHieu163/MediaVault/releases/download/v1.0.0/MediaVault.exe",
+		ExpectedSHA256:  strings.Repeat("b", 64),
+		AssetSize:       1234,
+	}
+	app.updateMu.Unlock()
+
+	// Frontend gửi URL hoặc SHA-256 bị giả mạo -> phải bị từ chối.
+	if err := app.DownloadAndApplyUpdate("https://evil.example/MediaVault.exe", strings.Repeat("b", 64), 1234); err == nil || !strings.Contains(err.Error(), "không khớp") {
+		t.Fatalf("expected mismatch rejection for tampered URL, got %v", err)
+	}
+	if err := app.DownloadAndApplyUpdate("https://github.com/TrungHieu163/MediaVault/releases/download/v1.0.0/MediaVault.exe", strings.Repeat("c", 64), 1234); err == nil || !strings.Contains(err.Error(), "không khớp") {
+		t.Fatalf("expected mismatch rejection for tampered SHA-256, got %v", err)
+	}
+}
+
+func TestPreviewAttachSourceIncludesChaptersFieldForMangaAndNovel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"Media": map[string]any{
+					"id":          4242,
+					"type":        "MANGA",
+					"format":      "NOVEL",
+					"title":       map[string]any{"romaji": "Preview Chapters Novel"},
+					"volumes":     10,
+					"chapters":    nil,
+					"description": "Desc",
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	app := newBatchTestApp(t, srv.URL)
+	ch50 := 50
+	created, err := app.CreateManualWork(CreateManualRequest{
+		Category: "novel",
+		Status:   "active",
+		Title:    "Preview Chapters Novel",
+		Chapters: &ch50,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pv, err := app.PreviewAttachSource(created.UUID, "anilist", "4242")
+	if err != nil {
+		t.Fatalf("PreviewAttachSource failed: %v", err)
+	}
+	var chapField *AttachFieldPreview
+	for i := range pv.Fields {
+		if pv.Fields[i].Field == "chapters" {
+			chapField = &pv.Fields[i]
+			break
+		}
+	}
+	if chapField == nil {
+		t.Fatalf("expected 'chapters' field in AttachPreviewResponse, got %+v", pv.Fields)
+	}
+	if !chapField.Changed || !chapField.DefaultKeepUser || chapField.CurrentValue != "50 chương" || chapField.SourceValue != "—" {
+		t.Fatalf("unexpected chapters preview field: %+v", *chapField)
+	}
+}
+
+func TestAddAndRefreshAbortCleanlyWhenContextCanceledDuringCoverDownload(t *testing.T) {
+	var cancelFn context.CancelFunc
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/cover.png" {
+			// Hủy ctx ngay khi ảnh đang tải (trước khi ghi DB).
+			if cancelFn != nil {
+				cancelFn()
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"Media": map[string]any{
+					"id":         5551,
+					"type":       "ANIME",
+					"format":     "TV",
+					"title":      map[string]any{"romaji": "Canceled Anime"},
+					"coverImage": map[string]any{"extraLarge": srv.URL + "/cover.png"},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	app := newBatchTestApp(t, srv.URL)
+	app.anilist = &sources.AniListAdapter{Endpoint: srv.URL, Client: srv.Client()}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancelFn = cancel
+	defer cancel()
+
+	// addWorkFromSourceCtx: ctx bị hủy sau bước DownloadCover -> phải trả lỗi và KHÔNG ghi vào DB.
+	if _, err := app.addWorkFromSourceCtx(ctx, AddFromSourceRequest{
+		Category: "anime",
+		Status:   "active",
+		Source:   "anilist",
+		SourceID: "5551",
+	}); err == nil {
+		t.Fatalf("expected addWorkFromSourceCtx to fail when ctx canceled after DownloadCover")
+	}
+	list, err := app.ListWorks("all", "all", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 0 {
+		t.Fatalf("canceled addWorkFromSourceCtx must not insert into DB, got %d works", len(list))
+	}
+
+	// refreshSingleRef: tạo sẵn 1 anime, sau đó hủy ctx trong bước DownloadCover -> không cập nhật title mới vào DB.
+	existing, err := app.store.CreateWorkFromSource(db.CreateFromSourceInput{
+		Category:   "anime",
+		Status:     "active",
+		Source:     "anilist",
+		SourceType: "anime",
+		SourceID:   "5551",
+		Title:      "Original Title",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := app.store.GetWorkSourceRef(existing.UUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	cancelFn = cancel2
+	defer cancel2()
+
+	if _, err := app.refreshSingleRef(ctx2, ref); err == nil {
+		t.Fatalf("expected refreshSingleRef to fail when ctx canceled after DownloadCover")
+	}
+	got, err := app.store.GetWorkDetail(existing.UUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != "Original Title" {
+		t.Fatalf("canceled refreshSingleRef must not update DB, got title=%q", got.Title)
 	}
 }

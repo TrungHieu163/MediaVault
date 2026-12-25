@@ -9,6 +9,7 @@ import {
   WorkSummary,
 } from "../api/client";
 import { createIcon, el } from "./dom";
+import { isTopmostModal } from "./modalGuard";
 
 export interface SeriesModalOptions {
   contextWork: WorkDetail | null;
@@ -56,10 +57,16 @@ function createRolePicker(
   customInput.hidden = true;
 
   let currentVal = initialValue.trim();
+  let canceledCustom = false;
   ensureCustomOption(currentVal);
   select.value = currentVal;
 
   const commitCustom = () => {
+    if (customInput.hidden) return;
+    if (canceledCustom) {
+      canceledCustom = false;
+      return;
+    }
     const typed = customInput.value.trim();
     currentVal = typed;
     ensureCustomOption(typed);
@@ -71,6 +78,7 @@ function createRolePicker(
 
   select.addEventListener("change", () => {
     if (select.value === CUSTOM_ROLE_VALUE) {
+      canceledCustom = false;
       customInput.value = currentVal;
       select.hidden = true;
       customInput.hidden = false;
@@ -85,10 +93,11 @@ function createRolePicker(
   customInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      commitCustom();
+      customInput.blur();
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
+      canceledCustom = true;
       customInput.hidden = true;
       select.hidden = false;
       select.value = currentVal;
@@ -169,6 +178,7 @@ export function openSeriesModal(opts: SeriesModalOptions): void {
   let workSearchQuery = "";
   let confirmDelete = false;
   let dirty = false;
+  let loadSeq = 0;
 
   const showError = (msg: string) => {
     errBox.textContent = msg;
@@ -454,16 +464,21 @@ export function openSeriesModal(opts: SeriesModalOptions): void {
   };
 
   const loadActiveSeries = async () => {
+    const mySeq = ++loadSeq;
+    const targetUUID = activeSeriesUUID;
     renderLeftList();
-    if (!activeSeriesUUID) {
+    if (!targetUUID) {
       activeSeriesDetail = null;
       renderRightPane();
       return;
     }
     try {
-      activeSeriesDetail = await api.getSeriesDetail(activeSeriesUUID);
+      const detail = await api.getSeriesDetail(targetUUID);
+      if (mySeq !== loadSeq || activeSeriesUUID !== targetUUID) return;
+      activeSeriesDetail = detail;
       renderRightPane();
     } catch (err) {
+      if (mySeq !== loadSeq || activeSeriesUUID !== targetUUID) return;
       showError(err instanceof Error ? err.message : "Không tải được chi tiết Series.");
     }
   };
@@ -531,6 +546,7 @@ export function openSeriesModal(opts: SeriesModalOptions): void {
   });
 
   const cleanup = () => {
+    loadSeq++;
     window.removeEventListener("keydown", onKeyDown);
     backdrop.remove();
     if (dirty) {
@@ -539,7 +555,7 @@ export function openSeriesModal(opts: SeriesModalOptions): void {
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
+    if (e.key === "Escape" && isTopmostModal(backdrop)) {
       e.preventDefault();
       cleanup();
     }

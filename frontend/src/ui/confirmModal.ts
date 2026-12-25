@@ -1,4 +1,5 @@
 import { createIcon, el } from "./dom";
+import { isTopmostModal } from "./modalGuard";
 
 export interface ConfirmDeleteOptions {
   workTitle: string;
@@ -48,13 +49,16 @@ export function openConfirmDeleteModal(opts: ConfirmDeleteOptions): void {
   modal.append(header, body, footer);
   backdrop.append(modal);
 
+  let inFlight = false;
+
   const cleanup = () => {
+    if (inFlight) return;
     window.removeEventListener("keydown", onKeyDown);
     backdrop.remove();
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
+    if (e.key === "Escape" && isTopmostModal(backdrop) && !inFlight) {
       e.preventDefault();
       cleanup();
     }
@@ -64,21 +68,29 @@ export function openConfirmDeleteModal(opts: ConfirmDeleteOptions): void {
   closeBtn.addEventListener("click", cleanup);
   cancelBtn.addEventListener("click", cleanup);
   backdrop.addEventListener("click", (e) => {
-    if (e.target === backdrop) cleanup();
+    if (e.target === backdrop && !inFlight) cleanup();
   });
 
   delBtn.addEventListener("click", async () => {
+    if (inFlight) return;
+    inFlight = true;
     errBox.hidden = true;
     delBtn.disabled = true;
+    cancelBtn.disabled = true;
+    closeBtn.disabled = true;
     delBtn.textContent = "Đang xóa...";
     try {
       await opts.onConfirm();
+      inFlight = false;
       cleanup();
     } catch (err) {
+      inFlight = false;
       errBox.textContent =
         err instanceof Error ? err.message : "Không thể xóa tác phẩm.";
       errBox.hidden = false;
       delBtn.disabled = false;
+      cancelBtn.disabled = false;
+      closeBtn.disabled = false;
       delBtn.textContent = "Xóa";
     }
   });
@@ -136,12 +148,15 @@ export function openConfirmActionModal(opts: ConfirmActionOptions): void {
   modal.append(header, body, footer);
   backdrop.append(modal);
 
+  let inFlight = false;
+
   const cleanup = () => {
+    if (inFlight) return;
     window.removeEventListener("keydown", onKeyDown);
     backdrop.remove();
   };
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
+    if (e.key === "Escape" && isTopmostModal(backdrop) && !inFlight) {
       e.preventDefault();
       cleanup();
     }
@@ -150,19 +165,27 @@ export function openConfirmActionModal(opts: ConfirmActionOptions): void {
   closeBtn.addEventListener("click", cleanup);
   cancelBtn.addEventListener("click", cleanup);
   backdrop.addEventListener("click", (e) => {
-    if (e.target === backdrop) cleanup();
+    if (e.target === backdrop && !inFlight) cleanup();
   });
 
   okBtn.addEventListener("click", async () => {
+    if (inFlight) return;
+    inFlight = true;
     errBox.hidden = true;
     okBtn.disabled = true;
+    cancelBtn.disabled = true;
+    closeBtn.disabled = true;
     try {
       await opts.onConfirm();
+      inFlight = false;
       cleanup();
     } catch (err) {
+      inFlight = false;
       errBox.textContent = err instanceof Error ? err.message : "Thao tác thất bại.";
       errBox.hidden = false;
       okBtn.disabled = false;
+      cancelBtn.disabled = false;
+      closeBtn.disabled = false;
     }
   });
 
@@ -229,7 +252,7 @@ export function askYesNoChoice(opts: YesNoChoiceOptions): Promise<"yes" | "no" |
     backdrop.append(modal);
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && isTopmostModal(backdrop)) {
         e.preventDefault();
         finish("cancel");
       }

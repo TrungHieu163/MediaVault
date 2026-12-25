@@ -9,6 +9,7 @@ import {
   sourceLabel,
 } from "../api/client";
 import { createIcon, el } from "./dom";
+import { isTopmostModal } from "./modalGuard";
 
 export interface RefreshModalOptions {
   activeCategory: CategoryFilter;
@@ -244,7 +245,7 @@ export function openRefreshGroupModal(opts: RefreshModalOptions): void {
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Escape" && !running) {
+    if (e.key === "Escape" && isTopmostModal(backdrop) && !running) {
       e.preventDefault();
       cleanup();
     }
@@ -313,7 +314,13 @@ export function openRefreshGroupModal(opts: RefreshModalOptions): void {
   stopBtn.addEventListener("click", async () => {
     stopBtn.disabled = true;
     progMsg.textContent = "Đang dừng sau mục hiện tại...";
-    await api.cancelBatchRefresh();
+    try {
+      await api.cancelBatchRefresh();
+    } catch (err) {
+      errBox.textContent = err instanceof Error ? err.message : "Không gửi được yêu cầu dừng.";
+      errBox.hidden = false;
+      stopBtn.disabled = false;
+    }
   });
 
   window.addEventListener("keydown", onKeyDown);

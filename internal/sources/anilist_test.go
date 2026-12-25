@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStripHTML(t *testing.T) {
@@ -17,6 +18,29 @@ func TestStripHTML(t *testing.T) {
 	want := "Line 1.\n\nItalic & clean\nLine 3\n\nLine 4"
 	if got := StripHTML(in); got != want {
 		t.Fatalf("StripHTML = %q, want %q", got, want)
+	}
+
+	// Không cắt nhầm biểu thức chứa '<' và '>' không phải thẻ HTML thật.
+	mathIn := "Score: 1 < 2 and 5 > 3, heart <3, <b>bold</b>, <a href=\"https://x.test\">link</a>"
+	mathWant := "Score: 1 < 2 and 5 > 3, heart <3, bold, link"
+	if got := StripHTML(mathIn); got != mathWant {
+		t.Fatalf("StripHTML math = %q, want %q", got, mathWant)
+	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	if d := parseRetryAfter("30", base); d != 30*time.Second {
+		t.Errorf("seconds: got %v, want 30s", d)
+	}
+	httpDate := base.Add(42 * time.Second).Format(http.TimeFormat)
+	if d := parseRetryAfter(httpDate, base); d != 42*time.Second {
+		t.Errorf("http-date: got %v, want 42s", d)
+	}
+	for _, bad := range []string{"", "0", "-5", "not-a-date", base.Add(-10 * time.Second).Format(http.TimeFormat)} {
+		if d := parseRetryAfter(bad, base); d != 15*time.Second {
+			t.Errorf("fallback for %q: got %v, want 15s", bad, d)
+		}
 	}
 }
 
@@ -165,5 +189,65 @@ func TestDownloadCover(t *testing.T) {
 
 	if _, err := DownloadCover(context.Background(), srv.Client(), srv.URL+"/bad", coversDir, "u-2", "source"); err == nil {
 		t.Fatalf("expected non-image download to fail")
+	}
+}
+
+func TestAniListRejectsInvalidZeroIDInDetailResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"Media":{"id":0,"title":{"romaji":"Bad"}}}}`))
+	}))
+	defer srv.Close()
+
+	adapter := &AniListAdapter{Endpoint: srv.URL, Client: srv.Client()}
+	if _, err := adapter.GetDetail(context.Background(), "anime", "123"); err == nil {
+		t.Fatalf("expected error when AniList response has id <= 0")
+	}
+}
+
+func TestStripHTMLRemovesCommentsAndPreservesMathOperators(t *testing.T) {
+	in := `<!-- hidden comment -->Hello <b>World</b><br/>a < b and c > d<!-- multi
+line -->!`
+	got := StripHTML(in)
+	want := "Hello World\na < b and c > d!"
+	if got != want {
+		t.Fatalf("StripHTML() = %q, want %q", got, want)
+	}
+}
+
+func TestParseRetryAfterOverflowAndSubSecondDate(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 500_000_000, time.UTC)
+
+	// Số giây siêu lớn vượt int64 hoặc vượt trần -> giới hạn maxRetryAfter (1h), tuyệt đối không tràn thành số âm.
+	if got := parseRetryAfter("99999999999999999999999999999", now); got != maxRetryAfter {
+		t.Fatalf("expected maxRetryAfter (%v) for huge integer, got %v", maxRetryAfter, got)
+	}
+	if got := parseRetryAfter("9223372036854775807", now); got != maxRetryAfter {
+		t.Fatalf("expected maxRetryAfter (%v) for MaxInt64, got %v", maxRetryAfter, got)
+	}
+	if got := parseRetryAfter("-999999999999999999999999", now); got != defaultRetryAfter {
+		t.Fatalf("expected defaultRetryAfter for huge negative integer, got %v", defaultRetryAfter)
+	}
+
+	// HTTP-date cách hiện tại < 1s (500ms) -> retryAfterDisplaySeconds phải là 1, không in "0 giây".
+	futureDate := time.Date(2026, 12, 25, 12, 0, 1, 0, time.UTC).Format(http.TimeFormat)
+	d := parseRetryAfter(futureDate, now)
+	if d != 500*time.Millisecond {
+		t.Fatalf("expected 500ms duration, got %v", d)
+	}
+	if sec := retryAfterDisplaySeconds(d); sec != 1 {
+		t.Fatalf("expected display seconds = 1 (never 0), got %d", sec)
+	}
+
+	// Kiểm tra thông báo 429 từ AniList không bao giờ in "sau 0 giây".
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", time.Now().UTC().Add(1*time.Second).Format(http.TimeFormat))
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	adapter := &AniListAdapter{Endpoint: srv.URL, Client: srv.Client()}
+	_, err := adapter.Search(context.Background(), "anime", "Test")
+	if err == nil || strings.Contains(err.Error(), "sau 0 giây") {
+		t.Fatalf("429 error must not say 'sau 0 giây', got %v", err)
 	}
 }

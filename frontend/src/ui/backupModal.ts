@@ -7,6 +7,7 @@ import {
   statusLabel,
 } from "../api/client";
 import { createIcon, el } from "./dom";
+import { isTopmostModal } from "./modalGuard";
 
 export interface BackupModalOptions {
   onRestored: () => Promise<void>;
@@ -584,7 +585,7 @@ export function openBackupModal(opts: BackupModalOptions): void {
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
+    if (e.key === "Escape" && isTopmostModal(backdrop)) {
       e.preventDefault();
       cleanup();
     }

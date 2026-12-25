@@ -15,7 +15,10 @@ import (
 	"time"
 )
 
-const defaultAniListEndpoint = "https://graphql.anilist.co"
+const (
+	defaultAniListEndpoint = "https://graphql.anilist.co"
+	maxAniListBodyBytes    = 4 * 1024 * 1024
+)
 
 // RateLimitError biểu diễn lỗi giới hạn lượt gọi (HTTP 429) kèm thời gian cần chờ nếu có.
 type RateLimitError struct {
@@ -395,6 +398,9 @@ func (a *AniListAdapter) GetDetail(ctx context.Context, category, sourceID strin
 	if err := json.Unmarshal(parsed.Media, &m); err != nil {
 		return WorkData{}, fmt.Errorf("không đọc được chi tiết tác phẩm từ AniList: %w", err)
 	}
+	if m.ID <= 0 {
+		return WorkData{}, fmt.Errorf("dữ liệu tác phẩm #%s từ AniList không hợp lệ (thiếu ID)", sourceID)
+	}
 
 	title := pickAniListTitle(m.Title.Romaji, m.Title.English, m.Title.Native)
 	total, unit := pickAniListProgress(category, m.Episodes, m.Volumes, m.Chapters)
@@ -477,9 +483,12 @@ func (a *AniListAdapter) doGraphQL(ctx context.Context, query string, variables 
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAniListBodyBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("lỗi đọc phản hồi từ AniList: %w", err)
+	}
+	if len(body) > maxAniListBodyBytes {
+		return nil, fmt.Errorf("phản hồi từ AniList vượt quá giới hạn kích thước an toàn")
 	}
 
 	if remStr := strings.TrimSpace(resp.Header.Get("X-RateLimit-Remaining")); remStr != "" {
@@ -493,18 +502,15 @@ func (a *AniListAdapter) doGraphQL(ctx context.Context, query string, variables 
 
 	if resp.StatusCode == http.StatusTooManyRequests {
 		retryAfter := strings.TrimSpace(resp.Header.Get("Retry-After"))
-		var wait time.Duration
-		if sec, convErr := strconv.Atoi(retryAfter); convErr == nil && sec > 0 {
-			wait = time.Duration(sec) * time.Second
-		}
+		wait := parseRetryAfter(retryAfter, time.Now())
 		if retryAfter != "" {
 			return nil, &RateLimitError{
 				RetryAfter: wait,
-				Message:    fmt.Sprintf("AniList đang giới hạn lượt gọi (HTTP 429), vui lòng thử lại sau %s giây", retryAfter),
+				Message:    fmt.Sprintf("AniList đang giới hạn lượt gọi (HTTP 429), vui lòng thử lại sau %d giây", retryAfterDisplaySeconds(wait)),
 			}
 		}
 		return nil, &RateLimitError{
-			RetryAfter: 15 * time.Second,
+			RetryAfter: wait,
 			Message:    "AniList đang giới hạn lượt gọi (HTTP 429), vui lòng chờ một lát rồi thử lại",
 		}
 	}
@@ -664,17 +670,19 @@ func collectUniqueStrings(exclude string, items []string) []string {
 }
 
 var (
-	reHTMLBr   = regexp.MustCompile(`(?i)<br\s*/?>`)
-	reHTMLTag  = regexp.MustCompile(`<[^>]+>`)
-	reManyNL   = regexp.MustCompile(`\n{3,}`)
+	reHTMLComment = regexp.MustCompile(`<!--[\s\S]*?-->`)
+	reHTMLBr      = regexp.MustCompile(`(?i)<br\s*/?>`)
+	reHTMLTag     = regexp.MustCompile(`</?[a-zA-Z][^<>]*>`)
+	reManyNL      = regexp.MustCompile(`\n{3,}`)
 )
 
-// StripHTML đổi <br> thành xuống dòng, bỏ thẻ HTML và giải mã HTML entities thành chữ thuần an toàn.
+// StripHTML đổi <br> thành xuống dòng, bỏ comment/thẻ HTML và giải mã HTML entities thành chữ thuần an toàn.
 func StripHTML(raw string) string {
 	if strings.TrimSpace(raw) == "" {
 		return ""
 	}
 	s := strings.ReplaceAll(raw, "\r\n", "\n")
+	s = reHTMLComment.ReplaceAllString(s, "")
 	s = reHTMLBr.ReplaceAllString(s, "\n")
 	s = reHTMLTag.ReplaceAllString(s, "")
 	s = html.UnescapeString(s)

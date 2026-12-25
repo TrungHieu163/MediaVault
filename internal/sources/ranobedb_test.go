@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -311,5 +312,130 @@ func TestCleanRanobeDBDescription_StripsFromAttributionLine(t *testing.T) {
 				t.Errorf("CleanRanobeDBDescription() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRanobeDBCacheDeepCloneUsesAdapterNowAndImageURLEscape(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"series": map[string]any{
+				"id":          4444,
+				"title":       "Cache Novel",
+				"romaji_orig": "Cache Novel",
+				"start_date":  20200101,
+				"tags":        []map[string]any{{"id": 1, "name": "fantasy", "ttype": "genre"}},
+				"books": []map[string]any{
+					{
+						"id":             1,
+						"title":          "Vol 1",
+						"sort_order":     1,
+						"book_type":      "main",
+						"c_release_date": 20200101,
+						"image":          map[string]any{"filename": "dir/cover #1.jpg"},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	cur := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	adapter := &RanobeDBAdapter{
+		BaseURL:      srv.URL,
+		ImageBaseURL: "https://images.ranobedb.org",
+		Client:       srv.Client(),
+		MinInterval:  0,
+		Now:          func() time.Time { return cur },
+	}
+
+	d1, err := adapter.GetDetail(context.Background(), "novel", "4444")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d1.CoverURL != "https://images.ranobedb.org/dir/cover%20%231.jpg" {
+		t.Fatalf("expected escaped CoverURL, got %q", d1.CoverURL)
+	}
+	// Sửa ngầm slice/pointer ở kết quả trả về -> cache bên trong KHÔNG được bị ảnh hưởng.
+	d1.Tags[0] = "MUTATED"
+	*d1.Year = 1999
+
+	// Gọi lại trong TTL -> hit cache (vẫn 1 HTTP call) và nhận bản sạch không bị mutate.
+	d2, err := adapter.GetDetail(context.Background(), "novel", "4444")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if atomic.LoadInt32(&calls) != 1 {
+		t.Fatalf("expected cache hit (1 call), got %d", calls)
+	}
+	if d2.Tags[0] != "Fantasy" || *d2.Year != 2020 {
+		t.Fatalf("cache was mutated by caller: tags=%v year=%v", d2.Tags, *d2.Year)
+	}
+
+	// Tua đồng hồ a.Now() qua TTL (11 phút) -> cache hết hạn, phải gọi HTTP lần 2.
+	cur = cur.Add(11 * time.Minute)
+	if _, err := adapter.GetDetail(context.Background(), "novel", "4444"); err != nil {
+		t.Fatal(err)
+	}
+	if atomic.LoadInt32(&calls) != 2 {
+		t.Fatalf("expected cache expired via a.now() (2 calls), got %d", calls)
+	}
+}
+
+func TestRanobeDBWaitRateLimitSerializesConcurrentCallers(t *testing.T) {
+	adapter := &RanobeDBAdapter{
+		MinInterval: 30 * time.Millisecond,
+	}
+	start := time.Now()
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := adapter.waitRateLimit(context.Background()); err != nil {
+				t.Errorf("waitRateLimit err: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	elapsed := time.Since(start)
+	// 3 lượt gọi song song với MinInterval=30ms phải đặt chỗ t0, t0+30ms, t0+60ms -> tổng >= ~50ms.
+	if elapsed < 50*time.Millisecond {
+		t.Fatalf("expected concurrent waitRateLimit callers serialized (>=50ms), took %v", elapsed)
+	}
+}
+
+func TestRanobeDBWaitRateLimitRespectsPreCanceledAndRestoresSlotOnMidWaitCancel(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	adapter := &RanobeDBAdapter{
+		MinInterval: 200 * time.Millisecond,
+		Now:         func() time.Time { return now },
+	}
+
+	// 1. Context đã bị hủy trước khi gọi -> trả lỗi ngay và KHÔNG đặt chỗ lastReqAt.
+	preCtx, preCancel := context.WithCancel(context.Background())
+	preCancel()
+	if err := adapter.waitRateLimit(preCtx); err == nil {
+		t.Fatalf("expected canceled error for pre-canceled ctx")
+	}
+	if !adapter.lastReqAt.IsZero() {
+		t.Fatalf("pre-canceled ctx must not reserve lastReqAt, got %v", adapter.lastReqAt)
+	}
+
+	// 2. Request đầu tiên đặt slot tại now.
+	if err := adapter.waitRateLimit(context.Background()); err != nil {
+		t.Fatalf("first waitRateLimit failed: %v", err)
+	}
+	firstSlot := adapter.lastReqAt
+
+	// 3. Request thứ hai bị hủy giữa chừng trong lúc chờ -> phải hoàn lại lastReqAt về firstSlot.
+	midCtx, midCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer midCancel()
+	if err := adapter.waitRateLimit(midCtx); err == nil {
+		t.Fatalf("expected deadline exceeded on mid-wait cancel")
+	}
+	if !adapter.lastReqAt.Equal(firstSlot) {
+		t.Fatalf("expected lastReqAt restored to %v after mid-wait cancel, got %v", firstSlot, adapter.lastReqAt)
 	}
 }

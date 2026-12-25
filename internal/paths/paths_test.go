@@ -62,3 +62,17 @@ func TestResolveWithEnvOverride(t *testing.T) {
 		t.Fatalf("DataDir = %q, want %q", p.DataDir, custom)
 	}
 }
+
+func TestIsInsideDirCaseInsensitiveOnWindows(t *testing.T) {
+	parent := t.TempDir()
+	child := filepath.Join(parent, "sub", "bin")
+	if err := os.MkdirAll(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !isInsideDir(child, parent) {
+		t.Fatalf("expected %q inside %q", child, parent)
+	}
+	if isInsideDir(parent, child) {
+		t.Fatalf("expected %q NOT inside %q", parent, child)
+	}
+}

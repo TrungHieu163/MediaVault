@@ -49,7 +49,9 @@ func (a *App) adapterFor(category, sourceName string) (sources.Adapter, error) {
 		if src != "" && src != "rawg" {
 			return nil, fmt.Errorf("mục Game chỉ hỗ trợ nguồn RAWG (không hỗ trợ %q)", sourceName)
 		}
+		a.configMu.Lock()
 		cfg, err := config.Load(a.paths.ConfigPath)
+		a.configMu.Unlock()
 		if err != nil {
 			return nil, err
 		}
@@ -70,10 +72,12 @@ func (a *App) adapterForCategory(category string) (sources.Adapter, error) {
 // annotateRanobeDBAniListDuplicates kiểm tra tối đa maxChecks ứng viên đầu tiên của RanobeDB
 // xem có trùng anilist_id với bộ Novel nào từ AniList đang có trong thư viện hay không (Yêu cầu 4).
 func (a *App) annotateRanobeDBAniListDuplicates(ctx context.Context, items []sources.SearchItem, maxChecks int) {
-	if a.ranobedb == nil || a.store == nil || len(items) == 0 || maxChecks <= 0 {
+	if a.ranobedb == nil || len(items) == 0 || maxChecks <= 0 {
 		return
 	}
-	aniListMap, err := a.store.GetAniListNovelMap()
+	aniListMap, err := withStoreVal(a, func(store *db.Store) (map[string]string, error) {
+		return store.GetAniListNovelMap()
+	})
 	if err != nil || len(aniListMap) == 0 {
 		return
 	}
@@ -110,7 +114,9 @@ func (a *App) annotateRanobeDBAniListDuplicates(ctx context.Context, items []sou
 // - Nếu đang đổi từ AniList sang RanobeDB: kiểm tra anilist_id để đưa kết quả khớp chính xác lên đầu (Yêu cầu 4).
 // - Tuyệt đối không tự đổi nguồn — luôn trả danh sách để người dùng tự chọn.
 func (a *App) SearchSourceForAttach(workUUID, sourceName, manualQuery string) ([]sources.SearchItem, error) {
-	work, err := a.store.GetWorkDetail(workUUID)
+	work, err := withStoreVal(a, func(store *db.Store) (db.WorkDetail, error) {
+		return store.GetWorkDetail(workUUID)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +216,9 @@ func (a *App) promoteMatchingAniListResult(ctx context.Context, targetAniListID 
 }
 
 func (a *App) extractStoredRanobeDBAniListID(workUUID string) string {
-	raw, err := a.store.GetWorkSourceRawJSON(workUUID)
+	raw, err := withStoreVal(a, func(store *db.Store) (string, error) {
+		return store.GetWorkSourceRawJSON(workUUID)
+	})
 	if err != nil || strings.TrimSpace(raw) == "" {
 		return ""
 	}
@@ -255,7 +263,9 @@ func (a *App) promoteOrPrependAniListID(ctx context.Context, targetAniID string,
 		Format:         "NOVEL",
 		MatchedAniList: true,
 	}
-	existingMap, _ := a.store.GetExistingSourceIDs("anilist", "novel", []string{top.SourceID})
+	existingMap, _ := withStoreVal(a, func(store *db.Store) (map[string]bool, error) {
+		return store.GetExistingSourceIDs("anilist", "novel", []string{top.SourceID})
+	})
 	top.AlreadyInDB = existingMap[top.SourceID]
 	return append([]sources.SearchItem{top}, items...)
 }

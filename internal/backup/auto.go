@@ -137,10 +137,12 @@ func PruneAutoBackups(dir string, maxKeep int) error {
 		return nil
 	}
 
-	// Sắp xếp mới nhất lên đầu (theo tên YYYYMMDD giảm dần, sau đó theo thời gian sửa file).
+	// Sắp xếp mới nhất lên đầu (so sánh tên không phân biệt hoa/thường theo YYYYMMDD giảm dần, sau đó theo thời gian sửa file).
 	sort.Slice(files, func(i, j int) bool {
-		if files[i].name != files[j].name {
-			return files[i].name > files[j].name
+		li := strings.ToLower(files[i].name)
+		lj := strings.ToLower(files[j].name)
+		if li != lj {
+			return li > lj
 		}
 		return files[i].modTime.After(files[j].modTime)
 	})

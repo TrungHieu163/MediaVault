@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"mediavault/internal/paths"
 	_ "modernc.org/sqlite"
 )
 
@@ -80,17 +81,35 @@ func (s *Store) SchemaVersion() (int, error) {
 }
 
 // SnapshotTo chụp toàn bộ database hiện tại (gồm cả WAL) thành một file SQLite độc lập bằng VACUUM INTO.
+// Ghi vào file tạm cạnh đích rồi thay thế nguyên tử sang destPath (không bao giờ xóa destPath trước).
 func (s *Store) SnapshotTo(destPath string) error {
-	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+	dir := filepath.Dir(destPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("không thể tạo thư mục đích cho bản chụp DB: %w", err)
 	}
-	// VACUUM INTO yêu cầu file đích chưa tồn tại.
-	if err := os.Remove(destPath); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("không thể dọn file đích cũ: %w", err)
+	// Tạo tên file tạm duy nhất rồi gỡ ngay file rỗng vì SQLite VACUUM INTO yêu cầu file đích chưa tồn tại.
+	tmpFile, err := os.CreateTemp(dir, ".mv-snapshot-*.db.tmp")
+	if err != nil {
+		return fmt.Errorf("không thể tạo file tạm cho bản chụp DB: %w", err)
 	}
-	if _, err := s.sqlDB.Exec(`VACUUM INTO ?;`, destPath); err != nil {
+	tmpPath := tmpFile.Name()
+	_ = tmpFile.Close()
+	_ = os.Remove(tmpPath)
+
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := s.sqlDB.Exec(`VACUUM INTO ?;`, tmpPath); err != nil {
 		return fmt.Errorf("chụp database bằng VACUUM INTO thất bại: %w", err)
 	}
+	if err := paths.ReplaceFileAtomic(tmpPath, destPath); err != nil {
+		return fmt.Errorf("không thể lưu bản chụp DB tới %s: %w", destPath, err)
+	}
+	cleanup = false
 	return nil
 }
 

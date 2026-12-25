@@ -18,8 +18,9 @@ const (
 	defaultRAWGBaseURL  = "https://api.rawg.io/api"
 	defaultSteamCDNBase = "https://shared.fastly.steamstatic.com"
 
-	rawgSubPageSize = 40
-	rawgMaxSubPages = 15 // tối đa 600 mục DLC/series mỗi game để tránh vòng lặp vô hạn
+	rawgSubPageSize  = 40
+	rawgMaxSubPages  = 15 // tối đa 600 mục DLC/series mỗi game để tránh vòng lặp vô hạn
+	maxRAWGBodyBytes = 4 * 1024 * 1024
 )
 
 var (
@@ -275,6 +276,9 @@ func (r *RAWGAdapter) GetDetail(ctx context.Context, category, sourceID string) 
 	if err := json.Unmarshal(raw, &g); err != nil {
 		return WorkData{}, fmt.Errorf("không đọc được chi tiết game từ RAWG: %w", err)
 	}
+	if g.ID <= 0 {
+		return WorkData{}, fmt.Errorf("dữ liệu game #%s từ RAWG không hợp lệ (thiếu ID)", sourceID)
+	}
 
 	title := strings.TrimSpace(g.Name)
 	if title == "" {
@@ -509,14 +513,35 @@ func (r *RAWGAdapter) doGET(ctx context.Context, path string, params map[string]
 
 	resp, err := client.Do(req)
 	if err != nil {
-		// Tuyệt đối không để lọt URL chứa ?key=... vào thông báo lỗi.
+		// Giữ nguyên ngữ nghĩa context.Canceled / context.DeadlineExceeded nhưng tuyệt đối không để lọt URL chứa ?key=...
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("kết nối tới RAWG bị hủy hoặc quá thời gian: %w", ctxErr)
+		}
+		if errors.Is(err, context.Canceled) {
+			return nil, fmt.Errorf("kết nối tới RAWG bị hủy: %w", context.Canceled)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("kết nối tới RAWG quá thời gian: %w", context.DeadlineExceeded)
+		}
 		return nil, fmt.Errorf("không kết nối được tới RAWG (hãy kiểm tra kết nối mạng)")
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRAWGBodyBytes+1))
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("đọc phản hồi từ RAWG bị hủy hoặc quá thời gian: %w", ctxErr)
+		}
+		if errors.Is(err, context.Canceled) {
+			return nil, fmt.Errorf("đọc phản hồi từ RAWG bị hủy: %w", context.Canceled)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("đọc phản hồi từ RAWG quá thời gian: %w", context.DeadlineExceeded)
+		}
 		return nil, fmt.Errorf("lỗi đọc phản hồi từ RAWG")
+	}
+	if len(body) > maxRAWGBodyBytes {
+		return nil, fmt.Errorf("phản hồi từ RAWG vượt quá giới hạn kích thước an toàn")
 	}
 
 	switch resp.StatusCode {
@@ -525,7 +550,18 @@ func (r *RAWGAdapter) doGET(ctx context.Context, path string, params map[string]
 	case http.StatusNotFound:
 		return nil, fmt.Errorf("không tìm thấy game này trên RAWG (HTTP 404)")
 	case http.StatusTooManyRequests:
-		return nil, fmt.Errorf("RAWG đang giới hạn lượt gọi (HTTP 429), vui lòng thử lại sau")
+		retryAfter := strings.TrimSpace(resp.Header.Get("Retry-After"))
+		wait := parseRetryAfter(retryAfter, time.Now())
+		if retryAfter != "" {
+			return nil, &RateLimitError{
+				RetryAfter: wait,
+				Message:    fmt.Sprintf("RAWG đang giới hạn lượt gọi (HTTP 429), vui lòng thử lại sau %d giây", retryAfterDisplaySeconds(wait)),
+			}
+		}
+		return nil, &RateLimitError{
+			RetryAfter: wait,
+			Message:    "RAWG đang giới hạn lượt gọi (HTTP 429), vui lòng thử lại sau",
+		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("RAWG trả về lỗi HTTP %d", resp.StatusCode)
@@ -556,7 +592,7 @@ func parseYearPrefix(released string) *int {
 func rawgSiteURL(slug string, id int) string {
 	s := strings.TrimSpace(slug)
 	if s != "" {
-		return "https://rawg.io/games/" + s
+		return "https://rawg.io/games/" + url.PathEscape(s)
 	}
 	if id > 0 {
 		return fmt.Sprintf("https://rawg.io/games/%d", id)
@@ -623,14 +659,16 @@ func (r *RAWGAdapter) tryResolveSteamVerticalCover(ctx context.Context, gameID i
 			continue
 		}
 		resp, err := client.Do(req)
-		cancel()
 		if err != nil {
+			cancel()
 			// Nếu lỗi kết nối/DNS (vd ISP chặn steamstatic.com) thì dừng thử ngay.
 			return ""
 		}
-		_ = resp.Body.Close()
+		statusCode := resp.StatusCode
 		ct := strings.ToLower(resp.Header.Get("Content-Type"))
-		if resp.StatusCode == http.StatusOK && strings.HasPrefix(ct, "image/") {
+		_ = resp.Body.Close()
+		cancel()
+		if statusCode == http.StatusOK && strings.HasPrefix(ct, "image/") {
 			return candidate
 		}
 	}

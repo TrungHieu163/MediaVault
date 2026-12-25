@@ -82,7 +82,16 @@ export interface LinkItem {
 }
 
 export interface LockedFieldInfo {
-  field: "title" | "year" | "total" | "description" | "cover" | "creators" | "tags" | string;
+  field:
+    | "title"
+    | "year"
+    | "total"
+    | "chapters"
+    | "description"
+    | "cover"
+    | "creators"
+    | "tags"
+    | string;
   sourcePreview: string;
 }
 
@@ -725,6 +734,8 @@ export function lockedFieldLabel(field: string, cat: Category): string {
       return yearLabel(cat);
     case "total":
       return cat === "anime" ? "Số tập" : "Số vol";
+    case "chapters":
+      return "Số chap";
     case "description":
       return cat === "game" ? "Mô tả" : "Tóm tắt";
     case "cover":

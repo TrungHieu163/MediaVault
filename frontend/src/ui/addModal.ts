@@ -91,6 +91,8 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   let hasRawgKey: boolean | null = null;
   let searchSeq = 0;
   let hasSearchResults = false;
+  let adding = false;
+  let closed = false;
 
   const backdrop = el("div", "modal-backdrop");
   const modal = el("div", "modal modal-add");
@@ -401,7 +403,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
     if (src === "rawg") {
       const link = el("button", "source-origin-link", "Dữ liệu từ RAWG");
       link.type = "button";
-      link.addEventListener("click", () => void api.openExternalURL("https://rawg.io"));
+      link.addEventListener("click", () => void api.openExternalURL("https://rawg.io").catch(() => {}));
       sourceHint.replaceChildren(
         link,
         document.createTextNode(" · Ảnh tải về cục bộ để xem offline · Esc để đóng")
@@ -409,7 +411,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
     } else if (src === "ranobedb") {
       const link = el("button", "source-origin-link", "Dữ liệu từ RanobeDB");
       link.type = "button";
-      link.addEventListener("click", () => void api.openExternalURL("https://ranobedb.org"));
+      link.addEventListener("click", () => void api.openExternalURL("https://ranobedb.org").catch(() => {}));
       sourceHint.replaceChildren(
         link,
         document.createTextNode(" (ODbL) · Có danh sách tập Vol · Esc để đóng")
@@ -476,6 +478,22 @@ export function openAddWorkModal(opts: AddModalOptions): void {
       );
     }
     sourceResultsEl.replaceChildren(box);
+  };
+
+  const setAddingState = (isAdding: boolean) => {
+    adding = isAdding;
+    closeBtn.disabled = isAdding;
+    sourceCloseBtn.disabled = isAdding;
+    cancelBtn.disabled = isAdding;
+    batchModeBtn.disabled = isAdding;
+    manualModeBtn.disabled = isAdding;
+    sourceModeBtn.disabled = isAdding;
+    searchBtn.disabled = isAdding;
+    searchBySelect.disabled = isAdding;
+    novelSourceSelect.disabled = isAdding;
+    for (const btn of catButtons.values()) {
+      btn.disabled = isAdding;
+    }
   };
 
   const renderSearchResults = (items: SearchSourceItem[], query: string) => {
@@ -552,7 +570,13 @@ export function openAddWorkModal(opts: AddModalOptions): void {
           right.append(warn);
         }
 
-        const doAdd = async (triggerBtn: HTMLButtonElement, playedPlatforms: string[]) => {
+        const doAdd = async (
+          triggerBtn: HTMLButtonElement,
+          playedPlatforms: string[],
+          isDrawerConfirm: boolean
+        ) => {
+          if (adding || closed) return;
+          setAddingState(true);
           sourceError.hidden = true;
           triggerBtn.disabled = true;
           triggerBtn.textContent = "Đang tải...";
@@ -564,14 +588,22 @@ export function openAddWorkModal(opts: AddModalOptions): void {
               sourceId: item.sourceId,
               playedPlatforms,
             });
+            setAddingState(false);
+            if (closed) return;
             cleanup();
             opts.onCreated(created);
           } catch (err) {
+            setAddingState(false);
+            if (closed) return;
             sourceError.textContent =
               err instanceof Error ? err.message : "Không thể thêm tác phẩm từ nguồn.";
             sourceError.hidden = false;
             triggerBtn.disabled = false;
-            triggerBtn.replaceChildren(createIcon("plus", 13), el("span", undefined, "Thêm"));
+            if (isDrawerConfirm) {
+              triggerBtn.textContent = "Xác nhận thêm";
+            } else {
+              triggerBtn.replaceChildren(createIcon("plus", 13), el("span", undefined, "Thêm"));
+            }
           }
         };
 
@@ -604,6 +636,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
           drawer.append(checks, drawerBtns);
 
           addBtn.addEventListener("click", () => {
+            if (adding) return;
             if (openPlatDrawer && openPlatDrawer !== drawer) {
               openPlatDrawer.hidden = true;
             }
@@ -612,18 +645,19 @@ export function openAddWorkModal(opts: AddModalOptions): void {
             if (!drawer.hidden) confirmAddBtn.focus();
           });
           cancelDrawerBtn.addEventListener("click", () => {
+            if (adding) return;
             drawer.hidden = true;
             if (openPlatDrawer === drawer) openPlatDrawer = null;
           });
           confirmAddBtn.addEventListener("click", () => {
             const played = cbs.filter((c) => c.checked).map((c) => c.value);
-            void doAdd(confirmAddBtn, played);
+            void doAdd(confirmAddBtn, played, true);
           });
 
           wrapper.append(row, drawer);
         } else {
           addBtn.addEventListener("click", () => {
-            void doAdd(addBtn, []);
+            void doAdd(addBtn, [], false);
           });
           wrapper.append(row);
         }
@@ -639,11 +673,14 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   };
 
   const runSearch = async () => {
+    if (adding || closed) return;
     sourceError.hidden = true;
+    const mySeq = ++searchSeq;
     if (selectedCategory === "game") {
       if (hasRawgKey === null) {
         const cfg = await api.getSettings().catch(() => null);
         hasRawgKey = cfg ? cfg.hasRawgKey : false;
+        if (closed || adding || mySeq !== searchSeq || selectedCategory !== "game") return;
       }
       if (!hasRawgKey) {
         renderMissingRawgKey();
@@ -659,7 +696,6 @@ export function openAddWorkModal(opts: AddModalOptions): void {
 
     const srcCode = activeSourceCode();
     const srcName = activeSourceTitle();
-    const mySeq = ++searchSeq;
     searchBtn.disabled = true;
     searchBtn.textContent = "Đang tìm...";
     sourceResultsEl.replaceChildren(el("div", "source-state", `Đang tìm kiếm trên ${srcName}...`));
@@ -669,10 +705,10 @@ export function openAddWorkModal(opts: AddModalOptions): void {
         searchBySelect.value === "creator"
           ? await api.searchSourceByCreator(selectedCategory, q, srcCode)
           : await api.searchSource(selectedCategory, q, srcCode);
-      if (mySeq !== searchSeq) return;
+      if (closed || mySeq !== searchSeq) return;
       renderSearchResults(items, q);
     } catch (err) {
-      if (mySeq !== searchSeq) return;
+      if (closed || mySeq !== searchSeq) return;
       const msg = err instanceof Error ? err.message : "Tìm kiếm thất bại.";
       if (selectedCategory === "game" && msg.toLowerCase().includes("chưa có rawg api key")) {
         hasRawgKey = false;
@@ -683,8 +719,8 @@ export function openAddWorkModal(opts: AddModalOptions): void {
         sourceResultsEl.replaceChildren();
       }
     } finally {
-      if (mySeq === searchSeq) {
-        searchBtn.disabled = false;
+      if (!closed && mySeq === searchSeq) {
+        searchBtn.disabled = adding;
         searchBtn.textContent = "Tìm";
       }
     }
@@ -692,10 +728,12 @@ export function openAddWorkModal(opts: AddModalOptions): void {
 
   searchBarForm.addEventListener("submit", (e) => {
     e.preventDefault();
+    if (adding) return;
     void runSearch();
   });
 
   searchBySelect.addEventListener("change", () => {
+    if (adding) return;
     applyCategoryUI(selectedCategory);
     if (searchInput.value.trim()) {
       void runSearch();
@@ -705,6 +743,10 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   });
 
   novelSourceSelect.addEventListener("change", () => {
+    if (adding) {
+      novelSourceSelect.value = novelSource;
+      return;
+    }
     novelSource = novelSourceSelect.value === "ranobedb" ? "ranobedb" : "anilist";
     applyCategoryUI(selectedCategory);
     if (searchInput.value.trim()) {
@@ -715,6 +757,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   });
 
   const setMode = (mode: AddMode) => {
+    if (adding) return;
     activeMode = mode;
     modal.classList.toggle("mode-source", mode === "source");
     sourceModeBtn.classList.toggle("active", mode === "source");
@@ -781,17 +824,26 @@ export function openAddWorkModal(opts: AddModalOptions): void {
     renderSourcePlaceholder();
 
     if (cat === "game" && hasRawgKey === null) {
-      void api.getSettings().then((info) => {
-        hasRawgKey = info.hasRawgKey;
-        if (selectedCategory === "game" && activeMode === "source" && !searchInput.value.trim()) {
-          renderSourcePlaceholder();
-        }
-      });
+      void api
+        .getSettings()
+        .then((info) => {
+          hasRawgKey = info.hasRawgKey;
+          if (selectedCategory === "game" && activeMode === "source" && !searchInput.value.trim()) {
+            renderSourcePlaceholder();
+          }
+        })
+        .catch(() => {});
     }
   };
 
-  sourceModeBtn.addEventListener("click", () => setMode("source"));
-  manualModeBtn.addEventListener("click", () => setMode("manual"));
+  sourceModeBtn.addEventListener("click", () => {
+    if (adding) return;
+    setMode("source");
+  });
+  manualModeBtn.addEventListener("click", () => {
+    if (adding) return;
+    setMode("manual");
+  });
   const isDirty = (): boolean => {
     if (searchInput.value.trim() !== "" || hasSearchResults) return true;
     if (
@@ -821,6 +873,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   });
 
   batchModeBtn.addEventListener("click", () => {
+    if (adding) return;
     const curStatus = (
       activeMode === "source" ? sourceStatusSelect.value : statusSelect.value
     ) as WorkStatus;
@@ -877,7 +930,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
 
   for (const [id, btn] of catButtons.entries()) {
     btn.addEventListener("click", () => {
-      if (selectedCategory === id) return;
+      if (adding || selectedCategory === id) return;
       applyCategoryUI(id);
       checkDup();
       if (activeMode === "source" && searchInput.value.trim()) {
@@ -906,7 +959,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   clearCoverBtn.addEventListener("click", () => setCover(""));
 
   const onPaste = async (e: ClipboardEvent) => {
-    if (activeMode !== "manual") return;
+    if (!isTopmostModal(backdrop) || activeMode !== "manual") return;
     const items = e.clipboardData?.items;
     if (!items) return;
     for (const item of Array.from(items)) {
@@ -928,12 +981,14 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   };
 
   const requestClose = () => {
+    if (adding) return;
     void guardClose(cleanup);
   };
 
   const unbindBackdrop = bindBackdropOutsideClose(backdrop, requestClose);
 
   const cleanup = () => {
+    closed = true;
     searchSeq++;
     window.clearTimeout(dupTimer);
     unbindBackdrop();
@@ -957,6 +1012,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
 
   manualForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (adding || closed) return;
     manualError.hidden = true;
 
     const title = titleInput.value.trim();
@@ -1033,6 +1089,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
       }
     }
 
+    setAddingState(true);
     submitBtn.disabled = true;
     submitBtn.textContent = "Đang lưu...";
     try {
@@ -1050,9 +1107,13 @@ export function openAddWorkModal(opts: AddModalOptions): void {
         creators,
         platforms,
       });
+      setAddingState(false);
+      if (closed) return;
       cleanup();
       opts.onCreated(created);
     } catch (err) {
+      setAddingState(false);
+      if (closed) return;
       manualError.textContent =
         err instanceof Error ? err.message : "Không thể lưu tác phẩm. Vui lòng thử lại.";
       manualError.hidden = false;

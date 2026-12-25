@@ -16,7 +16,10 @@ import (
 	"mediavault/internal/update"
 )
 
-const singleInstanceID = "com.mediavault.desktop.single-instance.v1"
+const (
+	singleInstanceID  = "com.mediavault.desktop.single-instance.v1"
+	preLaunchLockName = `Local\MediaVault.PreLaunchPrimary.v1`
+)
 
 //go:embed all:frontend/dist
 var assets embed.FS
@@ -49,13 +52,20 @@ func main() {
 		os.Exit(1)
 	}
 
-	// 2b. Nếu người dùng đã yêu cầu xóa sạch cache WebView từ phiên trước, dọn sạch data/webview/
+	// 2b. Chỉ xác nhận là tiến trình chính (primary instance) bằng named mutex trên Windows
+	// TRƯỚC khi dọn data/webview/, để lần mở thứ 2 không bao giờ xóa cache của cửa sổ đang chạy.
+	isPrimary, releasePrimaryLock := paths.TryAcquirePrimaryInstanceLock(preLaunchLockName)
+	defer releasePrimaryLock()
+
+	// Nếu người dùng đã yêu cầu xóa sạch cache WebView từ phiên trước, dọn sạch data/webview/
 	// TRƯỚC khi khởi tạo WebView2 để không bị Windows khóa file.
-	if cfg, cfgErr := config.Load(appPaths.ConfigPath); cfgErr == nil && cfg.ClearWebViewOnStart {
-		res := paths.PurgeWebViewDir(appPaths.WebviewDir)
-		if res.RemainingLocked == 0 {
-			cfg.ClearWebViewOnStart = false
-			_ = config.Save(appPaths.ConfigPath, cfg)
+	if isPrimary {
+		if cfg, cfgErr := config.Load(appPaths.ConfigPath); cfgErr == nil && cfg.ClearWebViewOnStart {
+			res := paths.PurgeWebViewDir(appPaths.WebviewDir)
+			if res.RemainingLocked == 0 {
+				cfg.ClearWebViewOnStart = false
+				_ = config.Save(appPaths.ConfigPath, cfg)
+			}
 		}
 	}
 

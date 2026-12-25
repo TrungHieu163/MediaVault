@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,11 +80,15 @@ type AddFromSourceRequest struct {
 	PlayedPlatforms []string `json:"playedPlatforms"`
 }
 
+var errStoreNotReady = errors.New("database chưa sẵn sàng")
+
 // App chứa các hàm Go được Wails đưa sang cho frontend gọi.
 type App struct {
+	ctxMu              sync.RWMutex
 	ctx                context.Context
 	started            atomic.Bool
-	mu                 sync.Mutex
+	mu                 sync.RWMutex // bảo vệ vòng đời a.store và a.dbSchemaVersion
+	configMu           sync.Mutex   // đồng bộ mọi luồng đọc -> sửa -> ghi data/config.json
 	closeMu            sync.Mutex
 	closingConfirmed   bool
 	closeFlushPending  bool
@@ -94,13 +99,54 @@ type App struct {
 	refreshCancel      context.CancelFunc
 	batchMu            sync.Mutex
 	batchCancel        context.CancelFunc
+	updating           atomic.Bool
+	updateMu           sync.Mutex
+	lastUpdateCheck    *update.CheckResult
 	paths              paths.AppPaths
 	store              *db.Store
 	anilist            *sources.AniListAdapter
 	ranobedb           *sources.RanobeDBAdapter
 	updater            *update.Checker
+	coverClient        *http.Client // nil ở bản chạy thật (dùng client chống SSRF mặc định); chỉ gán trong unit test
 	webViewVersion     string
 	dbSchemaVersion    int
+}
+
+func (a *App) getCtx() context.Context {
+	a.ctxMu.RLock()
+	ctx := a.ctx
+	a.ctxMu.RUnlock()
+	return ctx
+}
+
+func (a *App) setCtx(ctx context.Context) {
+	a.ctxMu.Lock()
+	a.ctx = ctx
+	a.ctxMu.Unlock()
+}
+
+func (a *App) cancelBackgroundTasks() {
+	a.CancelBatchAdd()
+	a.CancelBatchRefresh()
+}
+
+func (a *App) withStore(fn func(*db.Store) error) error {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.store == nil {
+		return errStoreNotReady
+	}
+	return fn(a.store)
+}
+
+func withStoreVal[T any](a *App, fn func(*db.Store) (T, error)) (T, error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.store == nil {
+		var zero T
+		return zero, errStoreNotReady
+	}
+	return fn(a.store)
 }
 
 func NewApp(appPaths paths.AppPaths, store *db.Store, webViewVersion string, dbSchemaVersion int) *App {
@@ -116,11 +162,14 @@ func NewApp(appPaths paths.AppPaths, store *db.Store, webViewVersion string, dbS
 }
 
 func (a *App) startup(ctx context.Context) {
-	a.ctx = ctx
+	a.setCtx(ctx)
 	a.started.Store(true)
 
 	// Mở SQLite sau khi SingleInstanceLock xác nhận đây là tiến trình chính duy nhất.
-	if a.store == nil {
+	a.mu.Lock()
+	needOpen := a.store == nil
+	a.mu.Unlock()
+	if needOpen {
 		store, err := db.Open(a.paths.DBPath, a.paths.BackupsDir)
 		if err != nil {
 			paths.ShowFatalErrorDialog("MediaVault — Lỗi Database", err.Error())
@@ -132,8 +181,10 @@ func (a *App) startup(ctx context.Context) {
 			paths.ShowFatalErrorDialog("MediaVault — Lỗi Database", err.Error())
 			os.Exit(1)
 		}
+		a.mu.Lock()
 		a.store = store
 		a.dbSchemaVersion = schemaVer
+		a.mu.Unlock()
 	}
 
 	// Nén ảnh bìa cũ một lần duy nhất (tự sao lưu ZIP trước; sao lưu lỗi thì dừng không nén).
@@ -157,12 +208,13 @@ func (a *App) wasPrimaryInstance() bool {
 
 // onSecondInstanceLaunch được Wails gọi khi người dùng mở thêm lần 2 — đưa cửa sổ hiện có lên trước.
 func (a *App) onSecondInstanceLaunch(_ options.SecondInstanceData) {
-	if a.ctx == nil {
+	appCtx := a.getCtx()
+	if appCtx == nil {
 		return
 	}
-	runtime.WindowUnminimise(a.ctx)
-	runtime.WindowShow(a.ctx)
-	runtime.Show(a.ctx)
+	runtime.WindowUnminimise(appCtx)
+	runtime.WindowShow(appCtx)
+	runtime.Show(appCtx)
 }
 
 // beforeClose chặn đóng cửa sổ lần đầu để giao diện kịp lưu ghi chú cá nhân đang gõ dở
@@ -189,8 +241,8 @@ func (a *App) beforeClose(ctx context.Context) (prevent bool) {
 		emitHook()
 	} else if ctx != nil {
 		runtime.EventsEmit(ctx, "app:before-close")
-	} else if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "app:before-close")
+	} else if appCtx := a.getCtx(); appCtx != nil {
+		runtime.EventsEmit(appCtx, "app:before-close")
 	}
 
 	// Hẹn giờ dự phòng: nếu WebView bị treo hoặc không phản hồi kịp thì vẫn đóng cửa sổ bình thường.
@@ -212,19 +264,20 @@ func (a *App) ConfirmReadyToClose() {
 	a.closingConfirmed = true
 	a.closeFlushPending = false
 	quitHook := a.onConfirmQuit
-	appCtx := a.ctx
 	a.closeMu.Unlock()
 
 	if quitHook != nil {
 		quitHook()
 		return
 	}
-	if appCtx != nil {
+	if appCtx := a.getCtx(); appCtx != nil {
 		runtime.Quit(appCtx)
 	}
 }
 
 func (a *App) shutdown(_ context.Context) {
+	a.cancelBackgroundTasks()
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.store == nil {
@@ -238,58 +291,86 @@ func (a *App) shutdown(_ context.Context) {
 // runOneTimeCoverOptimization tự nén toàn bộ ảnh bìa đang có 1 lần duy nhất nếu chưa từng chạy.
 // Luôn sao lưu ZIP trước; nếu sao lưu lỗi sẽ dừng ngay, không nén ảnh và không đánh dấu đã làm.
 func (a *App) runOneTimeCoverOptimization() {
-	if a.store == nil || strings.TrimSpace(a.paths.ConfigPath) == "" {
+	if strings.TrimSpace(a.paths.ConfigPath) == "" {
 		return
 	}
+	a.configMu.Lock()
 	cfg, err := config.Load(a.paths.ConfigPath)
+	a.configMu.Unlock()
 	if err != nil || cfg.CoversOptimized {
 		return
 	}
-	if _, err := covers.OptimizeExistingLibrary(a.store, a.paths.CoversDir, func() (string, error) {
-		return backup.CreatePreOptimizeBackup(a.store, a.paths.CoversDir, a.paths.BackupsDir, appVersion)
+	if err := a.withStore(func(store *db.Store) error {
+		_, optErr := covers.OptimizeExistingLibrary(store, a.paths.CoversDir, func() (string, error) {
+			return backup.CreatePreOptimizeBackup(store, a.paths.CoversDir, a.paths.BackupsDir, appVersion)
+		})
+		return optErr
 	}); err != nil {
 		// Sao lưu trước khi nén thất bại -> dừng an toàn, giữ nguyên ảnh gốc, thử lại ở lần mở sau.
 		return
 	}
-	cfg.CoversOptimized = true
-	_ = config.Save(a.paths.ConfigPath, cfg)
+	a.configMu.Lock()
+	if latest, loadErr := config.Load(a.paths.ConfigPath); loadErr == nil {
+		latest.CoversOptimized = true
+		_ = config.Save(a.paths.ConfigPath, latest)
+	}
+	a.configMu.Unlock()
 }
 
 // runOneTimeShadowedCoverCleanup dọn 1 lần duy nhất các file ảnh nguồn cũ bị ảnh riêng của người dùng che.
 // Luôn tạo bản sao lưu ZIP an toàn trước khi sửa DB và xóa file; nếu sao lưu lỗi sẽ dừng ngay, không xóa gì.
 func (a *App) runOneTimeShadowedCoverCleanup() {
-	if a.store == nil || strings.TrimSpace(a.paths.ConfigPath) == "" {
+	if strings.TrimSpace(a.paths.ConfigPath) == "" {
 		return
 	}
+	a.configMu.Lock()
 	cfg, err := config.Load(a.paths.ConfigPath)
+	a.configMu.Unlock()
 	if err != nil || cfg.ShadowedCoversCleaned {
 		return
 	}
-	count, err := a.store.CountShadowedSourceCovers()
+	count, err := withStoreVal(a, func(store *db.Store) (int, error) {
+		return store.CountShadowedSourceCovers()
+	})
 	if err != nil {
 		return
 	}
 	if count == 0 {
-		cfg.ShadowedCoversCleaned = true
-		_ = config.Save(a.paths.ConfigPath, cfg)
+		a.configMu.Lock()
+		if latest, loadErr := config.Load(a.paths.ConfigPath); loadErr == nil {
+			latest.ShadowedCoversCleaned = true
+			_ = config.Save(a.paths.ConfigPath, latest)
+		}
+		a.configMu.Unlock()
 		return
 	}
-	if _, err := backup.CreatePreOptimizeBackup(a.store, a.paths.CoversDir, a.paths.BackupsDir, appVersion); err != nil {
-		// Sao lưu thất bại -> giữ nguyên toàn bộ ảnh và thử lại ở lần mở sau.
-		return
-	}
-	shadowed, err := a.store.CleanupShadowedSourceCovers()
+	shadowed, err := withStoreVal(a, func(store *db.Store) ([]string, error) {
+		if _, bErr := backup.CreatePreOptimizeBackup(store, a.paths.CoversDir, a.paths.BackupsDir, appVersion); bErr != nil {
+			return nil, bErr
+		}
+		return store.CleanupShadowedSourceCovers()
+	})
 	if err != nil {
 		return
 	}
 	removeCoverFiles(a.paths.CoversDir, shadowed)
-	cfg.ShadowedCoversCleaned = true
-	_ = config.Save(a.paths.ConfigPath, cfg)
+	a.configMu.Lock()
+	if latest, loadErr := config.Load(a.paths.ConfigPath); loadErr == nil {
+		latest.ShadowedCoversCleaned = true
+		_ = config.Save(a.paths.ConfigPath, latest)
+	}
+	a.configMu.Unlock()
 }
 
 // runAutoBackupOnShutdownLocked tự sao lưu ZIP mỗi lần đóng app (ghi đè file ngày hôm nay, giữ 5 ngày gần nhất).
 // Nếu sao lưu thất bại thì ghi lại lỗi vào config.json để cảnh báo ở lần mở app sau, không bao giờ chặn việc đóng app.
 func (a *App) runAutoBackupOnShutdownLocked() {
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+
+	if a.store == nil {
+		return
+	}
 	cfg, err := config.Load(a.paths.ConfigPath)
 	if err != nil || !cfg.AutoBackupEnabled {
 		return
@@ -330,47 +411,64 @@ func (a *App) runAutoBackupOnShutdownLocked() {
 
 // GetAppInfo trả về phiên bản app, phiên bản schema DB và các đường dẫn thư mục data/ đang dùng.
 func (a *App) GetAppInfo() AppInfo {
+	a.mu.RLock()
+	schemaVer := a.dbSchemaVersion
+	a.mu.RUnlock()
 	return AppInfo{
 		Version:         appVersion,
 		WebViewVersion:  a.webViewVersion,
-		DBSchemaVersion: a.dbSchemaVersion,
+		DBSchemaVersion: schemaVer,
 		Paths:           a.paths,
 	}
 }
 
 // ListWorks trả về danh sách tác phẩm theo mục, trạng thái và (tùy chọn) tác giả/studio đang lọc.
 func (a *App) ListWorks(category, status, creator string) ([]db.WorkSummary, error) {
-	return a.store.ListWorks(category, status, creator)
+	return withStoreVal(a, func(store *db.Store) ([]db.WorkSummary, error) {
+		return store.ListWorks(category, status, creator)
+	})
 }
 
 // QueryWorks tìm kiếm, lọc đa tiêu chí và sắp xếp danh sách tác phẩm.
 func (a *App) QueryWorks(filter db.ListWorksFilter) ([]db.WorkSummary, error) {
-	return a.store.QueryWorks(filter)
+	return withStoreVal(a, func(store *db.Store) ([]db.WorkSummary, error) {
+		return store.QueryWorks(filter)
+	})
 }
 
 // QueryWorksPage truy vấn phân trang trực tiếp từ SQLite (LIMIT / OFFSET).
 func (a *App) QueryWorksPage(filter db.ListWorksFilter, page, pageSize int) (db.WorkPageResult, error) {
-	return a.store.QueryWorksPage(filter, page, pageSize)
+	return withStoreVal(a, func(store *db.Store) (db.WorkPageResult, error) {
+		return store.QueryWorksPage(filter, page, pageSize)
+	})
 }
 
 // GetFilterOptions trả về danh sách các giá trị lọc hiện có (Năm, Hệ máy, Series, Studio/Tác giả, Tag).
 func (a *App) GetFilterOptions() (db.FilterOptions, error) {
-	return a.store.GetFilterOptions()
+	return withStoreVal(a, func(store *db.Store) (db.FilterOptions, error) {
+		return store.GetFilterOptions()
+	})
 }
 
 // GetWorkDetail trả về chi tiết đầy đủ của một tác phẩm.
 func (a *App) GetWorkDetail(workUUID string) (db.WorkDetail, error) {
-	return a.store.GetWorkDetail(workUUID)
+	return withStoreVal(a, func(store *db.Store) (db.WorkDetail, error) {
+		return store.GetWorkDetail(workUUID)
+	})
 }
 
 // GetCounts trả về số lượng tác phẩm cho Sidebar và thanh 4 tab trạng thái.
 func (a *App) GetCounts(activeCategory string) (db.CountsSummary, error) {
-	return a.store.GetCounts(activeCategory)
+	return withStoreVal(a, func(store *db.Store) (db.CountsSummary, error) {
+		return store.GetCounts(activeCategory)
+	})
 }
 
 // CheckDuplicateTitle kiểm tra xem trong cùng mục đã có tác phẩm trùng tên hay chưa.
 func (a *App) CheckDuplicateTitle(category, title string) ([]db.WorkSummary, error) {
-	return a.store.FindWorksByNormalizedTitle(category, title)
+	return withStoreVal(a, func(store *db.Store) ([]db.WorkSummary, error) {
+		return store.FindWorksByNormalizedTitle(category, title)
+	})
 }
 
 // CreateManualWork lưu tác phẩm nhập tay mới cùng ảnh bìa cục bộ (nếu có).
@@ -382,21 +480,23 @@ func (a *App) CreateManualWork(req CreateManualRequest) (db.WorkDetail, error) {
 		return db.WorkDetail{}, err
 	}
 
-	detail, err := a.store.CreateManualWork(db.CreateManualWorkInput{
-		UUID:        workUUID,
-		Category:    req.Category,
-		Status:      req.Status,
-		Title:       req.Title,
-		Year:        req.Year,
-		Total:       req.Total,
-		Chapters:    req.Chapters,
-		Unit:        req.Unit,
-		Description: req.Description,
-		CoverFile:   coverFile,
-		Aliases:     req.Aliases,
-		UserTags:    req.UserTags,
-		Creators:    req.Creators,
-		Platforms:   req.Platforms,
+	detail, err := withStoreVal(a, func(store *db.Store) (db.WorkDetail, error) {
+		return store.CreateManualWork(db.CreateManualWorkInput{
+			UUID:        workUUID,
+			Category:    req.Category,
+			Status:      req.Status,
+			Title:       req.Title,
+			Year:        req.Year,
+			Total:       req.Total,
+			Chapters:    req.Chapters,
+			Unit:        req.Unit,
+			Description: req.Description,
+			CoverFile:   coverFile,
+			Aliases:     req.Aliases,
+			UserTags:    req.UserTags,
+			Creators:    req.Creators,
+			Platforms:   req.Platforms,
+		})
 	})
 	if err != nil {
 		if coverFile != "" {
@@ -409,224 +509,329 @@ func (a *App) CreateManualWork(req CreateManualRequest) (db.WorkDetail, error) {
 
 // ensureSourceCoverAvailable kiểm tra tác phẩm có nguồn đã có file ảnh nguồn hợp lệ trên đĩa chưa.
 // Nếu ws.cover_file trống hoặc thiếu file trên đĩa mà có cover_url, tải lại ảnh nguồn trước khi sửa DB/xóa ảnh riêng.
-func (a *App) ensureSourceCoverAvailable(workUUID string) (bool, error) {
-	ref, err := a.store.GetWorkSourceRef(workUUID)
+// Trả về (available, newlyDownloadedFile, prevCoverFile, err) để caller có thể rollback nếu bước cập nhật DB sau đó lỗi.
+func (a *App) ensureSourceCoverAvailable(workUUID string) (bool, string, string, error) {
+	ref, err := withStoreVal(a, func(store *db.Store) (db.SourceRefInfo, error) {
+		return store.GetWorkSourceRef(workUUID)
+	})
 	if err != nil {
+		if errors.Is(err, errStoreNotReady) {
+			return false, "", "", err
+		}
 		// Tác phẩm nhập tay (chưa gắn nguồn) -> không cần tải ảnh nguồn.
-		return false, nil
+		return false, "", "", nil
 	}
 	if ref.CoverFile != "" {
 		if _, statErr := os.Stat(filepath.Join(a.paths.CoversDir, ref.CoverFile)); statErr == nil {
-			return true, nil
+			return true, "", ref.CoverFile, nil
 		}
 	}
 	if strings.TrimSpace(ref.CoverURL) == "" {
-		return false, nil
+		return false, "", ref.CoverFile, nil
 	}
 
 	ctx, cancel := context.WithTimeout(a.requestContext(), 15*time.Second)
-	saved, dlErr := sources.DownloadCover(ctx, nil, ref.CoverURL, a.paths.CoversDir, workUUID, fmt.Sprintf("source_%d", time.Now().UnixMilli()))
+	suffix := fmt.Sprintf("source_%d_%s", time.Now().UnixMilli(), uuid.NewString()[:8])
+	saved, dlErr := sources.DownloadCover(ctx, a.coverClient, ref.CoverURL, a.paths.CoversDir, workUUID, suffix)
 	cancel()
 	if dlErr != nil || saved == "" {
 		if dlErr == nil {
 			dlErr = fmt.Errorf("không lưu được file ảnh bìa từ nguồn")
 		}
-		return false, dlErr
+		return false, "", ref.CoverFile, dlErr
 	}
-	if err := a.store.SetSourceCoverFile(workUUID, saved); err != nil {
+	if err := a.withStore(func(store *db.Store) error {
+		return store.SetSourceCoverFile(workUUID, saved)
+	}); err != nil {
 		_ = os.Remove(filepath.Join(a.paths.CoversDir, saved))
-		return false, err
+		return false, "", ref.CoverFile, err
 	}
-	return true, nil
+	return true, saved, ref.CoverFile, nil
 }
 
 // UpdateWork cập nhật thông tin tác phẩm và quản lý file ảnh bìa mới/cũ.
 func (a *App) UpdateWork(req UpdateWorkRequest) (db.WorkDetail, error) {
+	// Kiểm tra sớm dữ liệu đầu vào trước khi ghi/tải ảnh để tránh để lại tác dụng phụ khi input không hợp lệ.
+	if strings.TrimSpace(req.Title) == "" {
+		return db.WorkDetail{}, fmt.Errorf("tên tác phẩm không được để trống")
+	}
+	switch req.Status {
+	case "active", "completed", "planned", "dropped":
+	default:
+		return db.WorkDetail{}, fmt.Errorf("trạng thái không hợp lệ: %q", req.Status)
+	}
+	if req.Year != nil && (*req.Year < 1900 || *req.Year > 2100) {
+		return db.WorkDetail{}, fmt.Errorf("năm phải nằm trong khoảng 1900–2100")
+	}
+	if req.Total != nil && *req.Total <= 0 {
+		return db.WorkDetail{}, fmt.Errorf("số tập/vol phải lớn hơn 0")
+	}
+	if req.Chapters != nil && *req.Chapters <= 0 {
+		return db.WorkDetail{}, fmt.Errorf("số chương phải lớn hơn 0")
+	}
+
 	var newCoverFile string
+	var downloadedSourceCover string
+	var prevSourceCover string
 	switch req.CoverAction {
 	case "replace":
-		// Thêm dấu thời gian ngắn vào tên file để tránh trình duyệt/WebView giữ ảnh cũ trong cache.
-		suffix := fmt.Sprintf("user_%d", time.Now().UnixMilli())
+		if strings.TrimSpace(req.CoverDataURL) == "" {
+			return db.WorkDetail{}, fmt.Errorf("chưa có ảnh bìa mới để thay thế")
+		}
+		// Thêm dấu thời gian + thành phần ngẫu nhiên tránh đụng tên trong cùng 1ms và tránh cache WebView.
+		suffix := fmt.Sprintf("user_%d_%s", time.Now().UnixMilli(), uuid.NewString()[:8])
 		saved, err := saveBase64Cover(a.paths.CoversDir, req.UUID, suffix, req.CoverDataURL)
 		if err != nil {
 			return db.WorkDetail{}, err
+		}
+		if strings.TrimSpace(saved) == "" {
+			return db.WorkDetail{}, fmt.Errorf("chưa có ảnh bìa mới để thay thế")
 		}
 		newCoverFile = saved
 	case "clear":
 		// Với tác phẩm có nguồn đã bị xóa file nguồn trước đó: thử tải lại ảnh nguồn trước để hiện ngay ảnh nguồn.
 		// Nếu tải lỗi (vd đang offline), vẫn cho phép clear; ảnh nguồn sẽ tự được tải lại ở lần Làm mới sau.
-		_, _ = a.ensureSourceCoverAvailable(req.UUID)
+		_, downloadedSourceCover, prevSourceCover, _ = a.ensureSourceCoverAvailable(req.UUID)
 	}
 
-	detail, oldCovers, err := a.store.UpdateWork(db.UpdateWorkInput{
-		UUID:        req.UUID,
-		Status:      req.Status,
-		Title:       req.Title,
-		Year:        req.Year,
-		Total:       req.Total,
-		Chapters:    req.Chapters,
-		Unit:        req.Unit,
-		Description: req.Description,
-		CoverAction: req.CoverAction,
-		CoverFile:   newCoverFile,
-		Aliases:     req.Aliases,
-		UserTags:    req.UserTags,
-		Creators:    req.Creators,
-		Platforms:   req.Platforms,
+	type updateOut struct {
+		detail    db.WorkDetail
+		oldCovers []string
+	}
+	out, err := withStoreVal(a, func(store *db.Store) (updateOut, error) {
+		detail, oldCovers, err := store.UpdateWork(db.UpdateWorkInput{
+			UUID:        req.UUID,
+			Status:      req.Status,
+			Title:       req.Title,
+			Year:        req.Year,
+			Total:       req.Total,
+			Chapters:    req.Chapters,
+			Unit:        req.Unit,
+			Description: req.Description,
+			CoverAction: req.CoverAction,
+			CoverFile:   newCoverFile,
+			Aliases:     req.Aliases,
+			UserTags:    req.UserTags,
+			Creators:    req.Creators,
+			Platforms:   req.Platforms,
+		})
+		return updateOut{detail: detail, oldCovers: oldCovers}, err
 	})
 	if err != nil {
 		if newCoverFile != "" {
 			_ = os.Remove(filepath.Join(a.paths.CoversDir, newCoverFile))
 		}
+		if downloadedSourceCover != "" {
+			_ = a.withStore(func(store *db.Store) error {
+				return store.SetSourceCoverFile(req.UUID, prevSourceCover)
+			})
+			_ = os.Remove(filepath.Join(a.paths.CoversDir, downloadedSourceCover))
+		}
 		return db.WorkDetail{}, err
 	}
 
-	removeCoverFiles(a.paths.CoversDir, oldCovers)
-	return detail, nil
+	removeCoverFiles(a.paths.CoversDir, out.oldCovers)
+	return out.detail, nil
 }
 
 // UpdateWorkStatus đổi nhanh trạng thái tác phẩm.
 func (a *App) UpdateWorkStatus(workUUID, status string) (db.WorkDetail, error) {
-	return a.store.UpdateWorkStatus(workUUID, status)
+	return withStoreVal(a, func(store *db.Store) (db.WorkDetail, error) {
+		return store.UpdateWorkStatus(workUUID, status)
+	})
 }
 
 // UpdateWorkNotes tự lưu ghi chú cá nhân của tác phẩm.
 func (a *App) UpdateWorkNotes(workUUID, notes string) (string, error) {
-	return a.store.UpdateWorkNotes(workUUID, notes)
+	return withStoreVal(a, func(store *db.Store) (string, error) {
+		return store.UpdateWorkNotes(workUUID, notes)
+	})
 }
 
 // IncrementWorkProgress thực hiện nút "+1" (tăng bộ đếm hoặc đánh dấu Vol/DLC đầu tiên chưa tick).
 func (a *App) IncrementWorkProgress(workUUID string) (db.ProgressActionResult, error) {
-	return a.store.IncrementWorkProgress(workUUID)
+	return withStoreVal(a, func(store *db.Store) (db.ProgressActionResult, error) {
+		return store.IncrementWorkProgress(workUUID)
+	})
 }
 
 // SetWorkProgress cập nhật trực tiếp bộ đếm tiến độ (Anime hoặc Manga/Novel đang ra).
 func (a *App) SetWorkProgress(workUUID string, progress int, unit string) (db.ProgressActionResult, error) {
-	return a.store.SetWorkProgress(workUUID, progress, unit)
+	return withStoreVal(a, func(store *db.Store) (db.ProgressActionResult, error) {
+		return store.SetWorkProgress(workUUID, progress, unit)
+	})
 }
 
 // SetWorkTotalVolumes đặt tổng số vol cho Manga/Novel và tự sinh checklist Vol 1..N.
 func (a *App) SetWorkTotalVolumes(workUUID string, totalVol int) (db.ProgressActionResult, error) {
-	return a.store.SetWorkTotalVolumes(workUUID, totalVol)
+	return withStoreVal(a, func(store *db.Store) (db.ProgressActionResult, error) {
+		return store.SetWorkTotalVolumes(workUUID, totalVol)
+	})
 }
 
 // SetWorkTotalChapters cập nhật trực tiếp tổng số chap cho Manga/Novel.
 func (a *App) SetWorkTotalChapters(workUUID string, totalChapters int) (db.ProgressActionResult, error) {
-	return a.store.SetWorkTotalChapters(workUUID, totalChapters)
+	return withStoreVal(a, func(store *db.Store) (db.ProgressActionResult, error) {
+		return store.SetWorkTotalChapters(workUUID, totalChapters)
+	})
 }
 
 // ToggleWorkPart tick / bỏ tick một Vol hoặc DLC trong checklist.
 func (a *App) ToggleWorkPart(workUUID, partUUID string, done bool) (db.ProgressActionResult, error) {
-	return a.store.ToggleWorkPart(workUUID, partUUID, done)
+	return withStoreVal(a, func(store *db.Store) (db.ProgressActionResult, error) {
+		return store.ToggleWorkPart(workUUID, partUUID, done)
+	})
 }
 
 // SetAllMainVolumesDone đánh dấu toàn bộ tập chính (bỏ qua ngoại truyện/DLC) hoặc bỏ đánh dấu toàn bộ checklist Vol.
 func (a *App) SetAllMainVolumesDone(workUUID string, done bool) (db.ProgressActionResult, error) {
-	return a.store.SetAllMainVolumesDone(workUUID, done)
+	return withStoreVal(a, func(store *db.Store) (db.ProgressActionResult, error) {
+		return store.SetAllMainVolumesDone(workUUID, done)
+	})
 }
 
 // MarkVolumesUpTo đánh dấu mục Vol được chọn và toàn bộ tập chính đứng trước nó.
 func (a *App) MarkVolumesUpTo(workUUID, targetPartUUID string) (db.ProgressActionResult, error) {
-	return a.store.MarkVolumesUpTo(workUUID, targetPartUUID)
+	return withStoreVal(a, func(store *db.Store) (db.ProgressActionResult, error) {
+		return store.MarkVolumesUpTo(workUUID, targetPartUUID)
+	})
 }
 
 // MarkWorkProgressComplete đánh dấu đã xem/đọc hết toàn bộ tập chính và chương (nếu có tổng số).
 func (a *App) MarkWorkProgressComplete(workUUID string) (db.WorkDetail, error) {
-	return a.store.MarkWorkProgressComplete(workUUID)
+	return withStoreVal(a, func(store *db.Store) (db.WorkDetail, error) {
+		return store.MarkWorkProgressComplete(workUUID)
+	})
 }
 
 // CompleteWorkWithOption chuyển sang trạng thái Đã hoàn thành, tùy chọn đánh dấu xem/đọc hết hay giữ nguyên tiến độ.
 func (a *App) CompleteWorkWithOption(workUUID string, markAllProgress bool) (db.WorkDetail, error) {
-	return a.store.CompleteWorkWithOption(workUUID, markAllProgress)
+	return withStoreVal(a, func(store *db.Store) (db.WorkDetail, error) {
+		return store.CompleteWorkWithOption(workUUID, markAllProgress)
+	})
 }
 
 // AddWorkPart thêm thủ công 1 DLC / bản mở rộng vào checklist.
 func (a *App) AddWorkPart(workUUID, label string) (db.WorkDetail, error) {
-	return a.store.AddWorkPart(workUUID, label)
+	return withStoreVal(a, func(store *db.Store) (db.WorkDetail, error) {
+		return store.AddWorkPart(workUUID, label)
+	})
 }
 
 // RemoveWorkPart ẩn mục thừa từ nguồn hoặc xóa mục thủ công chưa tick khỏi checklist.
 func (a *App) RemoveWorkPart(workUUID, partUUID string) (db.WorkDetail, error) {
-	return a.store.RemoveWorkPart(workUUID, partUUID)
+	return withStoreVal(a, func(store *db.Store) (db.WorkDetail, error) {
+		return store.RemoveWorkPart(workUUID, partUUID)
+	})
 }
 
 // ListSeries trả về toàn bộ nhóm Series hiện có.
 func (a *App) ListSeries() ([]db.SeriesInfo, error) {
-	return a.store.ListSeries()
+	return withStoreVal(a, func(store *db.Store) ([]db.SeriesInfo, error) {
+		return store.ListSeries()
+	})
 }
 
 // GetSeriesDetail đọc chi tiết 1 Series cùng toàn bộ tác phẩm thành viên.
 func (a *App) GetSeriesDetail(seriesUUID string) (db.SeriesDetail, error) {
-	return a.store.GetSeriesDetail(seriesUUID)
+	return withStoreVal(a, func(store *db.Store) (db.SeriesDetail, error) {
+		return store.GetSeriesDetail(seriesUUID)
+	})
 }
 
 // CreateSeries tạo một nhóm Series mới.
 func (a *App) CreateSeries(name string) (db.SeriesDetail, error) {
-	return a.store.CreateSeries(name)
+	return withStoreVal(a, func(store *db.Store) (db.SeriesDetail, error) {
+		return store.CreateSeries(name)
+	})
 }
 
 // RenameSeries đổi tên một nhóm Series.
 func (a *App) RenameSeries(seriesUUID, newName string) (db.SeriesDetail, error) {
-	return a.store.RenameSeries(seriesUUID, newName)
+	return withStoreVal(a, func(store *db.Store) (db.SeriesDetail, error) {
+		return store.RenameSeries(seriesUUID, newName)
+	})
 }
 
 // DeleteSeries xóa nhóm Series (không xóa tác phẩm bên trong).
 func (a *App) DeleteSeries(seriesUUID string) error {
-	return a.store.DeleteSeries(seriesUUID)
+	return a.withStore(func(store *db.Store) error {
+		return store.DeleteSeries(seriesUUID)
+	})
 }
 
 // AddWorkToSeries thêm tác phẩm vào Series kèm nhãn vai trò ngắn (tùy chọn).
 func (a *App) AddWorkToSeries(seriesUUID, workUUID, role string) (db.SeriesDetail, error) {
-	return a.store.AddWorkToSeries(seriesUUID, workUUID, role)
+	return withStoreVal(a, func(store *db.Store) (db.SeriesDetail, error) {
+		return store.AddWorkToSeries(seriesUUID, workUUID, role)
+	})
 }
 
 // UpdateSeriesMemberRole sửa nhãn vai trò của tác phẩm trong Series.
 func (a *App) UpdateSeriesMemberRole(seriesUUID, workUUID, role string) (db.SeriesDetail, error) {
-	return a.store.UpdateSeriesMemberRole(seriesUUID, workUUID, role)
+	return withStoreVal(a, func(store *db.Store) (db.SeriesDetail, error) {
+		return store.UpdateSeriesMemberRole(seriesUUID, workUUID, role)
+	})
 }
 
 // RemoveWorkFromSeries gỡ tác phẩm khỏi Series.
 func (a *App) RemoveWorkFromSeries(seriesUUID, workUUID string) (db.SeriesDetail, error) {
-	return a.store.RemoveWorkFromSeries(seriesUUID, workUUID)
+	return withStoreVal(a, func(store *db.Store) (db.SeriesDetail, error) {
+		return store.RemoveWorkFromSeries(seriesUUID, workUUID)
+	})
 }
 
 // AcceptSeriesSuggestion xác nhận gợi ý nối 2 tác phẩm từ relations của API.
 func (a *App) AcceptSeriesSuggestion(workUUID, targetWorkUUID, suggestedRole string) (db.SeriesDetail, error) {
-	return a.store.AcceptSeriesSuggestion(workUUID, targetWorkUUID, suggestedRole)
+	return withStoreVal(a, func(store *db.Store) (db.SeriesDetail, error) {
+		return store.AcceptSeriesSuggestion(workUUID, targetWorkUUID, suggestedRole)
+	})
 }
 
 // ToggleWorkPlatform đánh dấu hoặc bỏ đánh dấu hệ máy đã chơi cho Game.
 func (a *App) ToggleWorkPlatform(workUUID, name string, played bool) ([]db.PlatformItem, error) {
-	return a.store.ToggleWorkPlatform(workUUID, name, played)
+	return withStoreVal(a, func(store *db.Store) ([]db.PlatformItem, error) {
+		return store.ToggleWorkPlatform(workUUID, name, played)
+	})
 }
 
 // AddWorkLink thêm link cá nhân (chỉ nhận http/https).
 func (a *App) AddWorkLink(workUUID, label, rawURL string) ([]db.LinkItem, error) {
-	return a.store.AddWorkLink(workUUID, label, rawURL)
+	return withStoreVal(a, func(store *db.Store) ([]db.LinkItem, error) {
+		return store.AddWorkLink(workUUID, label, rawURL)
+	})
 }
 
 // DeleteWorkLink xóa link cá nhân.
 func (a *App) DeleteWorkLink(workUUID, linkUUID string) ([]db.LinkItem, error) {
-	return a.store.DeleteWorkLink(workUUID, linkUUID)
+	return withStoreVal(a, func(store *db.Store) ([]db.LinkItem, error) {
+		return store.DeleteWorkLink(workUUID, linkUUID)
+	})
 }
 
 // AddWorkUserTag thêm một tag tự đặt (origin='user') vào tác phẩm.
 func (a *App) AddWorkUserTag(workUUID, tagName string) ([]string, error) {
-	return a.store.AddWorkUserTag(workUUID, tagName)
+	return withStoreVal(a, func(store *db.Store) ([]string, error) {
+		return store.AddWorkUserTag(workUUID, tagName)
+	})
 }
 
 // RemoveWorkUserTag xóa một tag tự đặt (origin='user') khỏi tác phẩm.
 func (a *App) RemoveWorkUserTag(workUUID, tagName string) ([]string, error) {
-	return a.store.RemoveWorkUserTag(workUUID, tagName)
+	return withStoreVal(a, func(store *db.Store) ([]string, error) {
+		return store.RemoveWorkUserTag(workUUID, tagName)
+	})
 }
 
 // DeleteWork xóa tác phẩm, ghi nhận vào deleted_works và dọn ảnh bìa cục bộ.
 func (a *App) DeleteWork(workUUID string) error {
-	covers, err := a.store.DeleteWork(workUUID)
+	coversToRemove, err := withStoreVal(a, func(store *db.Store) ([]string, error) {
+		return store.DeleteWork(workUUID)
+	})
 	if err != nil {
 		return err
 	}
-	removeCoverFiles(a.paths.CoversDir, covers)
+	removeCoverFiles(a.paths.CoversDir, coversToRemove)
 	return nil
 }
 
@@ -635,6 +840,9 @@ func (a *App) DeleteWork(workUUID string) error {
 func (a *App) CreatePreDeleteBackup() (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.store == nil {
+		return "", errStoreNotReady
+	}
 	return backup.CreatePreDeleteBackup(a.store, a.paths.CoversDir, a.paths.BackupsDir, appVersion)
 }
 
@@ -644,10 +852,11 @@ func (a *App) OpenExternalURL(rawURL string) error {
 	if err != nil {
 		return err
 	}
-	if a.ctx == nil {
+	appCtx := a.getCtx()
+	if appCtx == nil {
 		return fmt.Errorf("ứng dụng chưa sẵn sàng để mở trình duyệt")
 	}
-	runtime.BrowserOpenURL(a.ctx, validURL)
+	runtime.BrowserOpenURL(appCtx, validURL)
 	return nil
 }
 
@@ -705,7 +914,9 @@ func (a *App) annotateSearchItems(ctx context.Context, sourceName, category stri
 	for i, it := range items {
 		ids[i] = it.SourceID
 	}
-	existingMap, err := a.store.GetExistingSourceIDs(sourceName, category, ids)
+	existingMap, err := withStoreVal(a, func(store *db.Store) (map[string]bool, error) {
+		return store.GetExistingSourceIDs(sourceName, category, ids)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -726,7 +937,10 @@ func (a *App) annotateSearchItems(ctx context.Context, sourceName, category stri
 			continue
 		}
 		// Nếu chưa trùng theo ID hoặc anilist_id, kiểm tra thêm cảnh báo trùng tên trong cùng mục.
-		if dups, err := a.store.FindWorksByNormalizedTitle(category, items[i].Title); err == nil && len(dups) > 0 {
+		title := items[i].Title
+		if dups, err := withStoreVal(a, func(store *db.Store) ([]db.WorkSummary, error) {
+			return store.FindWorksByNormalizedTitle(category, title)
+		}); err == nil && len(dups) > 0 {
 			items[i].DuplicateOf = dups[0].Title
 		}
 	}
@@ -755,9 +969,15 @@ func (a *App) addWorkFromSourceCtx(ctx context.Context, req AddFromSourceRequest
 	coverFile := ""
 	if data.CoverURL != "" {
 		// Tải ảnh bìa về lưu cục bộ để tắt mạng vẫn hiển thị đầy đủ.
-		if saved, err := sources.DownloadCover(ctx, nil, data.CoverURL, a.paths.CoversDir, workUUID, "source"); err == nil {
+		if saved, err := sources.DownloadCover(ctx, a.coverClient, data.CoverURL, a.paths.CoversDir, workUUID, "source"); err == nil {
 			coverFile = saved
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		if coverFile != "" {
+			_ = os.Remove(filepath.Join(a.paths.CoversDir, coverFile))
+		}
+		return db.WorkDetail{}, err
 	}
 
 	rels := make([]db.SourceRelationInput, 0, len(data.Relations))
@@ -778,30 +998,35 @@ func (a *App) addWorkFromSourceCtx(ctx context.Context, req AddFromSourceRequest
 		})
 	}
 
-	detail, err := a.store.CreateWorkFromSource(db.CreateFromSourceInput{
-		UUID:            workUUID,
-		Category:        req.Category,
-		Status:          req.Status,
-		Source:          data.Source,
-		SourceType:      data.SourceType,
-		SourceID:        data.SourceID,
-		Title:           data.Title,
-		Year:            data.Year,
-		Description:     data.Description,
-		CoverFile:       coverFile,
-		CoverURL:        data.CoverURL,
-		SiteURL:         data.SiteURL,
-		Total:           data.Total,
-		Chapters:        data.Chapters,
-		Unit:            data.Unit,
-		Aliases:         data.Aliases,
-		Tags:            data.Tags,
-		Creators:        data.Creators,
-		Platforms:       data.Platforms,
-		PlayedPlatforms: req.PlayedPlatforms,
-		Parts:           parts,
-		Relations:       rels,
-		RawJSON:         data.RawJSON,
+	detail, err := withStoreVal(a, func(store *db.Store) (db.WorkDetail, error) {
+		if err := ctx.Err(); err != nil {
+			return db.WorkDetail{}, err
+		}
+		return store.CreateWorkFromSource(db.CreateFromSourceInput{
+			UUID:            workUUID,
+			Category:        req.Category,
+			Status:          req.Status,
+			Source:          data.Source,
+			SourceType:      data.SourceType,
+			SourceID:        data.SourceID,
+			Title:           data.Title,
+			Year:            data.Year,
+			Description:     data.Description,
+			CoverFile:       coverFile,
+			CoverURL:        data.CoverURL,
+			SiteURL:         data.SiteURL,
+			Total:           data.Total,
+			Chapters:        data.Chapters,
+			Unit:            data.Unit,
+			Aliases:         data.Aliases,
+			Tags:            data.Tags,
+			Creators:        data.Creators,
+			Platforms:       data.Platforms,
+			PlayedPlatforms: req.PlayedPlatforms,
+			Parts:           parts,
+			Relations:       rels,
+			RawJSON:         data.RawJSON,
+		})
 	})
 	if err != nil {
 		if coverFile != "" {
@@ -835,7 +1060,7 @@ type SettingsInfo struct {
 
 // AttachFieldPreview mô tả 1 trường sẽ thay đổi khi gắn/đổi nguồn để người dùng xem trước.
 type AttachFieldPreview struct {
-	Field           string `json:"field"` // "title" | "year" | "total" | "description" | "cover" | "creators" | "tags"
+	Field           string `json:"field"` // "title" | "year" | "total" | "chapters" | "description" | "cover" | "creators" | "tags"
 	Label           string `json:"label"`
 	CurrentValue    string `json:"currentValue"`
 	SourceValue     string `json:"sourceValue"`
@@ -866,12 +1091,7 @@ type AttachSourceRequest struct {
 	UnmatchedPartAction string   `json:"unmatchedPartAction"` // "" | "keep" | "drop"
 }
 
-// GetSettings đọc cài đặt hiện tại từ data/config.json.
-func (a *App) GetSettings() (SettingsInfo, error) {
-	cfg, err := config.Load(a.paths.ConfigPath)
-	if err != nil {
-		return SettingsInfo{}, err
-	}
+func (a *App) buildSettingsInfo(cfg config.Config) SettingsInfo {
 	effDir := strings.TrimSpace(cfg.AutoBackupDir)
 	if effDir == "" {
 		effDir = a.paths.BackupsDir
@@ -894,20 +1114,34 @@ func (a *App) GetSettings() (SettingsInfo, error) {
 		RepoURL:                "https://github.com/" + update.DefaultRepo,
 		DataDir:                a.paths.DataDir,
 		ConfigPath:             a.paths.ConfigPath,
-	}, nil
+	}
+}
+
+// GetSettings đọc cài đặt hiện tại từ data/config.json.
+func (a *App) GetSettings() (SettingsInfo, error) {
+	a.configMu.Lock()
+	cfg, err := config.Load(a.paths.ConfigPath)
+	a.configMu.Unlock()
+	if err != nil {
+		return SettingsInfo{}, err
+	}
+	return a.buildSettingsInfo(cfg), nil
 }
 
 // SaveRAWGAPIKey lưu RAWG API key vào data/config.json.
 func (a *App) SaveRAWGAPIKey(apiKey string) (SettingsInfo, error) {
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+
 	cfg, err := config.Load(a.paths.ConfigPath)
 	if err != nil {
-		cfg = config.Default()
+		return SettingsInfo{}, err
 	}
 	cfg.RawgAPIKey = strings.TrimSpace(apiKey)
 	if err := config.Save(a.paths.ConfigPath, cfg); err != nil {
 		return SettingsInfo{}, err
 	}
-	return a.GetSettings()
+	return a.buildSettingsInfo(cfg), nil
 }
 
 // SaveAppearance lưu chế độ giao diện (dark/light) và màu nhấn (blue/orange/#RRGGBB) vào data/config.json.
@@ -921,29 +1155,35 @@ func (a *App) SaveAppearance(theme, accent string) (SettingsInfo, error) {
 		return SettingsInfo{}, fmt.Errorf("màu nhấn không hợp lệ: %q", accent)
 	}
 
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+
 	cfg, err := config.Load(a.paths.ConfigPath)
 	if err != nil {
-		cfg = config.Default()
+		return SettingsInfo{}, err
 	}
 	cfg.Theme = t
 	cfg.Accent = ac
 	if err := config.Save(a.paths.ConfigPath, cfg); err != nil {
 		return SettingsInfo{}, err
 	}
-	return a.GetSettings()
+	return a.buildSettingsInfo(cfg), nil
 }
 
 // PickAutoBackupDir mở hộp thoại chọn thư mục của Windows cho tính năng tự sao lưu khi đóng app.
 func (a *App) PickAutoBackupDir() (string, error) {
-	if a.ctx == nil {
+	appCtx := a.getCtx()
+	if appCtx == nil {
 		return "", fmt.Errorf("ứng dụng chưa sẵn sàng để mở hộp thoại chọn thư mục")
 	}
+	a.configMu.Lock()
 	cfg, _ := config.Load(a.paths.ConfigPath)
+	a.configMu.Unlock()
 	startDir := strings.TrimSpace(cfg.AutoBackupDir)
 	if startDir == "" {
 		startDir = a.paths.BackupsDir
 	}
-	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+	dir, err := runtime.OpenDirectoryDialog(appCtx, runtime.OpenDialogOptions{
 		Title:            "Chọn thư mục tự sao lưu hằng ngày (ZIP)",
 		DefaultDirectory: startDir,
 	})
@@ -962,9 +1202,12 @@ func (a *App) SaveAutoBackupSettings(enabled bool, dir string) (SettingsInfo, er
 		}
 	}
 
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+
 	cfg, err := config.Load(a.paths.ConfigPath)
 	if err != nil {
-		cfg = config.Default()
+		return SettingsInfo{}, err
 	}
 	cfg.AutoBackupEnabled = enabled
 	cfg.AutoBackupDir = cleanDir
@@ -974,7 +1217,7 @@ func (a *App) SaveAutoBackupSettings(enabled bool, dir string) (SettingsInfo, er
 	if err := config.Save(a.paths.ConfigPath, cfg); err != nil {
 		return SettingsInfo{}, err
 	}
-	return a.GetSettings()
+	return a.buildSettingsInfo(cfg), nil
 }
 
 // ClearWebViewCacheResult tóm tắt kết quả sau khi người dùng bấm dọn cache WebView2 trong Cài đặt.
@@ -989,14 +1232,18 @@ type ClearWebViewCacheResult struct {
 func (a *App) ClearWebViewCache() (ClearWebViewCacheResult, error) {
 	cleanRes := paths.CleanWebViewCache(a.paths.WebviewDir)
 
+	a.configMu.Lock()
 	cfg, err := config.Load(a.paths.ConfigPath)
 	if err != nil {
-		cfg = config.Default()
+		a.configMu.Unlock()
+		return ClearWebViewCacheResult{}, err
 	}
 	cfg.ClearWebViewOnStart = true
 	if err := config.Save(a.paths.ConfigPath, cfg); err != nil {
+		a.configMu.Unlock()
 		return ClearWebViewCacheResult{}, err
 	}
+	a.configMu.Unlock()
 
 	return ClearWebViewCacheResult{
 		FreedBytes:         cleanRes.FreedBytes,
@@ -1007,6 +1254,9 @@ func (a *App) ClearWebViewCache() (ClearWebViewCacheResult, error) {
 
 // DismissAutoBackupError xóa cảnh báo lỗi tự sao lưu gần nhất sau khi người dùng đã xem.
 func (a *App) DismissAutoBackupError() error {
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+
 	cfg, err := config.Load(a.paths.ConfigPath)
 	if err != nil {
 		return err
@@ -1028,7 +1278,9 @@ func (a *App) TestRAWGAPIKey(apiKey string) error {
 
 // PreviewAttachSource tải dữ liệu từ nguồn được chọn và so sánh từng trường với tác phẩm hiện tại.
 func (a *App) PreviewAttachSource(workUUID, sourceName, sourceID string) (AttachPreviewResponse, error) {
-	current, err := a.store.GetWorkDetail(workUUID)
+	current, err := withStoreVal(a, func(store *db.Store) (db.WorkDetail, error) {
+		return store.GetWorkDetail(workUUID)
+	})
 	if err != nil {
 		return AttachPreviewResponse{}, err
 	}
@@ -1104,11 +1356,12 @@ func (a *App) PreviewAttachSource(workUUID, sourceName, sourceID string) (Attach
 			Changed:      !strings.EqualFold(strings.TrimSpace(current.Title), strings.TrimSpace(data.Title)),
 		},
 		{
-			Field:        "year",
-			Label:        "Năm",
-			CurrentValue: yearStr(current.Year),
-			SourceValue:  yearStr(data.Year),
-			Changed:      yearStr(current.Year) != yearStr(data.Year) && data.Year != nil,
+			Field:           "year",
+			Label:           "Năm",
+			CurrentValue:    yearStr(current.Year),
+			SourceValue:     yearStr(data.Year),
+			Changed:         yearStr(current.Year) != yearStr(data.Year),
+			DefaultKeepUser: current.Year != nil && data.Year == nil,
 		},
 	}
 
@@ -1118,43 +1371,67 @@ func (a *App) PreviewAttachSource(workUUID, sourceName, sourceID string) (Attach
 			lbl = "Số tập"
 		}
 		fields = append(fields, AttachFieldPreview{
-			Field:        "total",
-			Label:        lbl,
-			CurrentValue: totalStr(current.Total, current.Unit),
-			SourceValue:  totalStr(data.Total, data.Unit),
-			Changed:      totalStr(current.Total, current.Unit) != totalStr(data.Total, data.Unit) && data.Total != nil,
+			Field:           "total",
+			Label:           lbl,
+			CurrentValue:    totalStr(current.Total, current.Unit),
+			SourceValue:     totalStr(data.Total, data.Unit),
+			Changed:         totalStr(current.Total, current.Unit) != totalStr(data.Total, data.Unit),
+			DefaultKeepUser: current.Total != nil && data.Total == nil,
 		})
+	}
+	if current.Category == "manga" || current.Category == "novel" {
+		chaptersStr := func(ch *int) string {
+			if ch == nil || *ch <= 0 {
+				return "—"
+			}
+			return fmt.Sprintf("%d chương", *ch)
+		}
+		curChap := chaptersStr(current.Chapters)
+		srcChap := chaptersStr(data.Chapters)
+		if current.Chapters != nil || data.Chapters != nil {
+			fields = append(fields, AttachFieldPreview{
+				Field:           "chapters",
+				Label:           "Số chap",
+				CurrentValue:    curChap,
+				SourceValue:     srcChap,
+				Changed:         curChap != srcChap,
+				DefaultKeepUser: current.Chapters != nil && data.Chapters == nil,
+			})
+		}
 	}
 
 	fields = append(fields,
 		AttachFieldPreview{
-			Field:        "creators",
-			Label:        creatorLbl,
-			CurrentValue: joinOrDash(current.Creators),
-			SourceValue:  joinOrDash(data.Creators),
-			Changed:      joinOrDash(current.Creators) != joinOrDash(data.Creators) && len(data.Creators) > 0,
+			Field:           "creators",
+			Label:           creatorLbl,
+			CurrentValue:    joinOrDash(current.Creators),
+			SourceValue:     joinOrDash(data.Creators),
+			Changed:         joinOrDash(current.Creators) != joinOrDash(data.Creators),
+			DefaultKeepUser: len(current.Creators) > 0 && len(data.Creators) == 0,
 		},
 		AttachFieldPreview{
-			Field:        "tags",
-			Label:        "Thể loại & Tag",
-			CurrentValue: joinOrDash(current.Tags),
-			SourceValue:  joinOrDash(data.Tags),
-			Changed:      joinOrDash(current.Tags) != joinOrDash(data.Tags) && len(data.Tags) > 0,
+			Field:           "tags",
+			Label:           "Thể loại & Tag",
+			CurrentValue:    joinOrDash(current.Tags),
+			SourceValue:     joinOrDash(data.Tags),
+			Changed:         joinOrDash(current.Tags) != joinOrDash(data.Tags),
+			DefaultKeepUser: len(current.Tags) > 0 && len(data.Tags) == 0,
 		},
 		AttachFieldPreview{
 			Field:           "cover",
 			Label:           "Ảnh bìa",
 			CurrentValue:    coverDesc(current.CoverFile != ""),
 			SourceValue:     coverDesc(data.CoverURL != ""),
-			Changed:         data.CoverURL != "",
-			DefaultKeepUser: current.CoverFile != "" && current.Source == "",
+			Changed:         data.CoverURL != "" || current.CoverFile != "",
+			DefaultKeepUser: current.CoverFile != "" && (current.Source == "" || data.CoverURL == ""),
 		},
 		AttachFieldPreview{
-			Field:        "description",
-			Label:        "Mô tả / Tóm tắt",
-			CurrentValue: shortText(current.Description),
-			SourceValue:  shortText(data.Description),
-			Changed:      strings.TrimSpace(current.Description) != strings.TrimSpace(data.Description) && strings.TrimSpace(data.Description) != "",
+			Field:           "description",
+			Label:           "Mô tả / Tóm tắt",
+			CurrentValue:    shortText(current.Description),
+			SourceValue:     shortText(data.Description),
+			Changed:         strings.TrimSpace(current.Description) != strings.TrimSpace(data.Description),
+			DefaultKeepUser: strings.TrimSpace(current.Description) != "" && strings.TrimSpace(data.Description) == "",
 		},
 	)
 
@@ -1172,7 +1449,9 @@ func (a *App) PreviewAttachSource(workUUID, sourceName, sourceID string) (Attach
 	dupAniTitle := ""
 	if data.Source == "ranobedb" && data.AniListID != "" {
 		if current.Source != "anilist" || current.SourceID != data.AniListID {
-			if aniMap, err := a.store.GetAniListNovelMap(); err == nil {
+			if aniMap, err := withStoreVal(a, func(store *db.Store) (map[string]string, error) {
+				return store.GetAniListNovelMap()
+			}); err == nil {
 				if title, exists := aniMap[data.AniListID]; exists {
 					dupAniTitle = title
 				}
@@ -1196,7 +1475,9 @@ func (a *App) PreviewAttachSource(workUUID, sourceName, sourceID string) (Attach
 
 // AttachSourceToWork gắn hoặc đổi liên kết nguồn cho tác phẩm đã có, tải ảnh bìa về data/covers/.
 func (a *App) AttachSourceToWork(req AttachSourceRequest) (db.WorkDetail, error) {
-	current, err := a.store.GetWorkDetail(req.WorkUUID)
+	current, err := withStoreVal(a, func(store *db.Store) (db.WorkDetail, error) {
+		return store.GetWorkDetail(req.WorkUUID)
+	})
 	if err != nil {
 		return db.WorkDetail{}, err
 	}
@@ -1222,8 +1503,8 @@ func (a *App) AttachSourceToWork(req AttachSourceRequest) (db.WorkDetail, error)
 	}
 	coverFile := ""
 	if data.CoverURL != "" && !(keepCover && current.CoverFile != "") {
-		suffix := fmt.Sprintf("source_%d", time.Now().UnixMilli())
-		if saved, err := sources.DownloadCover(ctx, nil, data.CoverURL, a.paths.CoversDir, current.UUID, suffix); err == nil {
+		suffix := fmt.Sprintf("source_%d_%s", time.Now().UnixMilli(), uuid.NewString()[:8])
+		if saved, err := sources.DownloadCover(ctx, a.coverClient, data.CoverURL, a.paths.CoversDir, current.UUID, suffix); err == nil {
 			coverFile = saved
 		}
 	}
@@ -1246,29 +1527,36 @@ func (a *App) AttachSourceToWork(req AttachSourceRequest) (db.WorkDetail, error)
 		})
 	}
 
-	detail, oldCovers, err := a.store.AttachSourceToWork(db.AttachSourceInput{
-		WorkUUID:            current.UUID,
-		Source:              data.Source,
-		SourceType:          data.SourceType,
-		SourceID:            data.SourceID,
-		Title:               data.Title,
-		Year:                data.Year,
-		Description:         data.Description,
-		CoverFile:           coverFile,
-		CoverURL:            data.CoverURL,
-		SiteURL:             data.SiteURL,
-		Total:               data.Total,
-		Chapters:            data.Chapters,
-		Unit:                data.Unit,
-		Aliases:             data.Aliases,
-		Tags:                data.Tags,
-		Creators:            data.Creators,
-		Platforms:           data.Platforms,
-		Parts:               parts,
-		Relations:           rels,
-		RawJSON:             data.RawJSON,
-		KeepFields:          req.KeepFields,
-		UnmatchedPartAction: req.UnmatchedPartAction,
+	type attachOut struct {
+		detail    db.WorkDetail
+		oldCovers []string
+	}
+	out, err := withStoreVal(a, func(store *db.Store) (attachOut, error) {
+		detail, oldCovers, err := store.AttachSourceToWork(db.AttachSourceInput{
+			WorkUUID:            current.UUID,
+			Source:              data.Source,
+			SourceType:          data.SourceType,
+			SourceID:            data.SourceID,
+			Title:               data.Title,
+			Year:                data.Year,
+			Description:         data.Description,
+			CoverFile:           coverFile,
+			CoverURL:            data.CoverURL,
+			SiteURL:             data.SiteURL,
+			Total:               data.Total,
+			Chapters:            data.Chapters,
+			Unit:                data.Unit,
+			Aliases:             data.Aliases,
+			Tags:                data.Tags,
+			Creators:            data.Creators,
+			Platforms:           data.Platforms,
+			Parts:               parts,
+			Relations:           rels,
+			RawJSON:             data.RawJSON,
+			KeepFields:          req.KeepFields,
+			UnmatchedPartAction: req.UnmatchedPartAction,
+		})
+		return attachOut{detail: detail, oldCovers: oldCovers}, err
 	})
 	if err != nil {
 		if coverFile != "" {
@@ -1276,8 +1564,8 @@ func (a *App) AttachSourceToWork(req AttachSourceRequest) (db.WorkDetail, error)
 		}
 		return db.WorkDetail{}, err
 	}
-	removeCoverFiles(a.paths.CoversDir, oldCovers)
-	return detail, nil
+	removeCoverFiles(a.paths.CoversDir, out.oldCovers)
+	return out.detail, nil
 }
 
 // RefreshScopeCounts trả về số lượng tác phẩm có nguồn ứng với từng phạm vi làm mới nhóm.
@@ -1319,7 +1607,9 @@ type BatchRefreshResult struct {
 // RefreshWorkFromSource làm mới dữ liệu gốc từ nguồn (AniList/RAWG) cho 1 tác phẩm.
 // Không đổi updated_at, không ghi đè các trường đã khóa, không mất tiến độ hay hệ máy đã chơi.
 func (a *App) RefreshWorkFromSource(workUUID string) (db.WorkDetail, error) {
-	ref, err := a.store.GetWorkSourceRef(workUUID)
+	ref, err := withStoreVal(a, func(store *db.Store) (db.SourceRefInfo, error) {
+		return store.GetWorkSourceRef(workUUID)
+	})
 	if err != nil {
 		return db.WorkDetail{}, err
 	}
@@ -1334,43 +1624,62 @@ func (a *App) RefreshWorkFromSource(workUUID string) (db.WorkDetail, error) {
 // Với trường ảnh bìa ("cover"): nếu file ảnh nguồn đã bị xóa hoặc thiếu trên đĩa mà có cover_url,
 // phải tải lại được ảnh nguồn TRƯỚC rồi mới mở khóa và xóa ảnh riêng; nếu tải lỗi sẽ báo lỗi và giữ nguyên ảnh riêng.
 func (a *App) UnlockWorkField(workUUID, field string) (db.WorkDetail, error) {
+	var downloadedSourceCover, prevSourceCover string
 	if strings.EqualFold(strings.TrimSpace(field), "cover") {
-		if _, err := a.ensureSourceCoverAvailable(workUUID); err != nil {
+		_, dl, prev, err := a.ensureSourceCoverAvailable(workUUID)
+		if err != nil {
 			return db.WorkDetail{}, fmt.Errorf("không tải lại được ảnh bìa gốc từ nguồn (đã giữ nguyên ảnh bìa hiện tại): %w", err)
 		}
+		downloadedSourceCover = dl
+		prevSourceCover = prev
 	}
 
-	detail, oldCovers, err := a.store.UnlockWorkField(workUUID, field)
+	type unlockOut struct {
+		detail    db.WorkDetail
+		oldCovers []string
+	}
+	out, err := withStoreVal(a, func(store *db.Store) (unlockOut, error) {
+		detail, oldCovers, err := store.UnlockWorkField(workUUID, field)
+		return unlockOut{detail: detail, oldCovers: oldCovers}, err
+	})
 	if err != nil {
+		if downloadedSourceCover != "" {
+			_ = a.withStore(func(store *db.Store) error {
+				return store.SetSourceCoverFile(workUUID, prevSourceCover)
+			})
+			_ = os.Remove(filepath.Join(a.paths.CoversDir, downloadedSourceCover))
+		}
 		return db.WorkDetail{}, err
 	}
-	removeCoverFiles(a.paths.CoversDir, oldCovers)
-	return detail, nil
+	removeCoverFiles(a.paths.CoversDir, out.oldCovers)
+	return out.detail, nil
 }
 
 // GetRefreshScopeCounts đếm số tác phẩm có nguồn theo các phạm vi làm mới nhóm.
 func (a *App) GetRefreshScopeCounts(activeCategory string) (RefreshScopeCounts, error) {
-	activeRefs, err := a.store.ListSourceRefs("all", "active")
-	if err != nil {
-		return RefreshScopeCounts{}, err
-	}
-	allRefs, err := a.store.ListSourceRefs("all", "all")
-	if err != nil {
-		return RefreshScopeCounts{}, err
-	}
-	catCount := len(allRefs)
-	if activeCategory != "" && activeCategory != "all" {
-		catRefs, err := a.store.ListSourceRefs(activeCategory, "all")
+	return withStoreVal(a, func(store *db.Store) (RefreshScopeCounts, error) {
+		activeRefs, err := store.ListSourceRefs("all", "active")
 		if err != nil {
 			return RefreshScopeCounts{}, err
 		}
-		catCount = len(catRefs)
-	}
-	return RefreshScopeCounts{
-		Active:   len(activeRefs),
-		Category: catCount,
-		All:      len(allRefs),
-	}, nil
+		allRefs, err := store.ListSourceRefs("all", "all")
+		if err != nil {
+			return RefreshScopeCounts{}, err
+		}
+		catCount := len(allRefs)
+		if activeCategory != "" && activeCategory != "all" {
+			catRefs, err := store.ListSourceRefs(activeCategory, "all")
+			if err != nil {
+				return RefreshScopeCounts{}, err
+			}
+			catCount = len(catRefs)
+		}
+		return RefreshScopeCounts{
+			Active:   len(activeRefs),
+			Category: catCount,
+			All:      len(allRefs),
+		}, nil
+	})
 }
 
 // CancelBatchRefresh hủy ngang quá trình làm mới nhóm đang chạy (nếu có).
@@ -1386,23 +1695,22 @@ func (a *App) CancelBatchRefresh() {
 // RefreshGroupFromSource làm mới lần lượt một nhóm tác phẩm có nguồn qua hàng đợi giãn cách (tôn trọng rate limit).
 // scope: "active" (đang theo dõi/chơi), "category" (mục đang chọn), hoặc "all" (toàn bộ có nguồn).
 func (a *App) RefreshGroupFromSource(scope, activeCategory string) (BatchRefreshResult, error) {
-	var refs []db.SourceRefInfo
-	var err error
-
-	switch strings.ToLower(strings.TrimSpace(scope)) {
-	case "", "active":
-		refs, err = a.store.ListSourceRefs("all", "active")
-	case "category":
-		cat := activeCategory
-		if cat == "" {
-			cat = "all"
+	refs, err := withStoreVal(a, func(store *db.Store) ([]db.SourceRefInfo, error) {
+		switch strings.ToLower(strings.TrimSpace(scope)) {
+		case "", "active":
+			return store.ListSourceRefs("all", "active")
+		case "category":
+			cat := activeCategory
+			if cat == "" {
+				cat = "all"
+			}
+			return store.ListSourceRefs(cat, "all")
+		case "all":
+			return store.ListSourceRefs("all", "all")
+		default:
+			return nil, fmt.Errorf("phạm vi làm mới không hợp lệ: %q", scope)
 		}
-		refs, err = a.store.ListSourceRefs(cat, "all")
-	case "all":
-		refs, err = a.store.ListSourceRefs("all", "all")
-	default:
-		return BatchRefreshResult{}, fmt.Errorf("phạm vi làm mới không hợp lệ: %q", scope)
-	}
+	})
 	if err != nil {
 		return BatchRefreshResult{}, err
 	}
@@ -1433,8 +1741,8 @@ func (a *App) RefreshGroupFromSource(scope, activeCategory string) (BatchRefresh
 	}()
 
 	emit := func(p BatchRefreshProgress) {
-		if a.ctx != nil {
-			runtime.EventsEmit(a.ctx, "refresh:progress", p)
+		if appCtx := a.getCtx(); appCtx != nil {
+			runtime.EventsEmit(appCtx, "refresh:progress", p)
 		}
 	}
 
@@ -1544,21 +1852,9 @@ func (a *App) RefreshGroupFromSource(scope, activeCategory string) (BatchRefresh
 			lastRAWGAt = time.Now()
 		}
 
-		if ctx.Err() != nil {
-			res.Canceled = true
-			break
-		}
-
-		if callErr != nil {
-			res.Failed++
-			res.Items = append(res.Items, BatchRefreshItemResult{
-				WorkUUID: ref.WorkUUID,
-				Title:    ref.Title,
-				Source:   ref.Source,
-				OK:       false,
-				Error:    callErr.Error(),
-			})
-		} else {
+		// Nếu thao tác cập nhật DB cho item này đã thành công (callErr == nil), phải ghi nhận kết quả
+		// trước khi kiểm tra ctx.Err() để thoát vòng lặp.
+		if callErr == nil {
 			res.Succeeded++
 			res.Items = append(res.Items, BatchRefreshItemResult{
 				WorkUUID: ref.WorkUUID,
@@ -1566,7 +1862,34 @@ func (a *App) RefreshGroupFromSource(scope, activeCategory string) (BatchRefresh
 				Source:   ref.Source,
 				OK:       true,
 			})
+			emit(BatchRefreshProgress{
+				Current:   idx + 1,
+				Total:     len(refs),
+				Succeeded: res.Succeeded,
+				Failed:    res.Failed,
+				Title:     ref.Title,
+				Source:    ref.Source,
+			})
+			if ctx.Err() != nil {
+				res.Canceled = true
+				break
+			}
+			continue
 		}
+
+		if ctx.Err() != nil {
+			res.Canceled = true
+			break
+		}
+
+		res.Failed++
+		res.Items = append(res.Items, BatchRefreshItemResult{
+			WorkUUID: ref.WorkUUID,
+			Title:    ref.Title,
+			Source:   ref.Source,
+			OK:       false,
+			Error:    callErr.Error(),
+		})
 
 		emit(BatchRefreshProgress{
 			Current:   idx + 1,
@@ -1610,10 +1933,16 @@ func (a *App) refreshSingleRef(ctx context.Context, ref db.SourceRefInfo) (db.Wo
 		}
 	}
 	if needDownloadCover {
-		suffix := fmt.Sprintf("source_%d", time.Now().UnixMilli())
-		if saved, err := sources.DownloadCover(ctx, nil, data.CoverURL, a.paths.CoversDir, ref.WorkUUID, suffix); err == nil {
+		suffix := fmt.Sprintf("source_%d_%s", time.Now().UnixMilli(), uuid.NewString()[:8])
+		if saved, err := sources.DownloadCover(ctx, a.coverClient, data.CoverURL, a.paths.CoversDir, ref.WorkUUID, suffix); err == nil {
 			coverFile = saved
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		if coverFile != "" {
+			_ = os.Remove(filepath.Join(a.paths.CoversDir, coverFile))
+		}
+		return db.WorkDetail{}, err
 	}
 
 	rels := make([]db.SourceRelationInput, 0, len(data.Relations))
@@ -1634,24 +1963,34 @@ func (a *App) refreshSingleRef(ctx context.Context, ref db.SourceRefInfo) (db.Wo
 		})
 	}
 
-	detail, oldCovers, err := a.store.RefreshWorkSource(db.RefreshSourceInput{
-		WorkUUID:    ref.WorkUUID,
-		Title:       data.Title,
-		Year:        data.Year,
-		Description: data.Description,
-		CoverFile:   coverFile,
-		CoverURL:    data.CoverURL,
-		SiteURL:     data.SiteURL,
-		Total:       data.Total,
-		Chapters:    data.Chapters,
-		Unit:        data.Unit,
-		Aliases:     data.Aliases,
-		Tags:        data.Tags,
-		Creators:    data.Creators,
-		Platforms:   data.Platforms,
-		Parts:       parts,
-		Relations:   rels,
-		RawJSON:     data.RawJSON,
+	type refreshOut struct {
+		detail    db.WorkDetail
+		oldCovers []string
+	}
+	out, err := withStoreVal(a, func(store *db.Store) (refreshOut, error) {
+		if err := ctx.Err(); err != nil {
+			return refreshOut{}, err
+		}
+		detail, oldCovers, err := store.RefreshWorkSource(db.RefreshSourceInput{
+			WorkUUID:    ref.WorkUUID,
+			Title:       data.Title,
+			Year:        data.Year,
+			Description: data.Description,
+			CoverFile:   coverFile,
+			CoverURL:    data.CoverURL,
+			SiteURL:     data.SiteURL,
+			Total:       data.Total,
+			Chapters:    data.Chapters,
+			Unit:        data.Unit,
+			Aliases:     data.Aliases,
+			Tags:        data.Tags,
+			Creators:    data.Creators,
+			Platforms:   data.Platforms,
+			Parts:       parts,
+			Relations:   rels,
+			RawJSON:     data.RawJSON,
+		})
+		return refreshOut{detail: detail, oldCovers: oldCovers}, err
 	})
 	if err != nil {
 		if coverFile != "" {
@@ -1659,8 +1998,8 @@ func (a *App) refreshSingleRef(ctx context.Context, ref db.SourceRefInfo) (db.Wo
 		}
 		return db.WorkDetail{}, err
 	}
-	removeCoverFiles(a.paths.CoversDir, oldCovers)
-	return detail, nil
+	removeCoverFiles(a.paths.CoversDir, out.oldCovers)
+	return out.detail, nil
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) bool {
@@ -1680,12 +2019,13 @@ func sleepWithContext(ctx context.Context, d time.Duration) bool {
 // ExportBackupZIP mở hộp thoại lưu file của Windows và xuất sao lưu ZIP (DB + toàn bộ ảnh bìa, không gồm config.json).
 // Trả về nil nếu người dùng bấm Hủy ở hộp thoại chọn file.
 func (a *App) ExportBackupZIP() (*backup.ExportResult, error) {
-	if a.ctx == nil {
+	appCtx := a.getCtx()
+	if appCtx == nil {
 		return nil, fmt.Errorf("ứng dụng chưa sẵn sàng để mở hộp thoại lưu file")
 	}
 
 	defaultName := fmt.Sprintf("MediaVault-backup-%s.zip", time.Now().Format("20060102-150405"))
-	destPath, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+	destPath, err := runtime.SaveFileDialog(appCtx, runtime.SaveDialogOptions{
 		Title:           "Xuất sao lưu MediaVault (ZIP)",
 		DefaultFilename: defaultName,
 		Filters: []runtime.FileFilter{
@@ -1704,6 +2044,9 @@ func (a *App) ExportBackupZIP() (*backup.ExportResult, error) {
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.store == nil {
+		return nil, errStoreNotReady
+	}
 
 	res, err := backup.ExportZIP(a.store, a.paths.CoversDir, destPath, appVersion)
 	if err != nil {
@@ -1715,11 +2058,12 @@ func (a *App) ExportBackupZIP() (*backup.ExportResult, error) {
 // PickAndInspectBackupZIP mở hộp thoại chọn file ZIP và kiểm tra sơ bộ để người dùng xem trước trước khi khôi phục.
 // Trả về nil nếu người dùng bấm Hủy.
 func (a *App) PickAndInspectBackupZIP() (*backup.ZIPSummary, error) {
-	if a.ctx == nil {
+	appCtx := a.getCtx()
+	if appCtx == nil {
 		return nil, fmt.Errorf("ứng dụng chưa sẵn sàng để mở hộp thoại chọn file")
 	}
 
-	zipPath, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+	zipPath, err := runtime.OpenFileDialog(appCtx, runtime.OpenDialogOptions{
 		Title: "Chọn file sao lưu MediaVault (ZIP)",
 		Filters: []runtime.FileFilter{
 			{DisplayName: "File sao lưu MediaVault (*.zip)", Pattern: "*.zip"},
@@ -1753,8 +2097,14 @@ func (a *App) RestoreBackupZIPOverwrite(zipPath string) (backup.RestoreResult, e
 	}
 	defer os.RemoveAll(staged.RootDir)
 
+	// Hủy mọi tác vụ nền đang chạy trước khi khóa độc quyền và đóng DB.
+	a.cancelBackgroundTasks()
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.store == nil {
+		return backup.RestoreResult{}, errStoreNotReady
+	}
 
 	// 2. Tự động tạo 1 bản sao lưu ZIP an toàn vào data/backups/ trước khi ghi đè (giữ tối đa 10 bản).
 	safetyPath, err := backup.CreateSafetyBackup(a.store, a.paths.CoversDir, a.paths.BackupsDir, appVersion)
@@ -1763,8 +2113,17 @@ func (a *App) RestoreBackupZIPOverwrite(zipPath string) (backup.RestoreResult, e
 	}
 
 	// 3. Đóng kết nối SQLite hiện tại để giải phóng khóa file trên Windows.
-	if err := a.store.Close(); err != nil {
-		return backup.RestoreResult{}, fmt.Errorf("không đóng được database hiện tại: %w", err)
+	// Luôn đặt a.store = nil ngay sau Close() (kể cả khi Close trả lỗi) và thử mở lại kết nối trước khi trả lỗi.
+	closeErr := a.store.Close()
+	a.store = nil
+	if closeErr != nil {
+		if reopened, openErr := db.Open(a.paths.DBPath, a.paths.BackupsDir); openErr == nil {
+			a.store = reopened
+			if ver, err := reopened.SchemaVersion(); err == nil {
+				a.dbSchemaVersion = ver
+			}
+		}
+		return backup.RestoreResult{}, fmt.Errorf("không đóng được database hiện tại: %w", closeErr)
 	}
 
 	// 4. Thay thế library.db và data/covers/.
@@ -1810,12 +2169,13 @@ type MergeBackupRequest struct {
 
 // ExportBackupJSON mở hộp thoại lưu file của Windows và xuất sao lưu JSON gọn nhẹ (không ảnh, không config.json).
 func (a *App) ExportBackupJSON() (*backup.ExportResult, error) {
-	if a.ctx == nil {
+	appCtx := a.getCtx()
+	if appCtx == nil {
 		return nil, fmt.Errorf("ứng dụng chưa sẵn sàng để mở hộp thoại lưu file")
 	}
 
 	defaultName := fmt.Sprintf("MediaVault-backup-%s.json", time.Now().Format("20060102-150405"))
-	destPath, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+	destPath, err := runtime.SaveFileDialog(appCtx, runtime.SaveDialogOptions{
 		Title:           "Xuất sao lưu MediaVault (JSON)",
 		DefaultFilename: defaultName,
 		Filters: []runtime.FileFilter{
@@ -1834,6 +2194,9 @@ func (a *App) ExportBackupJSON() (*backup.ExportResult, error) {
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.store == nil {
+		return nil, errStoreNotReady
+	}
 
 	res, err := backup.ExportJSON(a.store, destPath, appVersion)
 	if err != nil {
@@ -1845,11 +2208,12 @@ func (a *App) ExportBackupJSON() (*backup.ExportResult, error) {
 // PickAndInspectBackupFile mở hộp thoại chọn file .zip hoặc .json, kiểm tra an toàn/phiên bản
 // và tính sẵn danh sách xung đột + mục đã xóa cho chế độ Gộp (Merge).
 func (a *App) PickAndInspectBackupFile() (*BackupInspectPayload, error) {
-	if a.ctx == nil {
+	appCtx := a.getCtx()
+	if appCtx == nil {
 		return nil, fmt.Errorf("ứng dụng chưa sẵn sàng để mở hộp thoại chọn file")
 	}
 
-	filePath, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+	filePath, err := runtime.OpenFileDialog(appCtx, runtime.OpenDialogOptions{
 		Title: "Chọn file sao lưu MediaVault (ZIP hoặc JSON)",
 		Filters: []runtime.FileFilter{
 			{DisplayName: "Sao lưu MediaVault (*.zip, *.json)", Pattern: "*.zip;*.json"},
@@ -1877,9 +2241,9 @@ func (a *App) PickAndInspectBackupFile() (*BackupInspectPayload, error) {
 		defer os.RemoveAll(staged.RootDir)
 	}
 
-	a.mu.Lock()
-	plan, err := backup.PlanMerge(a.store, snap)
-	a.mu.Unlock()
+	plan, err := withStoreVal(a, func(store *db.Store) (backup.MergePlan, error) {
+		return backup.PlanMerge(store, snap)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1902,7 +2266,14 @@ func (a *App) RestoreBackupJSONOverwrite(jsonPath string, redownloadCovers bool)
 		return backup.RestoreResult{}, err
 	}
 
+	// Hủy mọi tác vụ nền đang chạy trước khi lấy khóa độc quyền ghi đè DB.
+	a.cancelBackgroundTasks()
+
 	a.mu.Lock()
+	if a.store == nil {
+		a.mu.Unlock()
+		return backup.RestoreResult{}, errStoreNotReady
+	}
 	safetyPath, err := backup.CreateSafetyBackup(a.store, a.paths.CoversDir, a.paths.BackupsDir, appVersion)
 	if err != nil {
 		a.mu.Unlock()
@@ -1917,7 +2288,7 @@ func (a *App) RestoreBackupJSONOverwrite(jsonPath string, redownloadCovers bool)
 	coversDownloaded := 0
 	if redownloadCovers {
 		ctx, cancel := context.WithTimeout(a.requestContext(), 2*time.Minute)
-		coversDownloaded, _ = backup.RedownloadMissingCovers(ctx, a.store, a.paths.CoversDir)
+		coversDownloaded, _ = a.redownloadMissingCoversSafe(ctx)
 		cancel()
 	}
 
@@ -1945,7 +2316,14 @@ func (a *App) MergeBackupFile(req MergeBackupRequest) (backup.MergeResult, error
 		incomingCoversDir = staged.CoversDir
 	}
 
+	// Hủy mọi tác vụ nền đang chạy trước khi lấy khóa độc quyền gộp DB.
+	a.cancelBackgroundTasks()
+
 	a.mu.Lock()
+	if a.store == nil {
+		a.mu.Unlock()
+		return backup.MergeResult{}, errStoreNotReady
+	}
 	safetyPath, err := backup.CreateSafetyBackup(a.store, a.paths.CoversDir, a.paths.BackupsDir, appVersion)
 	if err != nil {
 		a.mu.Unlock()
@@ -1964,7 +2342,7 @@ func (a *App) MergeBackupFile(req MergeBackupRequest) (backup.MergeResult, error
 
 	if format == "json" && req.RedownloadCovers {
 		ctx, cancel := context.WithTimeout(a.requestContext(), 2*time.Minute)
-		dl, failed := backup.RedownloadMissingCovers(ctx, a.store, a.paths.CoversDir)
+		dl, failed := a.redownloadMissingCoversSafe(ctx)
 		cancel()
 		res.CoversRestored += dl
 		res.CoversFailed += failed
@@ -1973,16 +2351,107 @@ func (a *App) MergeBackupFile(req MergeBackupRequest) (backup.MergeResult, error
 	return res, nil
 }
 
+// redownloadMissingCoversSafe tải lại ảnh bìa thiếu một cách an toàn với vòng đời a.store
+// (chỉ giữ RLock khi đọc/ghi SQLite, không giữ lock lúc tải mạng).
+func (a *App) redownloadMissingCoversSafe(ctx context.Context) (int, int) {
+	if a.paths.CoversDir == "" {
+		return 0, 0
+	}
+	type missingItem struct {
+		workUUID  string
+		coverFile string
+		coverURL  string
+	}
+	items, err := withStoreVal(a, func(store *db.Store) ([]missingItem, error) {
+		rows, qErr := store.DB().Query(`
+			SELECT ws.work_uuid, COALESCE(ws.cover_file, ''), COALESCE(ws.cover_url, '')
+			FROM work_sources ws
+			JOIN works w ON w.uuid = ws.work_uuid
+			WHERE COALESCE(ws.cover_url, '') != ''
+			  AND COALESCE(w.cover_file, '') = ''
+		`)
+		if qErr != nil {
+			return nil, qErr
+		}
+		defer rows.Close()
+		var list []missingItem
+		for rows.Next() {
+			var it missingItem
+			if scanErr := rows.Scan(&it.workUUID, &it.coverFile, &it.coverURL); scanErr != nil {
+				return nil, scanErr
+			}
+			if it.coverFile == "" {
+				list = append(list, it)
+			} else if _, statErr := os.Stat(filepath.Join(a.paths.CoversDir, it.coverFile)); statErr != nil {
+				list = append(list, it)
+			}
+		}
+		return list, rows.Err()
+	})
+	if err != nil {
+		return 0, 0
+	}
+
+	downloaded, failed := 0, 0
+	for _, it := range items {
+		if ctx.Err() != nil {
+			break
+		}
+		itemCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		saved, dlErr := sources.DownloadCover(itemCtx, a.coverClient, it.coverURL, a.paths.CoversDir, it.workUUID, "source")
+		cancel()
+		if dlErr != nil || saved == "" {
+			failed++
+			continue
+		}
+		if err := a.withStore(func(store *db.Store) error {
+			return store.SetSourceCoverFile(it.workUUID, saved)
+		}); err != nil {
+			_ = os.Remove(filepath.Join(a.paths.CoversDir, saved))
+			failed++
+			continue
+		}
+		downloaded++
+	}
+	return downloaded, failed
+}
+
 // CheckForUpdate kiểm tra bản phát hành mới nhất từ GitHub Releases (kho công khai, không cần token).
 func (a *App) CheckForUpdate() (update.CheckResult, error) {
 	ctx, cancel := context.WithTimeout(a.requestContext(), 20*time.Second)
 	defer cancel()
-	return a.updater.CheckLatest(ctx, appVersion)
+	res, err := a.updater.CheckLatest(ctx, appVersion)
+	if err == nil {
+		copied := res
+		a.updateMu.Lock()
+		a.lastUpdateCheck = &copied
+		a.updateMu.Unlock()
+	}
+	return res, err
 }
 
 // DownloadAndApplyUpdate tải MediaVault.new.exe, xác thực SHA-256, đổi tên thay thế bản cũ
 // và khởi động lại ứng dụng. Tự khôi phục MediaVault.old.exe nếu bản mới không khởi động được.
+// Luôn đối chiếu URL và SHA-256 với kết quả CheckForUpdate đã cache ở backend (không tin mù quáng dữ liệu từ frontend).
 func (a *App) DownloadAndApplyUpdate(downloadURL, expectedSHA256 string, expectedSize int64) error {
+	if !a.updating.CompareAndSwap(false, true) {
+		return fmt.Errorf("đang có một tiến trình tự cập nhật đang chạy")
+	}
+	defer a.updating.Store(false)
+
+	a.updateMu.Lock()
+	cached := a.lastUpdateCheck
+	a.updateMu.Unlock()
+	if cached == nil || !cached.UpdateAvailable || strings.TrimSpace(cached.DownloadURL) == "" || strings.TrimSpace(cached.ExpectedSHA256) == "" {
+		return fmt.Errorf("chưa có thông tin bản cập nhật đã kiểm chứng — hãy kiểm tra cập nhật trước")
+	}
+	if reqURL := strings.TrimSpace(downloadURL); reqURL != "" && reqURL != strings.TrimSpace(cached.DownloadURL) {
+		return fmt.Errorf("đường dẫn tải cập nhật không khớp với kết quả kiểm tra mới nhất từ GitHub")
+	}
+	if reqHash := strings.TrimSpace(expectedSHA256); reqHash != "" && !strings.EqualFold(reqHash, strings.TrimSpace(cached.ExpectedSHA256)) {
+		return fmt.Errorf("mã SHA-256 cập nhật không khớp với kết quả kiểm tra mới nhất từ GitHub")
+	}
+
 	exePath, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("không xác định được vị trí file đang chạy: %w", err)
@@ -1992,8 +2461,8 @@ func (a *App) DownloadAndApplyUpdate(downloadURL, expectedSHA256 string, expecte
 	}
 
 	emit := func(p update.DownloadProgress) {
-		if a.ctx != nil {
-			runtime.EventsEmit(a.ctx, "update:progress", p)
+		if appCtx := a.getCtx(); appCtx != nil {
+			runtime.EventsEmit(appCtx, "update:progress", p)
 		}
 	}
 
@@ -2004,10 +2473,13 @@ func (a *App) DownloadAndApplyUpdate(downloadURL, expectedSHA256 string, expecte
 	ctx, cancel := context.WithTimeout(a.requestContext(), 5*time.Minute)
 	defer cancel()
 
-	// 1. Tải MediaVault.new.exe và kiểm tra mã SHA-256 chặt chẽ.
-	if err := a.updater.DownloadAndVerify(ctx, downloadURL, expectedSHA256, expectedSize, newExe, emit); err != nil {
+	// 1. Tải MediaVault.new.exe và kiểm tra mã SHA-256 chặt chẽ theo dữ liệu đã kiểm chứng ở backend.
+	if err := a.updater.DownloadAndVerify(ctx, cached.DownloadURL, cached.ExpectedSHA256, cached.AssetSize, newExe, emit); err != nil {
 		return err
 	}
+
+	// Hủy mọi tác vụ nền trước khi khóa DB và thay thế file thực thi.
+	a.cancelBackgroundTasks()
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -2024,8 +2496,10 @@ func (a *App) DownloadAndApplyUpdate(downloadURL, expectedSHA256 string, expecte
 	}
 
 	// 3. Đóng database sạch sẽ trước khi mở bản mới (đặt a.store = nil để shutdown không chạy tự sao lưu).
-	_ = a.store.Close()
-	a.store = nil
+	if a.store != nil {
+		_ = a.store.Close()
+		a.store = nil
+	}
 
 	// 4. Khởi động bản mới; nếu không chạy được thì lập tức khôi phục .old.exe và mở lại DB!
 	if err := update.LaunchUpdatedExecutable(exePath); err != nil {
@@ -2048,18 +2522,18 @@ func (a *App) DownloadAndApplyUpdate(downloadURL, expectedSHA256 string, expecte
 	a.closingConfirmed = true
 	a.closeFlushPending = false
 	a.closeMu.Unlock()
-	if a.ctx != nil {
-		go func(appCtx context.Context) {
+	if appCtx := a.getCtx(); appCtx != nil {
+		go func(c context.Context) {
 			time.Sleep(100 * time.Millisecond)
-			runtime.Quit(appCtx)
-		}(a.ctx)
+			runtime.Quit(c)
+		}(appCtx)
 	}
 	return nil
 }
 
 func (a *App) requestContext() context.Context {
-	if a.ctx != nil {
-		return a.ctx
+	if appCtx := a.getCtx(); appCtx != nil {
+		return appCtx
 	}
 	return context.Background()
 }

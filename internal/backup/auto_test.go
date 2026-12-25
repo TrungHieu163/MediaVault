@@ -193,3 +193,26 @@ func TestAutoBackupEveryCloseOverwriteRetentionAndFailureSafety(t *testing.T) {
 		t.Fatalf("unrelated user file must never be deleted by db.PruneBackups")
 	}
 }
+
+func TestPruneAutoBackupsCaseInsensitiveSort(t *testing.T) {
+	dir := t.TempDir()
+	files := []string{
+		"mediavault-auto-20261201.zip", // cũ nhất -> phải bị xóa
+		"MediaVault-auto-20261202.zip",
+		"MEDIAVAULT-AUTO-20261203.zip",
+	}
+	for _, f := range files {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("z"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := PruneAutoBackups(dir, 2); err != nil {
+		t.Fatal(err)
+	}
+	if fileExists(filepath.Join(dir, "mediavault-auto-20261201.zip")) {
+		t.Fatalf("expected oldest lowercase auto backup pruned")
+	}
+	if !fileExists(filepath.Join(dir, "MediaVault-auto-20261202.zip")) || !fileExists(filepath.Join(dir, "MEDIAVAULT-AUTO-20261203.zip")) {
+		t.Fatalf("expected newest 2 auto backups kept regardless of case")
+	}
+}

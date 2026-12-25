@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -246,7 +247,8 @@ func (w SnapshotWork) ProgressSummary() string {
 	return ""
 }
 
-// ReadLibrarySnapshot đọc toàn bộ thư viện hiện tại trong SQLite thành LibrarySnapshot.
+// ReadLibrarySnapshot đọc toàn bộ thư viện hiện tại trong SQLite thành LibrarySnapshot
+// bên trong 1 giao dịch chỉ đọc duy nhất để đảm bảo ảnh chụp nhất quán tại cùng một thời điểm.
 func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, error) {
 	if store == nil {
 		return LibrarySnapshot{}, fmt.Errorf("database chưa sẵn sàng")
@@ -256,6 +258,14 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 	if err != nil {
 		return LibrarySnapshot{}, err
 	}
+
+	tx, err := sqlDB.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return LibrarySnapshot{}, fmt.Errorf("không thể bắt đầu giao dịch đọc snapshot: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
 
 	snap := LibrarySnapshot{
 		FormatVersion: CurrentJSONFormatVersion,
@@ -269,7 +279,7 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 
 	// 1. Đọc toàn bộ bảng works.
 	workIndex := map[string]int{}
-	wRows, err := sqlDB.Query(`
+	wRows, err := tx.Query(`
 		SELECT
 			uuid, category, status, title, year, description, cover_file,
 			total, chapters, unit, progress, notes, tags_locked, creators_locked,
@@ -280,6 +290,7 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 	if err != nil {
 		return LibrarySnapshot{}, fmt.Errorf("không đọc được bảng works: %w", err)
 	}
+	defer wRows.Close()
 	for wRows.Next() {
 		var (
 			w                          SnapshotWork
@@ -292,7 +303,6 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 			&total, &chapters, &unit, &w.Progress, &w.Notes, &tagsLocked, &creatorsLocked,
 			&w.CreatedAt, &w.UpdatedAt,
 		); err != nil {
-			wRows.Close()
 			return LibrarySnapshot{}, err
 		}
 		w.Title = nullStrPtr(title)
@@ -307,13 +317,13 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 		workIndex[w.UUID] = len(snap.Works)
 		snap.Works = append(snap.Works, w)
 	}
-	wRows.Close()
 	if err := wRows.Err(); err != nil {
 		return LibrarySnapshot{}, err
 	}
+	_ = wRows.Close()
 
 	// 2. Đọc work_sources.
-	wsRows, err := sqlDB.Query(`
+	wsRows, err := tx.Query(`
 		SELECT
 			work_uuid, source, source_type, source_id, title, year, description,
 			cover_file, cover_url, total, chapters, unit, site_url, raw_json, synced_at
@@ -322,6 +332,7 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 	if err != nil {
 		return LibrarySnapshot{}, fmt.Errorf("không đọc được work_sources: %w", err)
 	}
+	defer wsRows.Close()
 	for wsRows.Next() {
 		var (
 			workUUID                                          string
@@ -334,7 +345,6 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 			&title, &year, &desc, &coverFile, &coverURL,
 			&total, &chapters, &unit, &sURL, &raw, &src.SyncedAt,
 		); err != nil {
-			wsRows.Close()
 			return LibrarySnapshot{}, err
 		}
 		if idx, ok := workIndex[workUUID]; ok {
@@ -352,27 +362,33 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 			snap.Works[idx].Source = &sCopy
 		}
 	}
-	wsRows.Close()
+	if err := wsRows.Err(); err != nil {
+		return LibrarySnapshot{}, err
+	}
+	_ = wsRows.Close()
 
 	// 3. Aliases.
-	aRows, err := sqlDB.Query(`SELECT work_uuid, name, origin FROM aliases ORDER BY origin ASC, name COLLATE NOCASE ASC`)
+	aRows, err := tx.Query(`SELECT work_uuid, name, origin FROM aliases ORDER BY origin ASC, name COLLATE NOCASE ASC`)
 	if err != nil {
 		return LibrarySnapshot{}, err
 	}
+	defer aRows.Close()
 	for aRows.Next() {
 		var wu, name, origin string
 		if err := aRows.Scan(&wu, &name, &origin); err != nil {
-			aRows.Close()
 			return LibrarySnapshot{}, err
 		}
 		if idx, ok := workIndex[wu]; ok {
 			snap.Works[idx].Aliases = append(snap.Works[idx].Aliases, SnapshotAlias{Name: name, Origin: origin})
 		}
 	}
-	aRows.Close()
+	if err := aRows.Err(); err != nil {
+		return LibrarySnapshot{}, err
+	}
+	_ = aRows.Close()
 
 	// 4. Tags.
-	tRows, err := sqlDB.Query(`
+	tRows, err := tx.Query(`
 		SELECT wt.work_uuid, t.name, wt.origin
 		FROM work_tags wt
 		JOIN tags t ON t.id = wt.tag_id
@@ -381,20 +397,23 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 	if err != nil {
 		return LibrarySnapshot{}, err
 	}
+	defer tRows.Close()
 	for tRows.Next() {
 		var wu, name, origin string
 		if err := tRows.Scan(&wu, &name, &origin); err != nil {
-			tRows.Close()
 			return LibrarySnapshot{}, err
 		}
 		if idx, ok := workIndex[wu]; ok {
 			snap.Works[idx].Tags = append(snap.Works[idx].Tags, SnapshotTag{Name: name, Origin: origin})
 		}
 	}
-	tRows.Close()
+	if err := tRows.Err(); err != nil {
+		return LibrarySnapshot{}, err
+	}
+	_ = tRows.Close()
 
 	// 5. Creators.
-	cRows, err := sqlDB.Query(`
+	cRows, err := tx.Query(`
 		SELECT wc.work_uuid, c.name, wc.origin
 		FROM work_creators wc
 		JOIN creators c ON c.id = wc.creator_id
@@ -403,20 +422,23 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 	if err != nil {
 		return LibrarySnapshot{}, err
 	}
+	defer cRows.Close()
 	for cRows.Next() {
 		var wu, name, origin string
 		if err := cRows.Scan(&wu, &name, &origin); err != nil {
-			cRows.Close()
 			return LibrarySnapshot{}, err
 		}
 		if idx, ok := workIndex[wu]; ok {
 			snap.Works[idx].Creators = append(snap.Works[idx].Creators, SnapshotCreator{Name: name, Origin: origin})
 		}
 	}
-	cRows.Close()
+	if err := cRows.Err(); err != nil {
+		return LibrarySnapshot{}, err
+	}
+	_ = cRows.Close()
 
 	// 6. Parts (Vol / DLC).
-	pRows, err := sqlDB.Query(`
+	pRows, err := tx.Query(`
 		SELECT work_uuid, uuid, position, label, COALESCE(tooltip, ''), source_part_id, done, hidden
 		FROM parts
 		ORDER BY position ASC, uuid ASC
@@ -424,6 +446,7 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 	if err != nil {
 		return LibrarySnapshot{}, err
 	}
+	defer pRows.Close()
 	for pRows.Next() {
 		var (
 			wu           string
@@ -432,7 +455,6 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 			done, hidden int
 		)
 		if err := pRows.Scan(&wu, &p.UUID, &p.Position, &p.Label, &p.Tooltip, &spid, &done, &hidden); err != nil {
-			pRows.Close()
 			return LibrarySnapshot{}, err
 		}
 		if idx, ok := workIndex[wu]; ok {
@@ -442,13 +464,17 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 			snap.Works[idx].Parts = append(snap.Works[idx].Parts, p)
 		}
 	}
-	pRows.Close()
+	if err := pRows.Err(); err != nil {
+		return LibrarySnapshot{}, err
+	}
+	_ = pRows.Close()
 
 	// 7. Platforms (Game).
-	plRows, err := sqlDB.Query(`SELECT work_uuid, name, from_source, played FROM work_platforms ORDER BY name COLLATE NOCASE ASC`)
+	plRows, err := tx.Query(`SELECT work_uuid, name, from_source, played FROM work_platforms ORDER BY name COLLATE NOCASE ASC`)
 	if err != nil {
 		return LibrarySnapshot{}, err
 	}
+	defer plRows.Close()
 	for plRows.Next() {
 		var (
 			wu         string
@@ -456,7 +482,6 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 			fs, played int
 		)
 		if err := plRows.Scan(&wu, &pl.Name, &fs, &played); err != nil {
-			plRows.Close()
 			return LibrarySnapshot{}, err
 		}
 		if idx, ok := workIndex[wu]; ok {
@@ -465,73 +490,85 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 			snap.Works[idx].Platforms = append(snap.Works[idx].Platforms, pl)
 		}
 	}
-	plRows.Close()
+	if err := plRows.Err(); err != nil {
+		return LibrarySnapshot{}, err
+	}
+	_ = plRows.Close()
 
 	// 8. Links.
-	lRows, err := sqlDB.Query(`SELECT work_uuid, uuid, label, url, position FROM links ORDER BY position ASC, uuid ASC`)
+	lRows, err := tx.Query(`SELECT work_uuid, uuid, label, url, position FROM links ORDER BY position ASC, uuid ASC`)
 	if err != nil {
 		return LibrarySnapshot{}, err
 	}
+	defer lRows.Close()
 	for lRows.Next() {
 		var wu string
 		var l SnapshotLink
 		if err := lRows.Scan(&wu, &l.UUID, &l.Label, &l.URL, &l.Position); err != nil {
-			lRows.Close()
 			return LibrarySnapshot{}, err
 		}
 		if idx, ok := workIndex[wu]; ok {
 			snap.Works[idx].Links = append(snap.Works[idx].Links, l)
 		}
 	}
-	lRows.Close()
+	if err := lRows.Err(); err != nil {
+		return LibrarySnapshot{}, err
+	}
+	_ = lRows.Close()
 
 	// 9. Source relations.
-	rRows, err := sqlDB.Query(`
+	rRows, err := tx.Query(`
 		SELECT work_uuid, source, target_source_type, target_source_id, relation
 		FROM source_relations
 	`)
 	if err != nil {
 		return LibrarySnapshot{}, err
 	}
+	defer rRows.Close()
 	for rRows.Next() {
 		var wu string
 		var rel SnapshotRelation
 		if err := rRows.Scan(&wu, &rel.Source, &rel.TargetSourceType, &rel.TargetSourceID, &rel.Relation); err != nil {
-			rRows.Close()
 			return LibrarySnapshot{}, err
 		}
 		if idx, ok := workIndex[wu]; ok {
 			snap.Works[idx].Relations = append(snap.Works[idx].Relations, rel)
 		}
 	}
-	rRows.Close()
+	if err := rRows.Err(); err != nil {
+		return LibrarySnapshot{}, err
+	}
+	_ = rRows.Close()
 
 	// 10. Series & members.
 	serIndex := map[string]int{}
-	sRows, err := sqlDB.Query(`SELECT uuid, name, updated_at FROM series ORDER BY name COLLATE NOCASE ASC`)
+	sRows, err := tx.Query(`SELECT uuid, name, updated_at FROM series ORDER BY name COLLATE NOCASE ASC`)
 	if err != nil {
 		return LibrarySnapshot{}, err
 	}
+	defer sRows.Close()
 	for sRows.Next() {
 		var ser SnapshotSeries
 		if err := sRows.Scan(&ser.UUID, &ser.Name, &ser.UpdatedAt); err != nil {
-			sRows.Close()
 			return LibrarySnapshot{}, err
 		}
 		ser.Members = []SnapshotSeriesMember{}
 		serIndex[ser.UUID] = len(snap.Series)
 		snap.Series = append(snap.Series, ser)
 	}
-	sRows.Close()
+	if err := sRows.Err(); err != nil {
+		return LibrarySnapshot{}, err
+	}
+	_ = sRows.Close()
 
-	smRows, err := sqlDB.Query(`SELECT series_uuid, work_uuid, role FROM series_members`)
+	smRows, err := tx.Query(`SELECT series_uuid, work_uuid, role FROM series_members`)
 	if err != nil {
 		return LibrarySnapshot{}, err
 	}
+	defer smRows.Close()
 	for smRows.Next() {
 		var su, wu, role string
 		if err := smRows.Scan(&su, &wu, &role); err != nil {
-			smRows.Close()
 			return LibrarySnapshot{}, err
 		}
 		if idx, ok := serIndex[su]; ok {
@@ -541,22 +578,28 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 			})
 		}
 	}
-	smRows.Close()
+	if err := smRows.Err(); err != nil {
+		return LibrarySnapshot{}, err
+	}
+	_ = smRows.Close()
 
 	// 11. Deleted works (phục vụ chế độ Gộp).
-	dRows, err := sqlDB.Query(`SELECT uuid, deleted_at FROM deleted_works ORDER BY deleted_at ASC`)
+	dRows, err := tx.Query(`SELECT uuid, deleted_at FROM deleted_works ORDER BY deleted_at ASC`)
 	if err != nil {
 		return LibrarySnapshot{}, err
 	}
+	defer dRows.Close()
 	for dRows.Next() {
 		var d SnapshotDeletedWork
 		if err := dRows.Scan(&d.UUID, &d.DeletedAt); err != nil {
-			dRows.Close()
 			return LibrarySnapshot{}, err
 		}
 		snap.DeletedWorks = append(snap.DeletedWorks, d)
 	}
-	dRows.Close()
+	if err := dRows.Err(); err != nil {
+		return LibrarySnapshot{}, err
+	}
+	_ = dRows.Close()
 
 	return snap, nil
 }
@@ -597,6 +640,10 @@ func ExportJSON(store *db.Store, destPath, appVersion string) (ExportResult, err
 	if _, err := tmpFile.Write(data); err != nil {
 		_ = tmpFile.Close()
 		return ExportResult{}, fmt.Errorf("không ghi được file JSON: %w", err)
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return ExportResult{}, fmt.Errorf("không đồng bộ được file JSON xuống đĩa: %w", err)
 	}
 	if err := tmpFile.Close(); err != nil {
 		return ExportResult{}, err
@@ -820,21 +867,43 @@ func RestoreJSONOverwrite(store *db.Store, coversDir string, snap LibrarySnapsho
 	return len(snap.Works), nil
 }
 
+// safeFlatCoverPath xác nhận tên file ảnh bìa là tên phẳng (không chứa /, \, .., .)
+// và đường dẫn đích nằm hoàn toàn bên trong dir (chống path traversal).
+func safeFlatCoverPath(dir, rawName string) (string, string, bool) {
+	if dir == "" {
+		return "", "", false
+	}
+	name := strings.TrimSpace(rawName)
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
+		return "", "", false
+	}
+	base := filepath.Base(name)
+	if base != name || base == "." || base == ".." {
+		return "", "", false
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", "", false
+	}
+	dst, err := filepath.Abs(filepath.Join(absDir, base))
+	if err != nil {
+		return "", "", false
+	}
+	rel, err := filepath.Rel(absDir, dst)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || strings.ContainsAny(rel, `/\`) {
+		return "", "", false
+	}
+	return base, dst, true
+}
+
 // resolveExistingCover kiểm tra tên file ảnh bìa trong bản khôi phục có hợp lệ (không thoát thư mục covers)
 // và vẫn còn tồn tại trên đĩa trong coversDir hay không.
 func resolveExistingCover(raw *string, coversDir string) (*string, string) {
 	if raw == nil || coversDir == "" {
 		return nil, ""
 	}
-	name := strings.TrimSpace(*raw)
-	if name == "" || strings.ContainsAny(name, `/\`) {
-		return nil, ""
-	}
-	base := filepath.Base(name)
-	if base != name || base == "." || base == ".." {
-		return nil, ""
-	}
-	if !fileExists(filepath.Join(coversDir, base)) {
+	base, dst, ok := safeFlatCoverPath(coversDir, *raw)
+	if !ok || !fileExists(dst) {
 		return nil, ""
 	}
 	return &base, base

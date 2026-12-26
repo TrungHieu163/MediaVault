@@ -113,7 +113,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
   darkBtn.append(createIcon("moon", 13), el("span", undefined, "Tối"));
   const lightBtn = el("button", "appearance-btn");
   lightBtn.type = "button";
-  lightBtn.append(createIcon("sun", 13), el("span", undefined, "Sáng"));
+  lightBtn.append(createIcon("sun", 13), el("span", undefined, "Gradient"));
   themeOpts.append(darkBtn, lightBtn);
   themeGroup.append(themeOpts);
 

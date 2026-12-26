@@ -235,12 +235,14 @@ async function checkForUpdateSilently(): Promise<void> {
 
 function syncThemeToggleButton(): void {
   if (!themeToggleBtnEl) return;
-  const isLight = currentTheme === "light";
+  const isGrad = currentTheme === "light";
   themeToggleBtnEl.replaceChildren(
-    createIcon(isLight ? "moon" : "sun", 14),
-    el("span", undefined, isLight ? "Chế độ tối" : "Chế độ sáng")
+    createIcon(isGrad ? "moon" : "sun", 14),
+    el("span", undefined, isGrad ? "Chế độ tối" : "Chế độ Gradient")
   );
-  themeToggleBtnEl.title = isLight ? "Chuyển sang Dark Mode" : "Chuyển sang Light Mode";
+  themeToggleBtnEl.title = isGrad
+    ? "Chuyển sang nền tối phẳng"
+    : "Chuyển sang nền Gradient theo màu nhấn";
 }
 
 function applyAppearance(theme: ThemeMode, accent: AccentColor): void {
@@ -534,6 +536,8 @@ function buildShell(root: HTMLElement): void {
     ["created_desc", "Ngày thêm"],
     ["title_asc", "Tên A–Z"],
     ["category_asc", "Theo mục"],
+    ["year_desc", "Năm phát hành (mới nhất)"],
+    ["year_asc", "Năm phát hành (cũ nhất)"],
   ];
   for (const [val, label] of sortOptions) {
     const opt = el("option", undefined, label);

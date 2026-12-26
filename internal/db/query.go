@@ -310,6 +310,16 @@ func buildWorksWhereAndOrder(f ListWorksFilter) (string, []any, string, error) {
 			WHEN 'novel' THEN 3
 			ELSE 4
 		END ASC, COALESCE(w.title_search, ws.title_search, '') ASC, eff_title COLLATE NOCASE ASC`
+	case "year_desc":
+		orderBy = `CASE WHEN COALESCE(w.year, ws.year) IS NULL THEN 1 ELSE 0 END ASC,
+			COALESCE(w.year, ws.year) DESC,
+			COALESCE(w.title_search, ws.title_search, '') ASC,
+			eff_title COLLATE NOCASE ASC`
+	case "year_asc":
+		orderBy = `CASE WHEN COALESCE(w.year, ws.year) IS NULL THEN 1 ELSE 0 END ASC,
+			COALESCE(w.year, ws.year) ASC,
+			COALESCE(w.title_search, ws.title_search, '') ASC,
+			eff_title COLLATE NOCASE ASC`
 	case "", "updated_desc":
 		orderBy = "w.updated_at DESC, eff_title COLLATE NOCASE ASC"
 	default:

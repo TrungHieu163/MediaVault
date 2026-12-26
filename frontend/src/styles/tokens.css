@@ -34,25 +34,50 @@
   --font-mono: "JetBrains Mono", Consolas, monospace;
 }
 
-/* Light Mode — chính xác bảng màu trong docs/UI.md */
+/* Gradient Mode (thay thế Light Mode; giữ key "light" trong config.json để tương thích ngược) */
 :root[data-theme="light"] {
-  color-scheme: light;
+  color-scheme: dark;
 
-  --bg-main: #F4F4F2;
-  --bg-panel: #FAFAFA;
-  --bg-elev: #EAEAE7;
-  --bg-hover: #E3E3DF;
-  --border: #DCDCD8;
-  --border-sub: #E8E8E4;
+  --bg-main: transparent;
+  --bg-panel: rgba(18, 18, 24, 0.62);
+  --bg-elev: rgba(255, 255, 255, 0.055);
+  --bg-hover: rgba(255, 255, 255, 0.09);
+  --border: var(--grad-border, #323242);
+  --border-sub: rgba(255, 255, 255, 0.07);
 
-  --text-main: #1B1B1E;
-  --text-sub: #4E4E57;
-  --text-mute: #62626B;
-  --text-danger: #A63434;
-  --text-ok: #2B7A4B;
-  --scrollbar-hover: #B8B8B2;
+  --text-main: #ECECF2;
+  --text-sub: #B5B5C3;
+  --text-mute: #9494A6;
+  --text-danger: #E8A6A6;
+  --text-ok: #63B584;
+  --scrollbar-hover: rgba(255, 255, 255, 0.22);
 
-  --accent-selected: #E8EEF9;
+  --accent-selected: rgba(76, 130, 247, 0.18);
+}
+
+:root[data-theme="light"] body {
+  background: var(
+    --grad-bg,
+    linear-gradient(145deg, #161824 0%, #0E0F14 55%, #181524 100%)
+  );
+  background-attachment: fixed;
+}
+
+:root[data-theme="light"] {
+  background-color: #0E0F14;
+}
+
+:root[data-theme="light"] .modal,
+:root[data-theme="light"] .context-menu,
+:root[data-theme="light"] .filter-panel {
+  background: rgba(18, 18, 26, 0.92);
+  backdrop-filter: blur(12px);
+}
+
+:root[data-theme="light"] .select,
+:root[data-theme="light"] .input,
+:root[data-theme="light"] .textarea {
+  background-color: rgba(14, 14, 20, 0.65);
 }
 
 /* Màu nhấn tùy chọn: Cam gạch */
@@ -65,7 +90,7 @@
 }
 
 :root[data-theme="light"][data-accent="orange"] {
-  --accent-selected: #F5E8E3;
+  --accent-selected: rgba(217, 107, 67, 0.2);
 }
 
 * {

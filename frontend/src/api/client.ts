@@ -468,7 +468,13 @@ export interface MergeResult {
   safetyBackupPath: string;
 }
 
-export type SortBy = "updated_desc" | "created_desc" | "title_asc" | "category_asc";
+export type SortBy =
+  | "updated_desc"
+  | "created_desc"
+  | "title_asc"
+  | "category_asc"
+  | "year_desc"
+  | "year_asc";
 
 export interface WorkPageResult {
   items: WorkSummary[];

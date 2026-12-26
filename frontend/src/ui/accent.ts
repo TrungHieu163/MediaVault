@@ -65,7 +65,7 @@ function relativeLuminance([r, g, b]: [number, number, number]): number {
 
 /**
  * Tính và áp bộ biến CSS màu nhấn lên :root từ bất kỳ mã màu RGB (#RRGGBB) nào,
- * tự động hài hòa với cả Dark Mode và Light Mode.
+ * tự động hài hòa với cả Dark Mode và chế độ Gradient tối theo màu nhấn.
  */
 export function applyAccentTokens(theme: ThemeMode, accent: string): string {
   const hex = normalizeAccentHex(accent);
@@ -76,8 +76,15 @@ export function applyAccentTokens(theme: ThemeMode, accent: string): string {
   const fillHoverRgb = mixRgb(rgb, [0, 0, 0], 0.27);
   const selectedRgb =
     theme === "light"
-      ? mixRgb([250, 250, 250], rgb, 0.14)
+      ? mixRgb([22, 22, 30], rgb, 0.22)
       : mixRgb([25, 25, 28], rgb, 0.18);
+
+  // Nền gradient tối sâu ánh nhẹ theo màu nhấn (kèm 1 góc ánh phụ lệch sắc nhẹ cho chiều sâu).
+  const shiftRgb: [number, number, number] = [rgb[2], rgb[0], rgb[1]];
+  const gradA = mixRgb([16, 16, 22], rgb, 0.18);
+  const gradB = mixRgb([11, 11, 15], rgb, 0.06);
+  const gradC = mixRgb([16, 15, 24], mixRgb(rgb, shiftRgb, 0.35), 0.14);
+  const gradBorder = mixRgb([42, 42, 52], rgb, 0.22);
 
   const onFill = relativeLuminance(fillRgb) > 0.56 ? "#141416" : "#FFFFFF";
 
@@ -89,6 +96,14 @@ export function applyAccentTokens(theme: ThemeMode, accent: string): string {
   root.style.setProperty("--accent-fill-hover", rgbToHex(...fillHoverRgb));
   root.style.setProperty("--accent-selected", rgbToHex(...selectedRgb));
   root.style.setProperty("--accent-on-fill", onFill);
+  root.style.setProperty("--grad-a", rgbToHex(...gradA));
+  root.style.setProperty("--grad-b", rgbToHex(...gradB));
+  root.style.setProperty("--grad-c", rgbToHex(...gradC));
+  root.style.setProperty("--grad-border", rgbToHex(...gradBorder));
+  root.style.setProperty(
+    "--grad-bg",
+    `radial-gradient(ellipse 80% 60% at 15% 0%, rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0.16), transparent 65%), radial-gradient(ellipse 70% 55% at 95% 100%, rgba(${Math.round(rgb[0] * 0.65 + shiftRgb[0] * 0.35)}, ${Math.round(rgb[1] * 0.65 + shiftRgb[1] * 0.35)}, ${Math.round(rgb[2] * 0.65 + shiftRgb[2] * 0.35)}, 0.12), transparent 65%), linear-gradient(145deg, ${rgbToHex(...gradA)} 0%, ${rgbToHex(...gradB)} 52%, ${rgbToHex(...gradC)} 100%)`
+  );
 
   return hex;
 }

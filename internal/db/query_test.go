@@ -180,3 +180,43 @@ func TestQueryWorksSearchFilterAndSort(t *testing.T) {
 		t.Fatalf("unexpected Tags: %+v", opts.Tags)
 	}
 }
+
+func TestQueryWorksSortByYearDescAndAscNullsLast(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(filepath.Join(dir, "library.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	y2010 := 2010
+	y2025 := 2025
+	w2010, err := store.CreateManualWork(CreateManualWorkInput{Category: "anime", Status: "completed", Title: "Old", Year: &y2010})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2025, err := store.CreateManualWork(CreateManualWorkInput{Category: "anime", Status: "active", Title: "New", Year: &y2025})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wNull, err := store.CreateManualWork(CreateManualWorkInput{Category: "anime", Status: "planned", Title: "NoYear", Year: nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	desc, err := store.QueryWorks(ListWorksFilter{SortBy: "year_desc"})
+	if err != nil || len(desc) != 3 {
+		t.Fatalf("year_desc failed: %+v err=%v", desc, err)
+	}
+	if desc[0].UUID != w2025.UUID || desc[1].UUID != w2010.UUID || desc[2].UUID != wNull.UUID {
+		t.Fatalf("unexpected year_desc order: %s, %s, %s", desc[0].Title, desc[1].Title, desc[2].Title)
+	}
+
+	asc, err := store.QueryWorks(ListWorksFilter{SortBy: "year_asc"})
+	if err != nil || len(asc) != 3 {
+		t.Fatalf("year_asc failed: %+v err=%v", asc, err)
+	}
+	if asc[0].UUID != w2010.UUID || asc[1].UUID != w2025.UUID || asc[2].UUID != wNull.UUID {
+		t.Fatalf("unexpected year_asc order: %s, %s, %s", asc[0].Title, asc[1].Title, asc[2].Title)
+	}
+}

@@ -1803,7 +1803,8 @@ function renderDetailPane(): void {
   if (work.category === "anime") {
     addKV("Số tập", work.total ? `${work.total} tập` : "—", true);
   } else if (work.category === "manga" || work.category === "novel") {
-    addKV("Số vol", work.total ? `${work.total} vol` : "Chưa rõ", true);
+    const volCount = work.unit === "chapter" ? null : work.total;
+    addKV("Số vol", volCount ? `${volCount} vol` : "Chưa rõ", true);
     addKV("Số chap", work.chapters ? `${work.chapters} chap` : "Chưa rõ", true);
   }
   if (work.siteUrl && work.source) {

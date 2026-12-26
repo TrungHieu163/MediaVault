@@ -1007,3 +1007,43 @@ func TestUnlockTotalOnRanobeDBPrunesExcessManualVolsAndPreservesOrder(t *testing
 		t.Fatalf("expected newly synced Vol 3 at the end after Vol 2, got parts=%+v", res.Detail.Parts)
 	}
 }
+
+func TestUnlockTotalOnChapterOnlySourcePrunesUncheckedVolCheckboxes(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(filepath.Join(dir, "library.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	ch1 := 1
+	created, err := store.CreateWorkFromSource(CreateFromSourceInput{
+		Category:   "manga",
+		Status:     "completed",
+		Source:     "anilist",
+		SourceType: "manga",
+		SourceID:   "199999",
+		Title:      "Odoriko Test",
+		Total:      &ch1,
+		Chapters:   &ch1,
+		Unit:       "chapter",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(created.Parts) != 0 {
+		t.Fatalf("expected no vol checkboxes initially for chapter-only source, got %+v", created.Parts)
+	}
+
+	// Người dùng tạo tay 2 ô Vol rồi hoàn tác về nguồn (nguồn chỉ có chapter).
+	if _, err := store.SetWorkTotalVolumes(created.UUID, 2); err != nil {
+		t.Fatal(err)
+	}
+	unlocked, _, err := store.UnlockWorkField(created.UUID, "total")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unlocked.Parts) != 0 {
+		t.Fatalf("expected unchecked temporary vol-* checkboxes cleared on unlock to chapter-only source, got %+v", unlocked.Parts)
+	}
+}

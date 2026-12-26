@@ -697,12 +697,12 @@ func buildRanobeDBPartsAndCover(books []rdbBook, todayYYYYMMDD int) ([]SourcePar
 		bType := strings.ToLower(strings.TrimSpace(b.BookType))
 
 		var label string
-		if bType == "sub" {
-			label = pickRanobeDBSubBookLabel(b)
-		} else if decVol, ok := extractRanobeDBDecimalVolume(b); ok {
-			// Một số tập phụ dạng .5 (vd 7.5, 10.5) được RanobeDB gắn nhầm book_type="main".
-			// Không đánh số tăng mainVolNum để tránh bị hiện thành "Vol 11" thay vì "Vol 10.5".
+		if decVol, ok := extractRanobeDBDecimalVolume(b); ok {
+			// Mọi tập phụ có số lẻ khác .0 (vd 7.5, 10.5) đều hiện gọn "Vol 7.5", "Vol 10.5"
+			// bất kể RanobeDB gắn loại "sub" hay "main", và không làm tăng mainVolNum.
 			label = "Vol " + decVol
+		} else if bType == "sub" {
+			label = pickRanobeDBSubBookLabel(b)
 		} else {
 			mainVolNum++
 			label = fmt.Sprintf("Vol %d", mainVolNum)

@@ -51,5 +51,9 @@ Làm lần lượt. Mỗi bước phải chạy thử được trước khi sang
   *Kiểm tra:* mở app thêm/sửa 1 bộ rồi đóng → sinh file `MediaVault-auto-YYYYMMDD.zip`; mở sửa tiếp rồi đóng lại cùng ngày → file ngày hôm nay được cập nhật bản mới (vẫn chỉ 1 file/ngày); giữ tối đa 10 ngày gần nhất; ghi mới lỗi thì file cũ còn nguyên; thư viện trống thì bỏ qua; lỗi sao lưu không chặn đóng app; unit test đạt.
 - [x] **22. Thêm hàng loạt.**
   *Kiểm tra:* chọn mục + trạng thái chung, dán danh sách tên (tối đa 50 dòng), bấm tìm → chạy lần lượt có giãn cách + tiến độ + hủy được; hiện bảng duyệt cho đổi kết quả, bỏ qua, đổi trạng thái từng dòng, tick hệ máy Game; bộ đã có bị đánh dấu & mặc định bỏ qua; bộ không tìm thấy chọn được nhập tay (giữ tên đã gõ) hoặc bỏ qua; chỉ thêm khi bấm xác nhận; báo tổng số thành công, bỏ qua, lỗi.
+- [x] **23. Tình trạng phát hành (v1.2.0, schema v7).**
+  *Kiểm tra:* lấy từ AniList (`status`) và RanobeDB (`publication_status`) cho Anime/Manga/Novel (không áp dụng cho Game), tách hẳn trạng thái xem/đọc; ẩn dòng ở Chi tiết nếu trống; sửa tay được và khóa khi làm mới; lọc theo tình trạng bỏ qua bộ không có dữ liệu; bộ cũ được điền khi Làm mới; sao lưu/khôi phục/gộp giữ nguyên; migration và unit test đạt.
+- [x] **24. Khối "Gợi ý" (v1.2.0).**
+  *Kiểm tra:* đặt dưới khối Cùng tác giả; chỉ tải khi bấm "Xem gợi ý"; chỉ hiện bộ chưa có trong thư viện (kể cả so trùng chéo RanobeDB ↔ AniList qua `anilist_id`), trùng tên bộ nhập tay/khác nguồn hiện nhãn "Có thể đã có" và hỏi xác nhận khi thêm; nhóm Liên quan ghi đúng loại quan hệ (bỏ `CHARACTER`/`OTHER`, phân biệt *Nguyên tác*/*Chuyển thể* theo `source` 2 phía và gộp thêm Anime/Manga AniList cho Novel RanobeDB); nhóm Cùng tác giả/studio/hãng khớp đúng tên (chấp nhận đảo họ tên), mới nhất trước, mỗi lần 12 bộ + nút "Xem thêm"; không tải ảnh vào `data/covers/` khi chưa thêm; mất mạng hoặc nguồn không hỗ trợ báo nhẹ.
 
 Bước 10–16: AI ghi cách kiểm tra cụ thể trước khi bắt đầu từng bước, theo đặc tả.

@@ -196,6 +196,8 @@ query ($q: String, $type: MediaType, $format: MediaFormat, $formatNot: MediaForm
   - RanobeDB: `series.child_series` (lọc thêm trùng `anilist_id` với bộ Novel AniList đã có trong kho; chiều `prequel`/`sequel`, `side story`/`main story`, `spin-off`/`parent story` đều định hướng trực tiếp từ series đang xem). Nếu series có `anilist_id`, tự lấy thêm bản **Anime, Manga** liên quan từ AniList gộp vào nhóm Liên quan (không trùng, chỉ ghi *Nguyên tác*/*Chuyển thể* khi `source` hai bên chắc chắn); nếu AniList lỗi vẫn giữ nguyên phần gợi ý của RanobeDB kèm thông báo nhẹ.
   - RAWG: `GET /games/{id}/game-series?page_size=24`.
 - **Nhóm "Cùng tác giả / Studio / Hãng phát triển":**
+  - Khớp đúng tên tác giả/studio/hãng (chấp nhận đảo thứ tự họ và tên, không lấy đại kết quả đầu nếu không khớp → báo *"Không tìm thấy đúng tác giả"*).
+  - So trùng chéo nguồn: gợi ý AniList tự ẩn Novel đã có qua RanobeDB (dựa theo `anilist_id` trong `raw_json`); trùng tên chính/tên phụ trong cùng mục với bộ nhập tay hoặc khác nguồn thì không ẩn mà gắn nhãn *"Có thể đã có"* và hỏi xác nhận khi bấm Thêm.
   - AniList: `studios` / `staff` với `sort: START_DATE_DESC` (mới nhất trước), phân trang mỗi lần hiện 12 bộ chưa có trong kho (không lặp nhóm Liên quan), giữ buffer trong phiên để hạn chế gọi thừa API và giãn cách khi `X-RateLimit-Remaining` thấp.
   - RanobeDB: `GET /staff` → `GET /series?staff={id}&sort=Start+date+desc&limit=24&page={page}` (giãn cách `>= 1,05s/lượt`).
   - RAWG: `GET /developers` (fallback `/publishers`) → `GET /games?developers=...&ordering=-released&page_size=24&page={page}`.

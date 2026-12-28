@@ -77,6 +77,9 @@ func gentleRecError(err error, sourceName string) string {
 	if err == nil {
 		return ""
 	}
+	if errors.Is(err, sources.ErrCreatorNotFound) {
+		return sources.ErrCreatorNotFound.Error()
+	}
 	if errors.Is(err, sources.ErrMissingRAWGKey) {
 		return "Chưa có RAWG API key — hãy dán API key miễn phí trong Cài đặt để xem gợi ý cho Game."
 	}
@@ -152,7 +155,7 @@ func (a *App) GetWorkRecommendations(workUUID string) (RecommendationsResponse, 
 		return resp, nil
 	}
 
-	existingKeys, aniListNovelMap, err := a.loadExistingLibraryKeys(sourceName)
+	existingKeys, aniListNovelMap, titleIndex, err := a.loadExistingLibraryKeys(sourceName)
 	if err != nil {
 		return RecommendationsResponse{}, err
 	}
@@ -190,6 +193,7 @@ func (a *App) GetWorkRecommendations(workUUID string) (RecommendationsResponse, 
 					continue
 				}
 				shownKeys[k] = true
+				annotatePossibleDuplicate(&it, titleIndex)
 				resp.Related = append(resp.Related, it)
 			}
 		}
@@ -221,6 +225,7 @@ func (a *App) GetWorkRecommendations(workUUID string) (RecommendationsResponse, 
 							continue
 						}
 						shownKeys[k] = true
+						annotatePossibleDuplicate(&it, titleIndex)
 						resp.Related = append(resp.Related, it)
 					}
 				}
@@ -251,6 +256,9 @@ func (a *App) GetWorkRecommendations(workUUID string) (RecommendationsResponse, 
 		if cErr != nil {
 			notices = append(notices, gentleRecError(cErr, sourceName))
 		} else {
+			for i := range items {
+				annotatePossibleDuplicate(&items[i], titleIndex)
+			}
 			resp.CreatorWorks = items
 			resp.CreatorHasMore = hasMore
 			a.saveRecSession(workUUID, sess)
@@ -302,7 +310,7 @@ func (a *App) LoadMoreCreatorRecommendations(workUUID string) (LoadMoreRecommend
 		}, nil
 	}
 
-	existingKeys, aniListNovelMap, err := a.loadExistingLibraryKeys(sess.source)
+	existingKeys, aniListNovelMap, titleIndex, err := a.loadExistingLibraryKeys(sess.source)
 	if err != nil {
 		return LoadMoreRecommendationsResponse{}, err
 	}
@@ -327,6 +335,10 @@ func (a *App) LoadMoreCreatorRecommendations(workUUID string) (LoadMoreRecommend
 	sess.updatedAt = time.Now()
 	a.saveRecSession(workUUID, sess)
 
+	for i := range items {
+		annotatePossibleDuplicate(&items[i], titleIndex)
+	}
+
 	out := LoadMoreRecommendationsResponse{
 		Items:   items,
 		HasMore: hasMore,
@@ -337,12 +349,21 @@ func (a *App) LoadMoreCreatorRecommendations(workUUID string) (LoadMoreRecommend
 	return out, nil
 }
 
-func (a *App) loadExistingLibraryKeys(sourceName string) (map[string]bool, map[string]string, error) {
+func (a *App) loadExistingLibraryKeys(sourceName string) (map[string]bool, map[string]string, map[string]map[string]string, error) {
 	existingKeys, err := withStoreVal(a, func(store *db.Store) (map[string]bool, error) {
 		return store.GetExistingSourceKeys(sourceName)
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	if sourceName == "anilist" {
+		if rdbAniIDs, err := withStoreVal(a, func(store *db.Store) (map[string]bool, error) {
+			return store.GetRanobeDBAniListIDs()
+		}); err == nil {
+			for aniID := range rdbAniIDs {
+				existingKeys["novel:"+aniID] = true
+			}
+		}
 	}
 	var aniListNovelMap map[string]string
 	if sourceName == "ranobedb" {
@@ -350,7 +371,30 @@ func (a *App) loadExistingLibraryKeys(sourceName string) (map[string]bool, map[s
 			return store.GetAniListNovelMap()
 		})
 	}
-	return existingKeys, aniListNovelMap, nil
+	titleIndex, err := withStoreVal(a, func(store *db.Store) (map[string]map[string]string, error) {
+		return store.GetNormalizedTitleIndex()
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return existingKeys, aniListNovelMap, titleIndex, nil
+}
+
+func annotatePossibleDuplicate(it *sources.RecommendedItem, titleIndex map[string]map[string]string) {
+	if it == nil || len(titleIndex) == 0 {
+		return
+	}
+	catMap := titleIndex[it.Category]
+	if len(catMap) == 0 {
+		return
+	}
+	norm := db.NormalizeSearch(it.Title)
+	if norm == "" {
+		return
+	}
+	if matchTitle, ok := catMap[norm]; ok {
+		it.PossibleDuplicateOf = matchTitle
+	}
 }
 
 func isItemAlreadyInLibrary(it sources.RecommendedItem, existingKeys map[string]bool, aniListNovelMap map[string]string) bool {

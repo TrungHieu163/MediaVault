@@ -1032,17 +1032,17 @@ func (a *RanobeDBAdapter) SearchCreatorWorksNewest(ctx context.Context, category
 		return CreatorWorksPage{}, fmt.Errorf("không đọc được danh sách tác giả từ RanobeDB: %w", err)
 	}
 	if len(staffResp.Staff) == 0 {
-		return CreatorWorksPage{}, nil
+		return CreatorWorksPage{}, ErrCreatorNotFound
 	}
-	chosenID := staffResp.Staff[0].ID
+	chosenID := 0
 	for _, st := range staffResp.Staff {
-		if strings.EqualFold(strings.TrimSpace(derefStr(st.Romaji)), q) || strings.EqualFold(strings.TrimSpace(st.Name), q) {
+		if MatchCreatorName(q, derefStr(st.Romaji)) || MatchCreatorName(q, st.Name) {
 			chosenID = st.ID
 			break
 		}
 	}
 	if chosenID <= 0 {
-		return CreatorWorksPage{}, nil
+		return CreatorWorksPage{}, ErrCreatorNotFound
 	}
 
 	sp := url.Values{}

@@ -781,3 +781,285 @@ func TestGetWorkRecommendations_RanobeDBMergesAniListAndFallsBackOnAniListError(
 		t.Fatalf("expected gentle notice when AniList fails")
 	}
 }
+
+func TestGetWorkRecommendations_AniListHidesNovelOwnedInRanobeDB(t *testing.T) {
+	app, _ := newRecTestApp(t)
+
+	// Đã có sẵn Novel từ RanobeDB với anilist_id = 85737 lưu trong raw_json.
+	if _, err := app.store.CreateWorkFromSource(db.CreateFromSourceInput{
+		Category:   "novel",
+		Status:     "active",
+		Source:     "ranobedb",
+		SourceType: "novel",
+		SourceID:   "3343",
+		Title:      "Re:Zero (RanobeDB)",
+		RawJSON:    `{"id":3343,"title":"Re:Zero","anilist_id":85737}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	anime, err := app.store.CreateWorkFromSource(db.CreateFromSourceInput{
+		Category:   "anime",
+		Status:     "completed",
+		Source:     "anilist",
+		SourceType: "anime",
+		SourceID:   "21355",
+		Title:      "Re:Zero Anime",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"Media": map[string]any{
+					"id":     21355,
+					"source": "LIGHT_NOVEL",
+					"relations": map[string]any{
+						"edges": []map[string]any{
+							{
+								"relationType": "ADAPTATION",
+								"node": map[string]any{
+									"id":     85737, // đã có qua RanobeDB -> phải ẩn!
+									"type":   "MANGA",
+									"format": "NOVEL",
+									"source": "ORIGINAL",
+									"title":  map[string]any{"romaji": "Re:Zero LN"},
+								},
+							},
+							{
+								"relationType": "SIDE_STORY",
+								"node": map[string]any{
+									"id":     99999, // chưa có -> vẫn hiện
+									"type":   "MANGA",
+									"format": "NOVEL",
+									"source": "ORIGINAL",
+									"title":  map[string]any{"romaji": "Re:Zero Ex LN"},
+								},
+							},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	app.anilist = &sources.AniListAdapter{Endpoint: srv.URL, Client: srv.Client()}
+
+	res, err := app.GetWorkRecommendations(anime.UUID)
+	if err != nil {
+		t.Fatalf("GetWorkRecommendations failed: %v", err)
+	}
+	if len(res.Related) != 1 || res.Related[0].SourceID != "99999" {
+		t.Fatalf("expected AniList novel #85737 (owned via RanobeDB) to be hidden, leaving only #99999; got %+v", res.Related)
+	}
+}
+
+func TestGetWorkRecommendations_PossibleDuplicateByTitleOrAliasSameCategory(t *testing.T) {
+	app, _ := newRecTestApp(t)
+
+	// Bộ nhập tay Anime có tên chính tiếng Việt và tên phụ Romaji.
+	if _, err := app.store.CreateManualWork(db.CreateManualWorkInput{
+		Category: "anime",
+		Status:   "completed",
+		Title:    "Pháp Sư Tiễn Táng",
+		Aliases:  []string{"Sousou no Frieren"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Bộ nhập tay Manga có tên "Other Title" (khác mục -> không được đánh dấu trùng cho Anime).
+	if _, err := app.store.CreateManualWork(db.CreateManualWorkInput{
+		Category: "manga",
+		Status:   "planned",
+		Title:    "Different Category Work",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	manga, err := app.store.CreateWorkFromSource(db.CreateFromSourceInput{
+		Category:   "manga",
+		Status:     "active",
+		Source:     "anilist",
+		SourceType: "manga",
+		SourceID:   "118586",
+		Title:      "Frieren Manga",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"Media": map[string]any{
+					"id":     118586,
+					"source": "ORIGINAL",
+					"relations": map[string]any{
+						"edges": []map[string]any{
+							{
+								"relationType": "ADAPTATION",
+								"node": map[string]any{
+									"id":     154587,
+									"type":   "ANIME",
+									"format": "TV",
+									"title":  map[string]any{"romaji": "sousou no frieren"}, // khớp tên phụ (không phân biệt hoa thường)
+								},
+							},
+							{
+								"relationType": "SIDE_STORY",
+								"node": map[string]any{
+									"id":     154588,
+									"type":   "ANIME",
+									"format": "OVA",
+									"title":  map[string]any{"romaji": "phap su tien tang"}, // khớp tên chính (không dấu)
+								},
+							},
+							{
+								"relationType": "SPIN_OFF",
+								"node": map[string]any{
+									"id":     154589,
+									"type":   "ANIME",
+									"format": "TV",
+									"title":  map[string]any{"romaji": "Different Category Work"}, // chỉ có ở Manga, không phải Anime
+								},
+							},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	app.anilist = &sources.AniListAdapter{Endpoint: srv.URL, Client: srv.Client()}
+
+	res, err := app.GetWorkRecommendations(manga.UUID)
+	if err != nil {
+		t.Fatalf("GetWorkRecommendations failed: %v", err)
+	}
+	if len(res.Related) != 3 {
+		t.Fatalf("possible duplicates must NOT be hidden; got %d items: %+v", len(res.Related), res.Related)
+	}
+	if res.Related[0].PossibleDuplicateOf != "Pháp Sư Tiễn Táng" {
+		t.Fatalf("Related[0] should be marked PossibleDuplicateOf='Pháp Sư Tiễn Táng', got %q", res.Related[0].PossibleDuplicateOf)
+	}
+	if res.Related[1].PossibleDuplicateOf != "Pháp Sư Tiễn Táng" {
+		t.Fatalf("Related[1] should be marked PossibleDuplicateOf='Pháp Sư Tiễn Táng', got %q", res.Related[1].PossibleDuplicateOf)
+	}
+	if res.Related[2].PossibleDuplicateOf != "" {
+		t.Fatalf("Related[2] (different category) must not be marked duplicate, got %q", res.Related[2].PossibleDuplicateOf)
+	}
+}
+
+func TestGetWorkRecommendations_CreatorExactMatchSwappedNameAndNotFound(t *testing.T) {
+	app, _ := newRecTestApp(t)
+
+	// 1. Đảo thứ tự họ tên: "Nagatsuki Tappei" phải khớp "Tappei Nagatsuki" (dù đứng thứ 2 sau kết quả khác).
+	wSwapped, err := app.store.CreateManualWork(db.CreateManualWorkInput{
+		Category: "manga",
+		Status:   "active",
+		Title:    "Work With Swapped Author",
+		Creators: []string{"Nagatsuki Tappei"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Không có kết quả khớp tên -> không lấy đại kết quả đầu, báo "Không tìm thấy đúng tác giả".
+	wMissing, err := app.store.CreateManualWork(db.CreateManualWorkInput{
+		Category: "manga",
+		Status:   "active",
+		Title:    "Work With Unmatched Author",
+		Creators: []string{"Unknown Author XYZ"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Variables map[string]any `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		q, _ := body.Variables["q"].(string)
+		w.Header().Set("Content-Type", "application/json")
+
+		if strings.Contains(q, "Nagatsuki") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"Page": map[string]any{
+						"staff": []map[string]any{
+							{
+								"id":   1,
+								"name": map[string]any{"full": "Wrong First Result"},
+								"staffMedia": map[string]any{
+									"pageInfo": map[string]any{"hasNextPage": false},
+									"nodes": []map[string]any{
+										{"id": 111, "type": "MANGA", "format": "MANGA", "title": map[string]any{"romaji": "Wrong Work"}},
+									},
+								},
+							},
+							{
+								"id":   2,
+								"name": map[string]any{"full": "Tappei Nagatsuki"},
+								"staffMedia": map[string]any{
+									"pageInfo": map[string]any{"hasNextPage": false},
+									"nodes": []map[string]any{
+										{"id": 222, "type": "MANGA", "format": "NOVEL", "title": map[string]any{"romaji": "Right Work"}},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+			return
+		}
+
+		// Trả về 1 tác giả khác tên hoàn toàn
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"Page": map[string]any{
+					"staff": []map[string]any{
+						{
+							"id":   9,
+							"name": map[string]any{"full": "Completely Different Person"},
+							"staffMedia": map[string]any{
+								"pageInfo": map[string]any{"hasNextPage": false},
+								"nodes": []map[string]any{
+									{"id": 999, "type": "MANGA", "format": "MANGA", "title": map[string]any{"romaji": "Should Not Appear"}},
+								},
+							},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	app.anilist = &sources.AniListAdapter{Endpoint: srv.URL, Client: srv.Client()}
+
+	resSwapped, err := app.GetWorkRecommendations(wSwapped.UUID)
+	if err != nil {
+		t.Fatalf("GetWorkRecommendations swapped failed: %v", err)
+	}
+	if len(resSwapped.CreatorWorks) != 1 || resSwapped.CreatorWorks[0].SourceID != "222" {
+		t.Fatalf("swapped name should match 'Tappei Nagatsuki' (#222), got %+v (notice=%q)", resSwapped.CreatorWorks, resSwapped.Notice)
+	}
+
+	resMissing, err := app.GetWorkRecommendations(wMissing.UUID)
+	if err != nil {
+		t.Fatalf("GetWorkRecommendations missing creator failed: %v", err)
+	}
+	if len(resMissing.CreatorWorks) != 0 {
+		t.Fatalf("unmatched creator must NOT fall back to first result, got %+v", resMissing.CreatorWorks)
+	}
+	if !strings.Contains(resMissing.Notice, "Không tìm thấy đúng tác giả") {
+		t.Fatalf("expected notice containing 'Không tìm thấy đúng tác giả', got %q", resMissing.Notice)
+	}
+}

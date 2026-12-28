@@ -341,13 +341,12 @@ func (r *RAWGAdapter) SearchCreatorWorksNewest(ctx context.Context, category, cr
 		if len(parsed.Results) == 0 {
 			return nil, nil
 		}
-		qLow := strings.ToLower(q)
 		for _, e := range parsed.Results {
-			if strings.ToLower(strings.TrimSpace(e.Name)) == qLow {
+			if MatchCreatorName(q, e.Name) {
 				return []string{strconv.Itoa(e.ID)}, nil
 			}
 		}
-		return []string{strconv.Itoa(parsed.Results[0].ID)}, nil
+		return nil, nil
 	}
 
 	paramKey := "developers"
@@ -363,7 +362,7 @@ func (r *RAWGAdapter) SearchCreatorWorksNewest(ctx context.Context, category, cr
 		}
 	}
 	if len(ids) == 0 {
-		return CreatorWorksPage{}, nil
+		return CreatorWorksPage{}, ErrCreatorNotFound
 	}
 
 	raw, err := r.doGET(ctx, "/games", map[string]string{

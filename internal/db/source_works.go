@@ -2,7 +2,9 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -406,6 +408,111 @@ func (s *Store) GetAniListNovelMap() (map[string]string, error) {
 		}
 	}
 	return out, rows.Err()
+}
+
+// GetRanobeDBAniListIDs đọc toàn bộ anilist_id được lưu trong raw_json của các Novel từ RanobeDB.
+// Dùng để ẩn các Novel đã có trong thư viện qua RanobeDB khi hiển thị gợi ý từ AniList.
+func (s *Store) GetRanobeDBAniListIDs() (map[string]bool, error) {
+	rows, err := s.sqlDB.Query(`
+		SELECT raw_json FROM work_sources
+		WHERE source = 'ranobedb' AND source_type = 'novel' AND COALESCE(raw_json, '') != ''
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := map[string]bool{}
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var parsed struct {
+			AniListID *int `json:"anilist_id"`
+			Series    *struct {
+				AniListID *int `json:"anilist_id"`
+			} `json:"series"`
+		}
+		if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+			continue
+		}
+		if parsed.AniListID != nil && *parsed.AniListID > 0 {
+			out[strconv.Itoa(*parsed.AniListID)] = true
+		} else if parsed.Series != nil && parsed.Series.AniListID != nil && *parsed.Series.AniListID > 0 {
+			out[strconv.Itoa(*parsed.Series.AniListID)] = true
+		}
+	}
+	return out, rows.Err()
+}
+
+// GetNormalizedTitleIndex trả về bảng tra cứu category -> normalizedName -> displayTitle
+// cho toàn bộ tên chính và tên phụ (không phân biệt hoa thường, dấu) của các tác phẩm trong thư viện.
+func (s *Store) GetNormalizedTitleIndex() (map[string]map[string]string, error) {
+	out := map[string]map[string]string{}
+	add := func(cat, norm, display string) {
+		n := strings.TrimSpace(norm)
+		if cat == "" || n == "" {
+			return
+		}
+		if out[cat] == nil {
+			out[cat] = map[string]string{}
+		}
+		if _, exists := out[cat][n]; !exists {
+			out[cat][n] = display
+		}
+	}
+
+	wRows, err := s.sqlDB.Query(`
+		SELECT w.category,
+		       COALESCE(w.title, ws.title, '') AS eff_title,
+		       COALESCE(w.title_search, ws.title_search, '') AS eff_search
+		FROM works w
+		LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer wRows.Close()
+	for wRows.Next() {
+		var cat, effTitle, effSearch string
+		if err := wRows.Scan(&cat, &effTitle, &effSearch); err != nil {
+			return nil, err
+		}
+		if effSearch == "" && effTitle != "" {
+			effSearch = NormalizeSearch(effTitle)
+		}
+		add(cat, effSearch, effTitle)
+	}
+	if err := wRows.Err(); err != nil {
+		return nil, err
+	}
+	_ = wRows.Close()
+
+	aRows, err := s.sqlDB.Query(`
+		SELECT w.category,
+		       COALESCE(w.title, ws.title, '') AS eff_title,
+		       a.search,
+		       a.name
+		FROM aliases a
+		JOIN works w ON w.uuid = a.work_uuid
+		LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer aRows.Close()
+	for aRows.Next() {
+		var cat, effTitle, search, name string
+		if err := aRows.Scan(&cat, &effTitle, &search, &name); err != nil {
+			return nil, err
+		}
+		if search == "" && name != "" {
+			search = NormalizeSearch(name)
+		}
+		add(cat, search, effTitle)
+	}
+	return out, aRows.Err()
 }
 
 // GetWorkSourceRawJSON đọc raw_json lưu trong work_sources của một tác phẩm (trả chuỗi rỗng nếu chưa có).

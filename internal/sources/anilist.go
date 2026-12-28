@@ -887,7 +887,7 @@ query ($q: String, $page: Int) {
   Page(perPage: 5) {
     staff(search: $q) {
       id
-      name { full }
+      name { full native alternative }
       staffMedia(type: MANGA, page: $page, perPage: 25, sort: START_DATE_DESC) {
         pageInfo { hasNextPage }
         nodes {
@@ -1070,15 +1070,19 @@ func (a *AniListAdapter) SearchCreatorWorksNewest(ctx context.Context, category,
 			return CreatorWorksPage{}, fmt.Errorf("không đọc được danh sách tác phẩm cùng Studio từ AniList: %w", err)
 		}
 		if len(parsed.Page.Studios) == 0 {
-			return CreatorWorksPage{}, nil
+			return CreatorWorksPage{}, ErrCreatorNotFound
 		}
-		chosen := parsed.Page.Studios[0]
-		for _, st := range parsed.Page.Studios {
-			if strings.EqualFold(strings.TrimSpace(st.Name), q) {
-				chosen = st
+		matchedIdx := -1
+		for i, st := range parsed.Page.Studios {
+			if MatchCreatorName(q, st.Name) {
+				matchedIdx = i
 				break
 			}
 		}
+		if matchedIdx < 0 {
+			return CreatorWorksPage{}, ErrCreatorNotFound
+		}
+		chosen := parsed.Page.Studios[matchedIdx]
 		seen := map[string]bool{}
 		items := make([]RecommendedItem, 0, len(chosen.Media.Nodes))
 		for _, n := range chosen.Media.Nodes {
@@ -1111,7 +1115,9 @@ func (a *AniListAdapter) SearchCreatorWorksNewest(ctx context.Context, category,
 		Page struct {
 			Staff []struct {
 				Name struct {
-					Full string `json:"full"`
+					Full        string   `json:"full"`
+					Native      string   `json:"native"`
+					Alternative []string `json:"alternative"`
 				} `json:"name"`
 				StaffMedia struct {
 					PageInfo struct {
@@ -1126,15 +1132,28 @@ func (a *AniListAdapter) SearchCreatorWorksNewest(ctx context.Context, category,
 		return CreatorWorksPage{}, fmt.Errorf("không đọc được danh sách tác phẩm cùng tác giả từ AniList: %w", err)
 	}
 	if len(parsed.Page.Staff) == 0 {
-		return CreatorWorksPage{}, nil
+		return CreatorWorksPage{}, ErrCreatorNotFound
 	}
-	chosen := parsed.Page.Staff[0]
-	for _, st := range parsed.Page.Staff {
-		if strings.EqualFold(strings.TrimSpace(st.Name.Full), q) {
-			chosen = st
+	matchedIdx := -1
+	for i, st := range parsed.Page.Staff {
+		if MatchCreatorName(q, st.Name.Full) || MatchCreatorName(q, st.Name.Native) {
+			matchedIdx = i
+			break
+		}
+		for _, alt := range st.Name.Alternative {
+			if MatchCreatorName(q, alt) {
+				matchedIdx = i
+				break
+			}
+		}
+		if matchedIdx >= 0 {
 			break
 		}
 	}
+	if matchedIdx < 0 {
+		return CreatorWorksPage{}, ErrCreatorNotFound
+	}
+	chosen := parsed.Page.Staff[matchedIdx]
 	seen := map[string]bool{}
 	items := make([]RecommendedItem, 0, len(chosen.StaffMedia.Nodes))
 	for _, n := range chosen.StaffMedia.Nodes {

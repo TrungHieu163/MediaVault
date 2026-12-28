@@ -10,6 +10,7 @@ import {
   WorkStatus,
 } from "../api/client";
 import { createIcon, el } from "./dom";
+import { openConfirmActionModal } from "./confirmModal";
 
 interface RecWorkState {
   loaded: boolean;
@@ -200,6 +201,11 @@ export function buildRecommendationsSection(opts: RecommendationsSectionOptions)
       const titleSpan = el("span", "rec-title", item.title);
       titleSpan.title = item.title;
       titleRow.append(titleSpan);
+      if (item.possibleDuplicateOf) {
+        const dupBadge = el("span", "source-badge-dup", "Có thể đã có");
+        dupBadge.title = `Có thể trùng với "${item.possibleDuplicateOf}" đang có trong thư viện`;
+        titleRow.append(dupBadge);
+      }
       info.append(titleRow);
 
       const metaParts: string[] = [categoryLabel(item.category)];
@@ -224,10 +230,7 @@ export function buildRecommendationsSection(opts: RecommendationsSectionOptions)
         statusSel.append(opt);
       }
 
-      const addBtn = el("button", "btn btn-primary btn-xs");
-      addBtn.type = "button";
-      addBtn.append(createIcon("plus", 11), el("span", undefined, "Thêm"));
-      addBtn.addEventListener("click", async () => {
+      const doAdd = async () => {
         itemErr.hidden = true;
         addBtn.disabled = true;
         statusSel.disabled = true;
@@ -251,6 +254,23 @@ export function buildRecommendationsSection(opts: RecommendationsSectionOptions)
             err instanceof Error ? err.message : "Không thể thêm tác phẩm này.";
           itemErr.hidden = false;
         }
+      };
+
+      const addBtn = el("button", "btn btn-primary btn-xs");
+      addBtn.type = "button";
+      addBtn.append(createIcon("plus", 11), el("span", undefined, "Thêm"));
+      addBtn.addEventListener("click", () => {
+        if (item.possibleDuplicateOf) {
+          openConfirmActionModal({
+            title: "Có thể đã có trong thư viện",
+            message: `Tác phẩm "${item.title}" có thể đã có trong thư viện với tên "${item.possibleDuplicateOf}". Bạn vẫn muốn thêm chứ?`,
+            confirmLabel: "Vẫn thêm",
+            cancelLabel: "Hủy",
+            onConfirm: () => doAdd(),
+          });
+          return;
+        }
+        void doAdd();
       });
 
       controls.append(statusSel, addBtn);

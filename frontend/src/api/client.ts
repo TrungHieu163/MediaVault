@@ -234,6 +234,7 @@ export interface RecommendedItem {
   relationLabel?: string;
   anilistId?: string;
   platforms?: string[];
+  possibleDuplicateOf?: string;
 }
 
 export interface RecommendationsResponse {

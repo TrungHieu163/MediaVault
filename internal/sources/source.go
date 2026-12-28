@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -165,20 +166,60 @@ type Adapter interface {
 	GetDetail(ctx context.Context, category, sourceID string) (WorkData, error)
 }
 
+// ErrCreatorNotFound báo khi tìm kiếm cùng tác giả/studio/hãng không có kết quả nào khớp đúng tên.
+var ErrCreatorNotFound = errors.New("Không tìm thấy đúng tác giả")
+
 // RecommendedItem là một tác phẩm gợi ý từ nguồn ngoài (chưa có trong thư viện, chưa tải ảnh vào data/covers/).
 type RecommendedItem struct {
-	Source        string   `json:"source"`
-	Category      string   `json:"category"` // "game" | "anime" | "manga" | "novel"
-	SourceID      string   `json:"sourceId"`
-	Title         string   `json:"title"`
-	Year          *int     `json:"year"`
-	CoverURL      string   `json:"coverUrl"`
-	SiteURL       string   `json:"siteUrl"`
-	ReleaseStatus string   `json:"releaseStatus,omitempty"`
-	RelationCode  string   `json:"relationCode,omitempty"`
-	RelationLabel string   `json:"relationLabel,omitempty"`
-	AniListID     string   `json:"anilistId,omitempty"`
-	Platforms     []string `json:"platforms,omitempty"`
+	Source              string   `json:"source"`
+	Category            string   `json:"category"` // "game" | "anime" | "manga" | "novel"
+	SourceID            string   `json:"sourceId"`
+	Title               string   `json:"title"`
+	Year                *int     `json:"year"`
+	CoverURL            string   `json:"coverUrl"`
+	SiteURL             string   `json:"siteUrl"`
+	ReleaseStatus       string   `json:"releaseStatus,omitempty"`
+	RelationCode        string   `json:"relationCode,omitempty"`
+	RelationLabel       string   `json:"relationLabel,omitempty"`
+	AniListID           string   `json:"anilistId,omitempty"`
+	Platforms           []string `json:"platforms,omitempty"`
+	PossibleDuplicateOf string   `json:"possibleDuplicateOf,omitempty"`
+}
+
+// MatchCreatorName kiểm tra tên tác giả/studio/hãng có khớp chính xác không (không phân biệt hoa thường,
+// bỏ dấu phẩy/khoảng trắng thừa, và chấp nhận đảo thứ tự họ và tên, vd "Tappei Nagatsuki" <-> "Nagatsuki Tappei").
+func MatchCreatorName(query, candidate string) bool {
+	tokensA := creatorNameTokens(query)
+	tokensB := creatorNameTokens(candidate)
+	if len(tokensA) == 0 || len(tokensA) != len(tokensB) {
+		return false
+	}
+	sameOrder := true
+	for i := range tokensA {
+		if tokensA[i] != tokensB[i] {
+			sameOrder = false
+			break
+		}
+	}
+	if sameOrder {
+		return true
+	}
+	if len(tokensA) < 2 {
+		return false
+	}
+	sort.Strings(tokensA)
+	sort.Strings(tokensB)
+	for i := range tokensA {
+		if tokensA[i] != tokensB[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func creatorNameTokens(raw string) []string {
+	cleaned := strings.NewReplacer(",", " ", "　", " ").Replace(strings.ToLower(strings.TrimSpace(raw)))
+	return strings.Fields(cleaned)
 }
 
 // CreatorWorksPage là một trang tác phẩm cùng tác giả/studio/hãng (mới nhất trước).

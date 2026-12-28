@@ -354,6 +354,33 @@ func (s *Store) GetExistingSourceIDs(source, sourceType string, sourceIDs []stri
 	return out, rows.Err()
 }
 
+// GetExistingSourceKeys trả về tập khóa "source_type:source_id" của toàn bộ tác phẩm đã có trong thư viện từ nguồn này.
+func (s *Store) GetExistingSourceKeys(source string) (map[string]bool, error) {
+	out := map[string]bool{}
+	src := strings.TrimSpace(source)
+	if src == "" {
+		return out, nil
+	}
+	rows, err := s.sqlDB.Query(`
+		SELECT source_type, source_id FROM work_sources
+		WHERE source = ?
+	`, src)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var st, sid string
+		if err := rows.Scan(&st, &sid); err != nil {
+			return nil, err
+		}
+		if st != "" && sid != "" {
+			out[st+":"+sid] = true
+		}
+	}
+	return out, rows.Err()
+}
+
 // GetAniListNovelMap trả về bản đồ anilist_id -> tiêu đề hiển thị của toàn bộ Novel từ AniList đang có trong thư viện.
 // Dùng để cảnh báo trùng khi tìm kiếm trên RanobeDB (dựa vào trường anilist_id của RanobeDB).
 func (s *Store) GetAniListNovelMap() (map[string]string, error) {

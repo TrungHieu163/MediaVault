@@ -255,6 +255,156 @@ func (r *RAWGAdapter) SearchByCreator(ctx context.Context, category, creator str
 	return items, nil
 }
 
+// GetRelatedWorks tải danh sách game cùng dòng (/game-series) trên RAWG.
+func (r *RAWGAdapter) GetRelatedWorks(ctx context.Context, category, sourceID string) ([]RecommendedItem, error) {
+	if !r.SupportsCategory(category) {
+		return nil, fmt.Errorf("RAWG không hỗ trợ mục %q", category)
+	}
+	if strings.TrimSpace(r.APIKey) == "" {
+		return nil, ErrMissingRAWGKey
+	}
+	idNum, err := strconv.Atoi(strings.TrimSpace(sourceID))
+	if err != nil || idNum <= 0 {
+		return nil, fmt.Errorf("ID RAWG không hợp lệ: %q", sourceID)
+	}
+
+	raw, err := r.doGET(ctx, fmt.Sprintf("/games/%d/game-series", idNum), map[string]string{
+		"page_size": "24",
+	})
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Results []rawgGameSummary `json:"results"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, fmt.Errorf("không đọc được danh sách game cùng series từ RAWG: %w", err)
+	}
+
+	seen := map[int]bool{idNum: true}
+	out := make([]RecommendedItem, 0, len(parsed.Results))
+	for _, g := range parsed.Results {
+		if g.ID <= 0 || seen[g.ID] {
+			continue
+		}
+		seen[g.ID] = true
+		out = append(out, RecommendedItem{
+			Source:        "rawg",
+			Category:      "game",
+			SourceID:      strconv.Itoa(g.ID),
+			Title:         strings.TrimSpace(g.Name),
+			Year:          parseYearPrefix(g.Released),
+			CoverURL:      strings.TrimSpace(g.BackgroundImage),
+			SiteURL:       rawgSiteURL(g.Slug, g.ID),
+			RelationCode:  "SERIES",
+			RelationLabel: RelationLabelVi("SERIES"),
+			Platforms:     extractRAWGPlatforms(g.Platforms),
+		})
+	}
+	return out, nil
+}
+
+// SearchCreatorWorksNewest tải danh sách game cùng hãng phát triển trên RAWG, mới nhất trước (hỗ trợ phân trang).
+func (r *RAWGAdapter) SearchCreatorWorksNewest(ctx context.Context, category, creator string, page int) (CreatorWorksPage, error) {
+	if !r.SupportsCategory(category) {
+		return CreatorWorksPage{}, fmt.Errorf("RAWG không hỗ trợ mục %q", category)
+	}
+	if strings.TrimSpace(r.APIKey) == "" {
+		return CreatorWorksPage{}, ErrMissingRAWGKey
+	}
+	q := strings.TrimSpace(creator)
+	if q == "" {
+		return CreatorWorksPage{}, nil
+	}
+	if page < 1 {
+		page = 1
+	}
+
+	type rawgNamedEntity struct {
+		ID   int    `json:"id"`
+		Name string `json:"name"`
+	}
+	pickEntityIDs := func(endpoint string) ([]string, error) {
+		raw, err := r.doGET(ctx, endpoint, map[string]string{
+			"search":    q,
+			"page_size": "5",
+		})
+		if err != nil {
+			return nil, err
+		}
+		var parsed struct {
+			Results []rawgNamedEntity `json:"results"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return nil, fmt.Errorf("không đọc được danh sách hãng game từ RAWG: %w", err)
+		}
+		if len(parsed.Results) == 0 {
+			return nil, nil
+		}
+		qLow := strings.ToLower(q)
+		for _, e := range parsed.Results {
+			if strings.ToLower(strings.TrimSpace(e.Name)) == qLow {
+				return []string{strconv.Itoa(e.ID)}, nil
+			}
+		}
+		return []string{strconv.Itoa(parsed.Results[0].ID)}, nil
+	}
+
+	paramKey := "developers"
+	ids, err := pickEntityIDs("/developers")
+	if err != nil {
+		return CreatorWorksPage{}, err
+	}
+	if len(ids) == 0 {
+		paramKey = "publishers"
+		ids, err = pickEntityIDs("/publishers")
+		if err != nil {
+			return CreatorWorksPage{}, err
+		}
+	}
+	if len(ids) == 0 {
+		return CreatorWorksPage{}, nil
+	}
+
+	raw, err := r.doGET(ctx, "/games", map[string]string{
+		paramKey:    strings.Join(ids, ","),
+		"page_size": "24",
+		"page":      strconv.Itoa(page),
+		"ordering":  "-released",
+	})
+	if err != nil {
+		return CreatorWorksPage{}, err
+	}
+	var parsed struct {
+		Next    *string           `json:"next"`
+		Results []rawgGameSummary `json:"results"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return CreatorWorksPage{}, fmt.Errorf("không đọc được danh sách game theo hãng từ RAWG: %w", err)
+	}
+
+	items := make([]RecommendedItem, 0, len(parsed.Results))
+	seen := map[int]bool{}
+	for _, g := range parsed.Results {
+		if g.ID <= 0 || seen[g.ID] {
+			continue
+		}
+		seen[g.ID] = true
+		items = append(items, RecommendedItem{
+			Source:    "rawg",
+			Category:  "game",
+			SourceID:  strconv.Itoa(g.ID),
+			Title:     strings.TrimSpace(g.Name),
+			Year:      parseYearPrefix(g.Released),
+			CoverURL:  strings.TrimSpace(g.BackgroundImage),
+			SiteURL:   rawgSiteURL(g.Slug, g.ID),
+			Platforms: extractRAWGPlatforms(g.Platforms),
+		})
+	}
+	_, hasMore := nextRAWGPageNumber(parsed.Next, page, len(parsed.Results))
+	return CreatorWorksPage{Items: items, HasMore: hasMore}, nil
+}
+
 func (r *RAWGAdapter) GetDetail(ctx context.Context, category, sourceID string) (WorkData, error) {
 	if !r.SupportsCategory(category) {
 		return WorkData{}, fmt.Errorf("RAWG không hỗ trợ mục %q", category)

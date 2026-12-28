@@ -164,3 +164,55 @@ type Adapter interface {
 	Search(ctx context.Context, category, query string) ([]SearchItem, error)
 	GetDetail(ctx context.Context, category, sourceID string) (WorkData, error)
 }
+
+// RecommendedItem là một tác phẩm gợi ý từ nguồn ngoài (chưa có trong thư viện, chưa tải ảnh vào data/covers/).
+type RecommendedItem struct {
+	Source        string   `json:"source"`
+	Category      string   `json:"category"` // "game" | "anime" | "manga" | "novel"
+	SourceID      string   `json:"sourceId"`
+	Title         string   `json:"title"`
+	Year          *int     `json:"year"`
+	CoverURL      string   `json:"coverUrl"`
+	SiteURL       string   `json:"siteUrl"`
+	ReleaseStatus string   `json:"releaseStatus,omitempty"`
+	RelationCode  string   `json:"relationCode,omitempty"`
+	RelationLabel string   `json:"relationLabel,omitempty"`
+	AniListID     string   `json:"anilistId,omitempty"`
+	Platforms     []string `json:"platforms,omitempty"`
+}
+
+// CreatorWorksPage là một trang tác phẩm cùng tác giả/studio/hãng (mới nhất trước).
+type CreatorWorksPage struct {
+	Items   []RecommendedItem
+	HasMore bool
+}
+
+// RelationLabelVi chuyển mã loại quan hệ từ nguồn sang nhãn tiếng Việt gọn gàng.
+func RelationLabelVi(code string) string {
+	switch strings.ToUpper(strings.TrimSpace(code)) {
+	case "SOURCE":
+		return "Nguyên tác"
+	case "ADAPTATION":
+		return "Chuyển thể"
+	case "PARENT":
+		return "Bản gốc"
+	case "PREQUEL":
+		return "Phần trước"
+	case "SEQUEL":
+		return "Phần tiếp theo"
+	case "SIDE_STORY", "SPIN_OFF":
+		return "Ngoại truyện"
+	case "ALTERNATIVE":
+		return "Bản khác"
+	case "SUMMARY":
+		return "Tóm tắt"
+	case "COMPILATION":
+		return "Tổng hợp"
+	case "CONTAINS":
+		return "Bao gồm"
+	case "SERIES":
+		return "Cùng series"
+	default:
+		return ""
+	}
+}

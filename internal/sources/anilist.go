@@ -95,6 +95,7 @@ query ($id: Int, $type: MediaType) {
     type
     format
     status
+    source
     siteUrl
     title { romaji english native }
     synonyms
@@ -118,7 +119,13 @@ query ($id: Int, $type: MediaType) {
     relations {
       edges {
         relationType
-        node { id type format }
+        node {
+          id
+          type
+          format
+          source
+          startDate { year month day }
+        }
       }
     }
   }
@@ -130,6 +137,7 @@ type aniListMedia struct {
 	Type    string `json:"type"`
 	Format  string `json:"format"`
 	Status  string `json:"status"`
+	Source  string `json:"source"`
 	SiteURL string `json:"siteUrl"`
 	Title   struct {
 		Romaji  string `json:"romaji"`
@@ -137,9 +145,7 @@ type aniListMedia struct {
 		Native  string `json:"native"`
 	} `json:"title"`
 	Synonyms  []string `json:"synonyms"`
-	StartDate struct {
-		Year *int `json:"year"`
-	} `json:"startDate"`
+	StartDate aniListFuzzyDate `json:"startDate"`
 	Episodes    *int   `json:"episodes"`
 	Chapters    *int   `json:"chapters"`
 	Volumes     *int   `json:"volumes"`
@@ -171,9 +177,11 @@ type aniListMedia struct {
 		Edges []struct {
 			RelationType string `json:"relationType"`
 			Node         struct {
-				ID     int    `json:"id"`
-				Type   string `json:"type"`
-				Format string `json:"format"`
+				ID        int              `json:"id"`
+				Type      string           `json:"type"`
+				Format    string           `json:"format"`
+				Source    string           `json:"source"`
+				StartDate aniListFuzzyDate `json:"startDate"`
 			} `json:"node"`
 		} `json:"edges"`
 	} `json:"relations"`
@@ -610,7 +618,25 @@ var keptAniListRelations = map[string]bool{
 func extractAniListRelations(m aniListMedia) []SourceRelation {
 	out := []SourceRelation{}
 	seen := map[string]bool{}
-	for _, edge := range m.Relations.Edges {
+	adaptCandidates := []aniListAdaptationCandidate{}
+	for idx, edge := range m.Relations.Edges {
+		if strings.ToUpper(strings.TrimSpace(edge.RelationType)) != "ADAPTATION" || edge.Node.ID <= 0 {
+			continue
+		}
+		targetType := mapAniListNodeCategory(edge.Node.Type, edge.Node.Format)
+		if targetType == "" {
+			continue
+		}
+		adaptCandidates = append(adaptCandidates, aniListAdaptationCandidate{
+			index:          idx,
+			targetCategory: targetType,
+			targetSource:   edge.Node.Source,
+			startDate:      edge.Node.StartDate,
+		})
+	}
+	resolvedAdapt := resolveAniListAdaptationRoles(m.Source, adaptCandidates)
+
+	for idx, edge := range m.Relations.Edges {
 		if !keptAniListRelations[edge.RelationType] {
 			continue
 		}
@@ -627,11 +653,15 @@ func extractAniListRelations(m aniListMedia) []SourceRelation {
 			continue
 		}
 		seen[key] = true
+		rel := edge.RelationType
+		if override, ok := resolvedAdapt[idx]; ok {
+			rel = override
+		}
 		out = append(out, SourceRelation{
 			Source:           "anilist",
 			TargetSourceType: targetType,
 			TargetSourceID:   targetID,
-			Relation:         edge.RelationType,
+			Relation:         rel,
 		})
 	}
 	return out
@@ -666,6 +696,463 @@ func mapAniListStatus(raw string) string {
 	default:
 		return ""
 	}
+}
+
+type aniListFuzzyDate struct {
+	Year  *int `json:"year"`
+	Month *int `json:"month"`
+	Day   *int `json:"day"`
+}
+
+type aniListAdaptationCandidate struct {
+	index          int
+	targetCategory string
+	targetSource   string
+	startDate      aniListFuzzyDate
+}
+
+func aniListSourceToCategory(src string) string {
+	switch strings.ToUpper(strings.TrimSpace(src)) {
+	case "LIGHT_NOVEL", "NOVEL", "WEB_NOVEL":
+		return "novel"
+	case "MANGA":
+		return "manga"
+	case "ANIME":
+		return "anime"
+	default:
+		return ""
+	}
+}
+
+func isAniListOriginTargetSource(targetCategory, targetSource string) bool {
+	s := strings.ToUpper(strings.TrimSpace(targetSource))
+	if s == "ORIGINAL" {
+		return true
+	}
+	// Light Novel trên AniList đôi khi ghi source là WEB_NOVEL hoặc NOVEL.
+	if targetCategory == "novel" && (s == "WEB_NOVEL" || s == "NOVEL") {
+		return true
+	}
+	return false
+}
+
+// cmpAniListFuzzyDate so sánh 2 ngày phát hành của AniList.
+// Trả về -1 nếu a chắc chắn sớm hơn b, +1 nếu a chắc chắn muộn hơn b, 0 nếu bằng nhau hoặc thiếu dữ liệu để phân định.
+func cmpAniListFuzzyDate(a, b aniListFuzzyDate) int {
+	if a.Year == nil || b.Year == nil || *a.Year <= 0 || *b.Year <= 0 {
+		return 0
+	}
+	if *a.Year != *b.Year {
+		if *a.Year < *b.Year {
+			return -1
+		}
+		return 1
+	}
+	if a.Month == nil || b.Month == nil || *a.Month <= 0 || *b.Month <= 0 {
+		return 0
+	}
+	if *a.Month != *b.Month {
+		if *a.Month < *b.Month {
+			return -1
+		}
+		return 1
+	}
+	if a.Day == nil || b.Day == nil || *a.Day <= 0 || *b.Day <= 0 {
+		return 0
+	}
+	if *a.Day != *b.Day {
+		if *a.Day < *b.Day {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
+// resolveAniListAdaptationRoles xác định cạnh ADAPTATION nào thực sự là "Nguyên tác" (SOURCE):
+// - Chỉ ghi SOURCE khi source của CẢ HAI bên cho phép xác định chắc chắn.
+// - Ưu tiên source trước (vd Anime ORIGINAL -> mọi ADAPTATION đều là Chuyển thể, bất kể ngày phát hành).
+// - Nếu nhiều tác phẩm cùng khớp loại nguyên tác thì chỉ bộ phát hành sớm nhất (duy nhất) là Nguyên tác.
+// - Thiếu dữ liệu hoặc mâu thuẫn thì giữ nguyên ADAPTATION ("Chuyển thể").
+func resolveAniListAdaptationRoles(curSource string, candidates []aniListAdaptationCandidate) map[int]string {
+	out := map[int]string{}
+	curSrc := strings.ToUpper(strings.TrimSpace(curSource))
+	if curSrc == "" || curSrc == "ORIGINAL" {
+		return out
+	}
+	wantCat := aniListSourceToCategory(curSrc)
+	if wantCat == "" {
+		return out
+	}
+
+	matched := make([]aniListAdaptationCandidate, 0, len(candidates))
+	for _, c := range candidates {
+		if c.targetCategory != wantCat {
+			continue
+		}
+		if strings.TrimSpace(c.targetSource) == "" {
+			continue
+		}
+		if !isAniListOriginTargetSource(c.targetCategory, c.targetSource) {
+			continue
+		}
+		matched = append(matched, c)
+	}
+
+	if len(matched) == 0 {
+		return out
+	}
+	if len(matched) == 1 {
+		out[matched[0].index] = "SOURCE"
+		return out
+	}
+
+	// Nhiều tác phẩm cùng khớp loại nguyên tác: dùng ngày phát hành để phân xử.
+	// Nếu có bộ thiếu năm phát hành thì không đủ dữ liệu khẳng định bộ nào sớm nhất -> giữ Chuyển thể.
+	for _, c := range matched {
+		if c.startDate.Year == nil || *c.startDate.Year <= 0 {
+			return out
+		}
+	}
+	best := matched[0]
+	for _, c := range matched[1:] {
+		if cmpAniListFuzzyDate(c.startDate, best.startDate) < 0 {
+			best = c
+		}
+	}
+	// Xác nhận best thực sự sớm hơn hẳn mọi bộ còn lại (không trùng ngày hoặc thiếu tháng/ngày khi cùng năm).
+	for _, c := range matched {
+		if c.index == best.index {
+			continue
+		}
+		if cmpAniListFuzzyDate(best.startDate, c.startDate) >= 0 {
+			return out
+		}
+	}
+	out[best.index] = "SOURCE"
+	return out
+}
+
+const aniListRelatedQuery = `
+query ($id: Int, $type: MediaType) {
+  Media(id: $id, type: $type) {
+    id
+    source
+    relations {
+      edges {
+        relationType
+        node {
+          id
+          type
+          format
+          status
+          source
+          siteUrl
+          title { romaji english native }
+          startDate { year month day }
+          coverImage { large medium }
+        }
+      }
+    }
+  }
+}
+`
+
+const aniListStudioNewestQuery = `
+query ($q: String, $page: Int) {
+  Page(perPage: 5) {
+    studios(search: $q) {
+      id
+      name
+      media(page: $page, perPage: 25, sort: START_DATE_DESC) {
+        pageInfo { hasNextPage }
+        nodes {
+          id
+          type
+          format
+          status
+          siteUrl
+          title { romaji english native }
+          startDate { year }
+          coverImage { large medium }
+        }
+      }
+    }
+  }
+}
+`
+
+const aniListStaffNewestQuery = `
+query ($q: String, $page: Int) {
+  Page(perPage: 5) {
+    staff(search: $q) {
+      id
+      name { full }
+      staffMedia(type: MANGA, page: $page, perPage: 25, sort: START_DATE_DESC) {
+        pageInfo { hasNextPage }
+        nodes {
+          id
+          type
+          format
+          status
+          siteUrl
+          title { romaji english native }
+          startDate { year }
+          coverImage { large medium }
+        }
+      }
+    }
+  }
+}
+`
+
+type aniListRecNode struct {
+	ID      int    `json:"id"`
+	Type    string `json:"type"`
+	Format  string `json:"format"`
+	Status  string `json:"status"`
+	Source  string `json:"source"`
+	SiteURL string `json:"siteUrl"`
+	Title   struct {
+		Romaji  string `json:"romaji"`
+		English string `json:"english"`
+		Native  string `json:"native"`
+	} `json:"title"`
+	StartDate aniListFuzzyDate `json:"startDate"`
+	CoverImage struct {
+		Large  string `json:"large"`
+		Medium string `json:"medium"`
+	} `json:"coverImage"`
+}
+
+func aniListNodeToRecommended(n aniListRecNode, relCode string) (RecommendedItem, bool) {
+	if n.ID <= 0 {
+		return RecommendedItem{}, false
+	}
+	cat := mapAniListNodeCategory(n.Type, n.Format)
+	if cat == "" {
+		return RecommendedItem{}, false
+	}
+	cover := strings.TrimSpace(n.CoverImage.Large)
+	if cover == "" {
+		cover = strings.TrimSpace(n.CoverImage.Medium)
+	}
+	return RecommendedItem{
+		Source:        "anilist",
+		Category:      cat,
+		SourceID:      strconv.Itoa(n.ID),
+		Title:         pickAniListTitle(n.Title.Romaji, n.Title.English, n.Title.Native),
+		Year:          n.StartDate.Year,
+		CoverURL:      cover,
+		SiteURL:       strings.TrimSpace(n.SiteURL),
+		ReleaseStatus: mapAniListStatus(n.Status),
+		RelationCode:  relCode,
+		RelationLabel: RelationLabelVi(relCode),
+	}, true
+}
+
+// GetRelatedWorks tải danh sách tác phẩm liên quan từ AniList, bỏ qua CHARACTER và OTHER.
+func (a *AniListAdapter) GetRelatedWorks(ctx context.Context, category, sourceID string) ([]RecommendedItem, error) {
+	if !a.SupportsCategory(category) {
+		return nil, fmt.Errorf("AniList không hỗ trợ mục %q", category)
+	}
+	idNum, err := strconv.Atoi(strings.TrimSpace(sourceID))
+	if err != nil || idNum <= 0 {
+		return nil, fmt.Errorf("ID AniList không hợp lệ: %q", sourceID)
+	}
+	mediaType := "MANGA"
+	if category == "anime" {
+		mediaType = "ANIME"
+	}
+
+	rawData, err := a.doGraphQL(ctx, aniListRelatedQuery, map[string]any{
+		"id":   idNum,
+		"type": mediaType,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	var parsed struct {
+		Media *struct {
+			ID        int    `json:"id"`
+			Source    string `json:"source"`
+			Relations struct {
+				Edges []struct {
+					RelationType string         `json:"relationType"`
+					Node         aniListRecNode `json:"node"`
+				} `json:"edges"`
+			} `json:"relations"`
+		} `json:"Media"`
+	}
+	if err := json.Unmarshal(rawData, &parsed); err != nil || parsed.Media == nil {
+		return []RecommendedItem{}, nil
+	}
+
+	adaptCandidates := []aniListAdaptationCandidate{}
+	for idx, edge := range parsed.Media.Relations.Edges {
+		if strings.ToUpper(strings.TrimSpace(edge.RelationType)) != "ADAPTATION" || edge.Node.ID <= 0 {
+			continue
+		}
+		targetCat := mapAniListNodeCategory(edge.Node.Type, edge.Node.Format)
+		if targetCat == "" {
+			continue
+		}
+		adaptCandidates = append(adaptCandidates, aniListAdaptationCandidate{
+			index:          idx,
+			targetCategory: targetCat,
+			targetSource:   edge.Node.Source,
+			startDate:      edge.Node.StartDate,
+		})
+	}
+	resolvedAdapt := resolveAniListAdaptationRoles(parsed.Media.Source, adaptCandidates)
+
+	seen := map[string]bool{}
+	out := make([]RecommendedItem, 0, len(parsed.Media.Relations.Edges))
+	for idx, edge := range parsed.Media.Relations.Edges {
+		rt := strings.ToUpper(strings.TrimSpace(edge.RelationType))
+		if rt == "CHARACTER" || rt == "OTHER" || rt == "" {
+			continue
+		}
+		resolvedRT := rt
+		if override, ok := resolvedAdapt[idx]; ok {
+			resolvedRT = override
+		}
+		item, ok := aniListNodeToRecommended(edge.Node, resolvedRT)
+		if !ok {
+			continue
+		}
+		key := item.Category + ":" + item.SourceID
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+// SearchCreatorWorksNewest tải tác phẩm cùng Studio (Anime) hoặc Tác giả (Manga/Novel) trên AniList, mới nhất trước.
+func (a *AniListAdapter) SearchCreatorWorksNewest(ctx context.Context, category, creator string, page int) (CreatorWorksPage, error) {
+	if !a.SupportsCategory(category) {
+		return CreatorWorksPage{}, fmt.Errorf("AniList không hỗ trợ mục %q", category)
+	}
+	q := strings.TrimSpace(creator)
+	if q == "" {
+		return CreatorWorksPage{}, nil
+	}
+	if page < 1 {
+		page = 1
+	}
+
+	if category == "anime" {
+		rawData, err := a.doGraphQL(ctx, aniListStudioNewestQuery, map[string]any{
+			"q":    q,
+			"page": page,
+		})
+		if err != nil {
+			return CreatorWorksPage{}, err
+		}
+		var parsed struct {
+			Page struct {
+				Studios []struct {
+					Name  string `json:"name"`
+					Media struct {
+						PageInfo struct {
+							HasNextPage bool `json:"hasNextPage"`
+						} `json:"pageInfo"`
+						Nodes []aniListRecNode `json:"nodes"`
+					} `json:"media"`
+				} `json:"studios"`
+			} `json:"Page"`
+		}
+		if err := json.Unmarshal(rawData, &parsed); err != nil {
+			return CreatorWorksPage{}, fmt.Errorf("không đọc được danh sách tác phẩm cùng Studio từ AniList: %w", err)
+		}
+		if len(parsed.Page.Studios) == 0 {
+			return CreatorWorksPage{}, nil
+		}
+		chosen := parsed.Page.Studios[0]
+		for _, st := range parsed.Page.Studios {
+			if strings.EqualFold(strings.TrimSpace(st.Name), q) {
+				chosen = st
+				break
+			}
+		}
+		seen := map[string]bool{}
+		items := make([]RecommendedItem, 0, len(chosen.Media.Nodes))
+		for _, n := range chosen.Media.Nodes {
+			if strings.ToUpper(n.Type) != "ANIME" {
+				continue
+			}
+			item, ok := aniListNodeToRecommended(n, "")
+			if !ok {
+				continue
+			}
+			key := item.Category + ":" + item.SourceID
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			items = append(items, item)
+		}
+		return CreatorWorksPage{Items: items, HasMore: chosen.Media.PageInfo.HasNextPage}, nil
+	}
+
+	// Manga / Novel -> tìm theo tác giả (Staff)
+	rawData, err := a.doGraphQL(ctx, aniListStaffNewestQuery, map[string]any{
+		"q":    q,
+		"page": page,
+	})
+	if err != nil {
+		return CreatorWorksPage{}, err
+	}
+	var parsed struct {
+		Page struct {
+			Staff []struct {
+				Name struct {
+					Full string `json:"full"`
+				} `json:"name"`
+				StaffMedia struct {
+					PageInfo struct {
+						HasNextPage bool `json:"hasNextPage"`
+					} `json:"pageInfo"`
+					Nodes []aniListRecNode `json:"nodes"`
+				} `json:"staffMedia"`
+			} `json:"staff"`
+		} `json:"Page"`
+	}
+	if err := json.Unmarshal(rawData, &parsed); err != nil {
+		return CreatorWorksPage{}, fmt.Errorf("không đọc được danh sách tác phẩm cùng tác giả từ AniList: %w", err)
+	}
+	if len(parsed.Page.Staff) == 0 {
+		return CreatorWorksPage{}, nil
+	}
+	chosen := parsed.Page.Staff[0]
+	for _, st := range parsed.Page.Staff {
+		if strings.EqualFold(strings.TrimSpace(st.Name.Full), q) {
+			chosen = st
+			break
+		}
+	}
+	seen := map[string]bool{}
+	items := make([]RecommendedItem, 0, len(chosen.StaffMedia.Nodes))
+	for _, n := range chosen.StaffMedia.Nodes {
+		if strings.ToUpper(n.Type) != "MANGA" {
+			continue
+		}
+		item, ok := aniListNodeToRecommended(n, "")
+		if !ok {
+			continue
+		}
+		key := item.Category + ":" + item.SourceID
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		items = append(items, item)
+	}
+	return CreatorWorksPage{Items: items, HasMore: chosen.StaffMedia.PageInfo.HasNextPage}, nil
 }
 
 func collectUniqueStrings(exclude string, items []string) []string {

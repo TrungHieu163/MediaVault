@@ -188,7 +188,21 @@ query ($q: String, $type: MediaType, $format: MediaFormat, $formatNot: MediaForm
 
 ---
 
-## 5. Các điểm còn thiếu / hạn chế cần lưu ý khi thiết kế
+## 5. Khối "Gợi ý" (tải theo yêu cầu khi bấm "Xem gợi ý")
+
+- **Không tự gọi khi mở trang Chi tiết** và **không tải ảnh vào `data/covers/`** cho đến khi người dùng bấm nút **Thêm** (dùng lại luồng `AddWorkFromSource`).
+- **Nhóm "Liên quan":**
+  - AniList: `Media.relations.edges` (bỏ `CHARACTER` và `OTHER`, giữ các quan hệ còn lại kèm nhãn tiếng Việt; chỉ đổi `ADAPTATION` sang **Nguyên tác** khi `source` của **cả hai bên** xác định chắc chắn theo `LIGHT_NOVEL`, `NOVEL`, `WEB_NOVEL`, `MANGA`, `ANIME`, `ORIGINAL`, ưu tiên `source` trước rồi mới dùng ngày phát hành để chọn duy nhất bộ sớm nhất nếu nhiều bộ cùng khớp; thiếu dữ liệu hoặc mâu thuẫn thì giữ *Chuyển thể*).
+  - RanobeDB: `series.child_series` (lọc thêm trùng `anilist_id` với bộ Novel AniList đã có trong kho; chiều `prequel`/`sequel`, `side story`/`main story`, `spin-off`/`parent story` đều định hướng trực tiếp từ series đang xem). Nếu series có `anilist_id`, tự lấy thêm bản **Anime, Manga** liên quan từ AniList gộp vào nhóm Liên quan (không trùng, chỉ ghi *Nguyên tác*/*Chuyển thể* khi `source` hai bên chắc chắn); nếu AniList lỗi vẫn giữ nguyên phần gợi ý của RanobeDB kèm thông báo nhẹ.
+  - RAWG: `GET /games/{id}/game-series?page_size=24`.
+- **Nhóm "Cùng tác giả / Studio / Hãng phát triển":**
+  - AniList: `studios` / `staff` với `sort: START_DATE_DESC` (mới nhất trước), phân trang mỗi lần hiện 12 bộ chưa có trong kho (không lặp nhóm Liên quan), giữ buffer trong phiên để hạn chế gọi thừa API và giãn cách khi `X-RateLimit-Remaining` thấp.
+  - RanobeDB: `GET /staff` → `GET /series?staff={id}&sort=Start+date+desc&limit=24&page={page}` (giãn cách `>= 1,05s/lượt`).
+  - RAWG: `GET /developers` (fallback `/publishers`) → `GET /games?developers=...&ordering=-released&page_size=24&page={page}`.
+
+---
+
+## 6. Các điểm còn thiếu / hạn chế cần lưu ý khi thiết kế
 
 1. **Tổng số vol của Manga & Light Novel đang ra thường bị rỗng (`null`) trên AniList:**
    - Các bộ đã hoàn thành như *Mushoku Tensei* có đủ `volumes: 26`, nhưng bộ đang ra như *Re:Zero*, *Berserk* đều trả `null`.

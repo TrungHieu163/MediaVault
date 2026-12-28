@@ -110,6 +110,9 @@ type App struct {
 	ranobedb           *sources.RanobeDBAdapter
 	updater            *update.Checker
 	coverClient        *http.Client // nil ở bản chạy thật (dùng client chống SSRF mặc định); chỉ gán trong unit test
+	recMu              sync.Mutex
+	recSessions        map[string]*recSession
+	rawgTestAdapter    *sources.RAWGAdapter // chỉ dùng trong unit test để mock RAWG
 	webViewVersion     string
 	dbSchemaVersion    int
 }

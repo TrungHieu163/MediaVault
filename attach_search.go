@@ -49,6 +49,9 @@ func (a *App) adapterFor(category, sourceName string) (sources.Adapter, error) {
 		if src != "" && src != "rawg" {
 			return nil, fmt.Errorf("mục Game chỉ hỗ trợ nguồn RAWG (không hỗ trợ %q)", sourceName)
 		}
+		if a.rawgTestAdapter != nil {
+			return a.rawgTestAdapter, nil
+		}
 		a.configMu.Lock()
 		cfg, err := config.Load(a.paths.ConfigPath)
 		a.configMu.Unlock()

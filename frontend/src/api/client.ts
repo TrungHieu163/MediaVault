@@ -221,6 +221,37 @@ export interface SearchSourceItem {
   matchedAnilist?: boolean;
 }
 
+export interface RecommendedItem {
+  source: string;
+  category: Category;
+  sourceId: string;
+  title: string;
+  year: number | null;
+  coverUrl: string;
+  siteUrl: string;
+  releaseStatus?: ReleaseStatus | "";
+  relationCode?: string;
+  relationLabel?: string;
+  anilistId?: string;
+  platforms?: string[];
+}
+
+export interface RecommendationsResponse {
+  source: string;
+  creatorName: string;
+  creatorLabel: string;
+  related: RecommendedItem[];
+  creatorWorks: RecommendedItem[];
+  creatorHasMore: boolean;
+  notice?: string;
+}
+
+export interface LoadMoreRecommendationsResponse {
+  items: RecommendedItem[];
+  hasMore: boolean;
+  notice?: string;
+}
+
 export interface AddFromSourceRequest {
   category: Category;
   status: WorkStatus;
@@ -860,6 +891,8 @@ interface WailsAppAPI {
   SearchSource: (category: string, query: string, sourceName: string) => Promise<SearchSourceItem[]>;
   SearchSourceByCreator: (category: string, creator: string, sourceName: string) => Promise<SearchSourceItem[]>;
   SearchSourceForAttach: (workUUID: string, sourceName: string, manualQuery: string) => Promise<SearchSourceItem[]>;
+  GetWorkRecommendations: (workUUID: string) => Promise<RecommendationsResponse>;
+  LoadMoreCreatorRecommendations: (workUUID: string) => Promise<LoadMoreRecommendationsResponse>;
   AddWorkFromSource: (req: AddFromSourceRequest) => Promise<WorkDetail>;
   BatchSearchNames: (category: string, sourceName: string, lines: string[]) => Promise<BatchSearchResponse>;
   BatchCommitAdd: (req: BatchCommitRequest) => Promise<BatchCommitResult>;
@@ -999,6 +1032,9 @@ export const api = {
     getBackend().SearchSourceByCreator(category, creator, sourceName),
   searchSourceForAttach: (workUUID: string, sourceName: string, manualQuery = "") =>
     getBackend().SearchSourceForAttach(workUUID, sourceName, manualQuery),
+  getWorkRecommendations: (workUUID: string) => getBackend().GetWorkRecommendations(workUUID),
+  loadMoreCreatorRecommendations: (workUUID: string) =>
+    getBackend().LoadMoreCreatorRecommendations(workUUID),
   addWorkFromSource: (req: AddFromSourceRequest) => getBackend().AddWorkFromSource(req),
   batchSearchNames: (category: Category, lines: string[], sourceName = "") =>
     getBackend().BatchSearchNames(category, sourceName, lines),

@@ -68,6 +68,7 @@ import {
   sortWorksForListView,
 } from "./ui/listView";
 import { openRefreshGroupModal } from "./ui/refreshModal";
+import { buildRecommendationsSection } from "./ui/recommendationsSection";
 import { openSeriesModal } from "./ui/seriesModal";
 import { openSettingsModal } from "./ui/settingsModal";
 
@@ -2306,6 +2307,17 @@ function renderDetailPane(): void {
     sameBlock.append(list);
     main.append(sameBlock);
   }
+
+  // 2b. Khối "Gợi ý" (đặt dưới Cùng tác giả, chỉ tải khi bấm "Xem gợi ý")
+  main.append(
+    buildRecommendationsSection({
+      work,
+      onAdded: async () => {
+        await refreshLibrary(work.uuid);
+      },
+      onOpenExternal: openExternalSafe,
+    })
+  );
 
   // 3. Ghi chú cá nhân (tự lưu sau khi ngừng gõ ~600ms hoặc khi rời ô)
   const notesBlock = el("section");

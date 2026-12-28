@@ -307,10 +307,16 @@ type rdbSeriesDetail struct {
 	} `json:"tags"`
 	Books       []rdbBook `json:"books"`
 	ChildSeries []struct {
-		ID           int     `json:"id"`
-		Title        string  `json:"title"`
-		Romaji       *string `json:"romaji"`
-		RelationType string  `json:"relation_type"`
+		ID                int     `json:"id"`
+		Title             string  `json:"title"`
+		Romaji            *string `json:"romaji"`
+		RelationType      string  `json:"relation_type"`
+		PublicationStatus string  `json:"publication_status"`
+		CStartDate        int     `json:"c_start_date"`
+		AniListID         *int    `json:"anilist_id"`
+		Book              *struct {
+			Image *rdbImage `json:"image"`
+		} `json:"book"`
 	} `json:"child_series"`
 }
 
@@ -919,4 +925,169 @@ func extractRanobeDBRelations(s rdbSeriesDetail) []SourceRelation {
 		})
 	}
 	return out
+}
+
+// GetRelatedWorks tải các series liên quan (child_series) từ RanobeDB.
+func (a *RanobeDBAdapter) GetRelatedWorks(ctx context.Context, category, sourceID string) ([]RecommendedItem, error) {
+	items, _, err := a.GetRelatedWorksWithAniListID(ctx, category, sourceID)
+	return items, err
+}
+
+// GetRelatedWorksWithAniListID tải các series liên quan (child_series) và trả kèm anilist_id của series (nếu có).
+func (a *RanobeDBAdapter) GetRelatedWorksWithAniListID(ctx context.Context, category, sourceID string) ([]RecommendedItem, string, error) {
+	if !a.SupportsCategory(category) {
+		return nil, "", fmt.Errorf("RanobeDB chỉ hỗ trợ mục Novel")
+	}
+	idNum, err := strconv.Atoi(strings.TrimSpace(sourceID))
+	if err != nil || idNum <= 0 {
+		return nil, "", fmt.Errorf("ID RanobeDB không hợp lệ: %q", sourceID)
+	}
+
+	endpoint := fmt.Sprintf("%s/series/%d", a.baseURL(), idNum)
+	body, err := a.doGet(ctx, endpoint)
+	if err != nil {
+		return nil, "", err
+	}
+	var envelope struct {
+		Series json.RawMessage `json:"series"`
+	}
+	rawSeries := body
+	if err := json.Unmarshal(body, &envelope); err == nil && len(envelope.Series) > 0 && string(envelope.Series) != "null" {
+		rawSeries = envelope.Series
+	}
+	var s rdbSeriesDetail
+	if err := json.Unmarshal(rawSeries, &s); err != nil || s.ID <= 0 {
+		return []RecommendedItem{}, "", nil
+	}
+
+	seriesAniListID := ""
+	if s.AniListID != nil && *s.AniListID > 0 {
+		seriesAniListID = strconv.Itoa(*s.AniListID)
+	}
+
+	seen := map[int]bool{idNum: true}
+	out := make([]RecommendedItem, 0, len(s.ChildSeries))
+	for _, cs := range s.ChildSeries {
+		if cs.ID <= 0 || seen[cs.ID] {
+			continue
+		}
+		mapped := mapRanobeDBRelation(cs.RelationType)
+		if mapped == "" {
+			continue
+		}
+		seen[cs.ID] = true
+		coverURL := ""
+		if cs.Book != nil && cs.Book.Image != nil {
+			coverURL = a.imageURL(cs.Book.Image.Filename)
+		}
+		aniID := ""
+		if cs.AniListID != nil && *cs.AniListID > 0 {
+			aniID = strconv.Itoa(*cs.AniListID)
+		}
+		out = append(out, RecommendedItem{
+			Source:        "ranobedb",
+			Category:      "novel",
+			SourceID:      strconv.Itoa(cs.ID),
+			Title:         pickRanobeDBTitle("", derefStr(cs.Romaji), cs.Title, ""),
+			Year:          parseRanobeDBYear(cs.CStartDate),
+			CoverURL:      coverURL,
+			SiteURL:       fmt.Sprintf("%s/series/%d", a.siteBaseURL(), cs.ID),
+			ReleaseStatus: mapRanobeDBStatus(cs.PublicationStatus),
+			RelationCode:  mapped,
+			RelationLabel: RelationLabelVi(mapped),
+			AniListID:     aniID,
+		})
+	}
+	return out, seriesAniListID, nil
+}
+
+// SearchCreatorWorksNewest tải các Light Novel cùng tác giả trên RanobeDB (mới nhất trước, hỗ trợ phân trang).
+func (a *RanobeDBAdapter) SearchCreatorWorksNewest(ctx context.Context, category, creator string, page int) (CreatorWorksPage, error) {
+	if !a.SupportsCategory(category) {
+		return CreatorWorksPage{}, fmt.Errorf("RanobeDB chỉ hỗ trợ mục Novel")
+	}
+	q := strings.TrimSpace(creator)
+	if q == "" {
+		return CreatorWorksPage{}, nil
+	}
+	if page < 1 {
+		page = 1
+	}
+
+	staffParams := url.Values{}
+	staffParams.Set("q", q)
+	staffParams.Set("limit", "5")
+	staffBody, err := a.doGet(ctx, a.baseURL()+"/staff?"+staffParams.Encode())
+	if err != nil {
+		return CreatorWorksPage{}, err
+	}
+	var staffResp struct {
+		Staff []struct {
+			ID     int     `json:"id"`
+			Name   string  `json:"name"`
+			Romaji *string `json:"romaji"`
+		} `json:"staff"`
+	}
+	if err := json.Unmarshal(staffBody, &staffResp); err != nil {
+		return CreatorWorksPage{}, fmt.Errorf("không đọc được danh sách tác giả từ RanobeDB: %w", err)
+	}
+	if len(staffResp.Staff) == 0 {
+		return CreatorWorksPage{}, nil
+	}
+	chosenID := staffResp.Staff[0].ID
+	for _, st := range staffResp.Staff {
+		if strings.EqualFold(strings.TrimSpace(derefStr(st.Romaji)), q) || strings.EqualFold(strings.TrimSpace(st.Name), q) {
+			chosenID = st.ID
+			break
+		}
+	}
+	if chosenID <= 0 {
+		return CreatorWorksPage{}, nil
+	}
+
+	sp := url.Values{}
+	sp.Set("staff", strconv.Itoa(chosenID))
+	sp.Set("sort", "Start date desc")
+	sp.Set("limit", "24")
+	sp.Set("page", strconv.Itoa(page))
+	sBody, err := a.doGet(ctx, a.baseURL()+"/series?"+sp.Encode())
+	if err != nil {
+		return CreatorWorksPage{}, err
+	}
+	var sParsed struct {
+		Series      []rdbSeriesSearchItem `json:"series"`
+		TotalPages  int                   `json:"totalPages"`
+		CurrentPage int                   `json:"currentPage"`
+	}
+	if err := json.Unmarshal(sBody, &sParsed); err != nil {
+		return CreatorWorksPage{}, fmt.Errorf("không đọc được danh sách series theo tác giả từ RanobeDB: %w", err)
+	}
+
+	items := make([]RecommendedItem, 0, len(sParsed.Series))
+	seen := map[int]bool{}
+	for _, s := range sParsed.Series {
+		if s.ID <= 0 || seen[s.ID] {
+			continue
+		}
+		seen[s.ID] = true
+		si := a.searchItemFromSeries(s)
+		items = append(items, RecommendedItem{
+			Source:        "ranobedb",
+			Category:      "novel",
+			SourceID:      si.SourceID,
+			Title:         si.Title,
+			Year:          si.Year,
+			CoverURL:      si.CoverURL,
+			SiteURL:       si.SiteURL,
+			ReleaseStatus: si.ReleaseStatus,
+			AniListID:     si.AniListID,
+		})
+	}
+	hasMore := false
+	if sParsed.TotalPages > 0 {
+		hasMore = page < sParsed.TotalPages
+	} else if len(sParsed.Series) >= 24 {
+		hasMore = true
+	}
+	return CreatorWorksPage{Items: items, HasMore: hasMore}, nil
 }

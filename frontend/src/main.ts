@@ -21,6 +21,7 @@ import {
   isMainVolumePart,
   lockedFieldLabel,
   MANUAL_GAME_PLATFORMS,
+  releaseStatusLabel,
   sameCreatorHeading,
   SortBy,
   sourceLabel,
@@ -1116,6 +1117,10 @@ function buildActiveFilterBar(): HTMLElement | null {
   if (state.filters.manualOnly) activeFilterSummaryParts.push("Chỉ nhập tay");
   if (state.filters.hasLockedFields) activeFilterSummaryParts.push("Đã khóa");
   if (state.filters.missingCover) activeFilterSummaryParts.push("Chưa có bìa");
+  if (state.filters.releaseStatus) {
+    const rsLbl = releaseStatusLabel(state.filters.releaseStatus);
+    if (rsLbl) activeFilterSummaryParts.push(rsLbl);
+  }
   if (state.filters.year !== null) activeFilterSummaryParts.push(String(state.filters.year));
   if (state.filters.platform) activeFilterSummaryParts.push(state.filters.platform);
   if (state.filters.seriesUuid) {
@@ -1803,6 +1808,12 @@ function renderDetailPane(): void {
   };
   addKV("Mục", categoryLabel(work.category));
   addKV("Trạng thái", statusLabel(work.status, work.category));
+  if (work.category !== "game") {
+    const relLbl = releaseStatusLabel(work.releaseStatus);
+    if (relLbl) {
+      addKV("Tình trạng phát hành", relLbl);
+    }
+  }
   addKV(yearLabel(work.category), work.year ? String(work.year) : "—", true);
   if (work.category === "anime") {
     addKV("Số tập", work.total ? `${work.total} tập` : "—", true);
@@ -3083,6 +3094,7 @@ async function refreshLibrary(preferUUID?: string): Promise<void> {
         manualOnly: state.filters.manualOnly,
         hasLockedFields: state.filters.hasLockedFields,
         missingCover: state.filters.missingCover,
+        releaseStatus: state.filters.releaseStatus,
         year: state.filters.year,
         platform: state.filters.platform,
         seriesUuid: state.filters.seriesUuid,

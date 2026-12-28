@@ -43,9 +43,10 @@ type CreateManualRequest struct {
 	Title        string   `json:"title"`
 	Year         *int     `json:"year"`
 	Total        *int     `json:"total"`
-	Chapters     *int     `json:"chapters"`
-	Unit         string   `json:"unit"`
-	Description  string   `json:"description"`
+	Chapters      *int     `json:"chapters"`
+	Unit          string   `json:"unit"`
+	ReleaseStatus string   `json:"releaseStatus"`
+	Description   string   `json:"description"`
 	CoverDataURL string   `json:"coverDataUrl"`
 	Aliases      []string `json:"aliases"`
 	UserTags     []string `json:"userTags"`
@@ -60,9 +61,10 @@ type UpdateWorkRequest struct {
 	Title        string   `json:"title"`
 	Year         *int     `json:"year"`
 	Total        *int     `json:"total"`
-	Chapters     *int     `json:"chapters"`
-	Unit         string   `json:"unit"`
-	Description  string   `json:"description"`
+	Chapters      *int     `json:"chapters"`
+	Unit          string   `json:"unit"`
+	ReleaseStatus string   `json:"releaseStatus"`
+	Description   string   `json:"description"`
 	CoverAction  string   `json:"coverAction"` // "keep" | "replace" | "clear"
 	CoverDataURL string   `json:"coverDataUrl"`
 	Aliases      []string `json:"aliases"`
@@ -488,9 +490,10 @@ func (a *App) CreateManualWork(req CreateManualRequest) (db.WorkDetail, error) {
 			Title:       req.Title,
 			Year:        req.Year,
 			Total:       req.Total,
-			Chapters:    req.Chapters,
-			Unit:        req.Unit,
-			Description: req.Description,
+			Chapters:      req.Chapters,
+			Unit:          req.Unit,
+			ReleaseStatus: req.ReleaseStatus,
+			Description:   req.Description,
 			CoverFile:   coverFile,
 			Aliases:     req.Aliases,
 			UserTags:    req.UserTags,
@@ -569,6 +572,9 @@ func (a *App) UpdateWork(req UpdateWorkRequest) (db.WorkDetail, error) {
 	if req.Chapters != nil && *req.Chapters <= 0 {
 		return db.WorkDetail{}, fmt.Errorf("số chương phải lớn hơn 0")
 	}
+	if _, err := db.NormalizeReleaseStatus(req.ReleaseStatus); err != nil {
+		return db.WorkDetail{}, err
+	}
 
 	var newCoverFile string
 	var downloadedSourceCover string
@@ -605,9 +611,10 @@ func (a *App) UpdateWork(req UpdateWorkRequest) (db.WorkDetail, error) {
 			Title:       req.Title,
 			Year:        req.Year,
 			Total:       req.Total,
-			Chapters:    req.Chapters,
-			Unit:        req.Unit,
-			Description: req.Description,
+			Chapters:      req.Chapters,
+			Unit:          req.Unit,
+			ReleaseStatus: req.ReleaseStatus,
+			Description:   req.Description,
 			CoverAction: req.CoverAction,
 			CoverFile:   newCoverFile,
 			Aliases:     req.Aliases,
@@ -1018,6 +1025,7 @@ func (a *App) addWorkFromSourceCtx(ctx context.Context, req AddFromSourceRequest
 			Total:           data.Total,
 			Chapters:        data.Chapters,
 			Unit:            data.Unit,
+			ReleaseStatus:   data.ReleaseStatus,
 			Aliases:         data.Aliases,
 			Tags:            data.Tags,
 			Creators:        data.Creators,
@@ -1400,6 +1408,27 @@ func (a *App) PreviewAttachSource(workUUID, sourceName, sourceID string) (Attach
 		}
 	}
 
+	if current.Category != "game" {
+		relStatusStr := func(code string) string {
+			if lbl := db.ReleaseStatusLabel(code); lbl != "" {
+				return lbl
+			}
+			return "—"
+		}
+		curRS := relStatusStr(current.ReleaseStatus)
+		srcRS := relStatusStr(data.ReleaseStatus)
+		if current.ReleaseStatus != "" || data.ReleaseStatus != "" {
+			fields = append(fields, AttachFieldPreview{
+				Field:           "release_status",
+				Label:           "Tình trạng phát hành",
+				CurrentValue:    curRS,
+				SourceValue:     srcRS,
+				Changed:         curRS != srcRS,
+				DefaultKeepUser: current.ReleaseStatus != "" && data.ReleaseStatus == "",
+			})
+		}
+	}
+
 	fields = append(fields,
 		AttachFieldPreview{
 			Field:           "creators",
@@ -1546,6 +1575,7 @@ func (a *App) AttachSourceToWork(req AttachSourceRequest) (db.WorkDetail, error)
 			Total:               data.Total,
 			Chapters:            data.Chapters,
 			Unit:                data.Unit,
+			ReleaseStatus:       data.ReleaseStatus,
 			Aliases:             data.Aliases,
 			Tags:                data.Tags,
 			Creators:            data.Creators,
@@ -1979,10 +2009,11 @@ func (a *App) refreshSingleRef(ctx context.Context, ref db.SourceRefInfo) (db.Wo
 			CoverFile:   coverFile,
 			CoverURL:    data.CoverURL,
 			SiteURL:     data.SiteURL,
-			Total:       data.Total,
-			Chapters:    data.Chapters,
-			Unit:        data.Unit,
-			Aliases:     data.Aliases,
+			Total:         data.Total,
+			Chapters:      data.Chapters,
+			Unit:          data.Unit,
+			ReleaseStatus: data.ReleaseStatus,
+			Aliases:       data.Aliases,
 			Tags:        data.Tags,
 			Creators:    data.Creators,
 			Platforms:   data.Platforms,

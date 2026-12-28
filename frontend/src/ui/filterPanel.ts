@@ -1,4 +1,4 @@
-import { FilterOptions } from "../api/client";
+import { FilterOptions, RELEASE_STATUS_OPTIONS } from "../api/client";
 import { createIcon, el } from "./dom";
 
 export interface FilterState {
@@ -6,6 +6,7 @@ export interface FilterState {
   manualOnly: boolean;
   hasLockedFields: boolean;
   missingCover: boolean;
+  releaseStatus: string; // "" | "releasing" | "finished" | "upcoming" | "hiatus" | "cancelled"
   year: number | null;
   platform: string;
   seriesUuid: string;
@@ -19,6 +20,7 @@ export function createEmptyFilterState(): FilterState {
     manualOnly: false,
     hasLockedFields: false,
     missingCover: false,
+    releaseStatus: "",
     year: null,
     platform: "",
     seriesUuid: "",
@@ -33,6 +35,7 @@ export function countActiveFilters(f: FilterState): number {
   if (f.manualOnly) n++;
   if (f.hasLockedFields) n++;
   if (f.missingCover) n++;
+  if (f.releaseStatus) n++;
   if (f.year !== null) n++;
   if (f.platform) n++;
   if (f.seriesUuid) n++;
@@ -94,6 +97,26 @@ export function renderFilterPanel(p: RenderFilterPanelParams): void {
   });
   srcGroup.append(srcSelect);
   body.append(srcGroup);
+
+  // 1b. Tình trạng phát hành (chỉ áp dụng cho Anime, Manga, Novel)
+  const relStatusGroup = el("div", "filter-group");
+  relStatusGroup.append(el("label", "filter-label", "Tình trạng phát hành"));
+  const relStatusSelect = el("select", "select filter-select");
+  const rsAll = el("option", undefined, "Tất cả");
+  rsAll.value = "";
+  relStatusSelect.append(rsAll);
+  for (const item of RELEASE_STATUS_OPTIONS) {
+    const opt = el("option", undefined, item.label);
+    opt.value = item.id;
+    if (filters.releaseStatus === item.id) opt.selected = true;
+    relStatusSelect.append(opt);
+  }
+  relStatusSelect.addEventListener("change", () => {
+    filters.releaseStatus = relStatusSelect.value;
+    p.onChange();
+  });
+  relStatusGroup.append(relStatusSelect);
+  body.append(relStatusGroup);
 
   // 2. Checkbox lọc nhanh
   const quickGroup = el("div", "filter-group");

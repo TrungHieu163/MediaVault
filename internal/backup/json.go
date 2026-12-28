@@ -43,6 +43,7 @@ type SnapshotWork struct {
 	Total          *int               `json:"total,omitempty"`
 	Chapters       *int               `json:"chapters,omitempty"`
 	Unit           *string            `json:"unit,omitempty"`
+	ReleaseStatus  *string            `json:"release_status,omitempty"`
 	Progress       int                `json:"progress"`
 	Notes          string             `json:"notes"`
 	TagsLocked     bool               `json:"tags_locked"`
@@ -69,9 +70,10 @@ type SnapshotSource struct {
 	CoverFile   *string `json:"cover_file,omitempty"`
 	CoverURL    *string `json:"cover_url,omitempty"`
 	Total       *int    `json:"total,omitempty"`
-	Chapters    *int    `json:"chapters,omitempty"`
-	Unit        *string `json:"unit,omitempty"`
-	SiteURL     *string `json:"site_url,omitempty"`
+	Chapters      *int    `json:"chapters,omitempty"`
+	Unit          *string `json:"unit,omitempty"`
+	ReleaseStatus *string `json:"release_status,omitempty"`
+	SiteURL       *string `json:"site_url,omitempty"`
 	RawJSON     *string `json:"raw_json,omitempty"`
 	SyncedAt    string  `json:"synced_at"`
 }
@@ -205,6 +207,19 @@ func (w SnapshotWork) EffectiveUnit() string {
 	return ""
 }
 
+func (w SnapshotWork) EffectiveReleaseStatus() string {
+	if w.Category == "game" {
+		return ""
+	}
+	if w.ReleaseStatus != nil {
+		return strings.TrimSpace(*w.ReleaseStatus)
+	}
+	if w.Source != nil && w.Source.ReleaseStatus != nil {
+		return strings.TrimSpace(*w.Source.ReleaseStatus)
+	}
+	return ""
+}
+
 func (w SnapshotWork) ProgressSummary() string {
 	visTotal := 0
 	visDone := 0
@@ -282,7 +297,7 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 	wRows, err := tx.Query(`
 		SELECT
 			uuid, category, status, title, year, description, cover_file,
-			total, chapters, unit, progress, notes, tags_locked, creators_locked,
+			total, chapters, unit, release_status, progress, notes, tags_locked, creators_locked,
 			created_at, updated_at
 		FROM works
 		ORDER BY created_at ASC, uuid ASC
@@ -293,14 +308,14 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 	defer wRows.Close()
 	for wRows.Next() {
 		var (
-			w                          SnapshotWork
-			title, desc, cover, unit   sql.NullString
-			year, total, chapters      sql.NullInt64
-			tagsLocked, creatorsLocked int
+			w                                    SnapshotWork
+			title, desc, cover, unit, relStatus  sql.NullString
+			year, total, chapters                sql.NullInt64
+			tagsLocked, creatorsLocked           int
 		)
 		if err := wRows.Scan(
 			&w.UUID, &w.Category, &w.Status, &title, &year, &desc, &cover,
-			&total, &chapters, &unit, &w.Progress, &w.Notes, &tagsLocked, &creatorsLocked,
+			&total, &chapters, &unit, &relStatus, &w.Progress, &w.Notes, &tagsLocked, &creatorsLocked,
 			&w.CreatedAt, &w.UpdatedAt,
 		); err != nil {
 			return LibrarySnapshot{}, err
@@ -312,6 +327,7 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 		w.Total = nullIntPtr(total)
 		w.Chapters = nullIntPtr(chapters)
 		w.Unit = nullStrPtr(unit)
+		w.ReleaseStatus = nullStrPtr(relStatus)
 		w.TagsLocked = tagsLocked == 1
 		w.CreatorsLocked = creatorsLocked == 1
 		workIndex[w.UUID] = len(snap.Works)
@@ -326,7 +342,7 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 	wsRows, err := tx.Query(`
 		SELECT
 			work_uuid, source, source_type, source_id, title, year, description,
-			cover_file, cover_url, total, chapters, unit, site_url, raw_json, synced_at
+			cover_file, cover_url, total, chapters, unit, release_status, site_url, raw_json, synced_at
 		FROM work_sources
 	`)
 	if err != nil {
@@ -335,15 +351,15 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 	defer wsRows.Close()
 	for wsRows.Next() {
 		var (
-			workUUID                                          string
-			src                                               SnapshotSource
-			title, desc, coverFile, coverURL, unit, sURL, raw sql.NullString
-			year, total, chapters                             sql.NullInt64
+			workUUID                                                      string
+			src                                                           SnapshotSource
+			title, desc, coverFile, coverURL, unit, relStatus, sURL, raw  sql.NullString
+			year, total, chapters                                         sql.NullInt64
 		)
 		if err := wsRows.Scan(
 			&workUUID, &src.Source, &src.SourceType, &src.SourceID,
 			&title, &year, &desc, &coverFile, &coverURL,
-			&total, &chapters, &unit, &sURL, &raw, &src.SyncedAt,
+			&total, &chapters, &unit, &relStatus, &sURL, &raw, &src.SyncedAt,
 		); err != nil {
 			return LibrarySnapshot{}, err
 		}
@@ -356,6 +372,7 @@ func ReadLibrarySnapshot(store *db.Store, appVersion string) (LibrarySnapshot, e
 			src.Total = nullIntPtr(total)
 			src.Chapters = nullIntPtr(chapters)
 			src.Unit = nullStrPtr(unit)
+			src.ReleaseStatus = nullStrPtr(relStatus)
 			src.SiteURL = nullStrPtr(sURL)
 			src.RawJSON = nullStrPtr(raw)
 			sCopy := src
@@ -942,6 +959,12 @@ func validateSnapshotData(snap LibrarySnapshot) error {
 		}
 		if !validStats[w.Status] {
 			return fmt.Errorf("tác phẩm %q có trạng thái không hợp lệ: %q", w.EffectiveTitle(), w.Status)
+		}
+		if w.ReleaseStatus != nil && strings.TrimSpace(*w.ReleaseStatus) != "" && !db.IsValidReleaseStatus(*w.ReleaseStatus) {
+			return fmt.Errorf("tác phẩm %q có tình trạng phát hành không hợp lệ: %q", w.EffectiveTitle(), *w.ReleaseStatus)
+		}
+		if w.Source != nil && w.Source.ReleaseStatus != nil && strings.TrimSpace(*w.Source.ReleaseStatus) != "" && !db.IsValidReleaseStatus(*w.Source.ReleaseStatus) {
+			return fmt.Errorf("tác phẩm %q có tình trạng phát hành nguồn không hợp lệ: %q", w.EffectiveTitle(), *w.Source.ReleaseStatus)
 		}
 	}
 	return nil

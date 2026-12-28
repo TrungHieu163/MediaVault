@@ -24,10 +24,11 @@ type UpdateWorkInput struct {
 	Status      string   `json:"status"`
 	Title       string   `json:"title"`
 	Year        *int     `json:"year"`
-	Total       *int     `json:"total"`
-	Chapters    *int     `json:"chapters"`
-	Unit        string   `json:"unit"` // "episode" | "volume" | "chapter" (rỗng -> giữ/mặc định)
-	Description string   `json:"description"`
+	Total         *int     `json:"total"`
+	Chapters      *int     `json:"chapters"`
+	Unit          string   `json:"unit"` // "episode" | "volume" | "chapter" (rỗng -> giữ/mặc định)
+	ReleaseStatus string   `json:"releaseStatus"`
+	Description   string   `json:"description"`
 	CoverAction string   `json:"coverAction"` // "keep" | "replace" | "clear"
 	CoverFile   string   `json:"coverFile"`   // dùng khi CoverAction == "replace"
 	Aliases     []string `json:"aliases"`     // chỉ thay phần origin='user'
@@ -74,20 +75,24 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 	if in.Chapters != nil && *in.Chapters <= 0 {
 		return WorkDetail{}, nil, fmt.Errorf("số chương phải lớn hơn 0")
 	}
+	releaseStatus, err := NormalizeReleaseStatus(in.ReleaseStatus)
+	if err != nil {
+		return WorkDetail{}, nil, err
+	}
 	trimmedCoverFile := strings.TrimSpace(in.CoverFile)
 	if in.CoverAction == "replace" && trimmedCoverFile == "" {
 		return WorkDetail{}, nil, fmt.Errorf("chưa có ảnh bìa mới để thay thế")
 	}
 
 	var category string
-	var oldWTitle, oldWDesc, oldUserCover, oldWUnit sql.NullString
+	var oldWTitle, oldWDesc, oldUserCover, oldWUnit, oldWReleaseStatus sql.NullString
 	var oldWYear, oldWTotal, oldWChapters sql.NullInt64
 	var oldCreatorsLocked int
 	var hasSource int
-	var srcTitle, srcDesc, srcCover, srcUnit sql.NullString
+	var srcTitle, srcDesc, srcCover, srcUnit, srcReleaseStatus sql.NullString
 	var srcYear, srcTotal, srcChapters sql.NullInt64
 
-	err := s.sqlDB.QueryRow(`
+	err = s.sqlDB.QueryRow(`
 		SELECT
 			w.category,
 			w.title,
@@ -97,6 +102,7 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 			w.total,
 			w.chapters,
 			w.unit,
+			w.release_status,
 			w.creators_locked,
 			CASE WHEN ws.work_uuid IS NOT NULL THEN 1 ELSE 0 END,
 			ws.title,
@@ -105,7 +111,8 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 			ws.cover_file,
 			ws.total,
 			ws.chapters,
-			ws.unit
+			ws.unit,
+			ws.release_status
 		FROM works w
 		LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
 		WHERE w.uuid = ?
@@ -118,6 +125,7 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 		&oldWTotal,
 		&oldWChapters,
 		&oldWUnit,
+		&oldWReleaseStatus,
 		&oldCreatorsLocked,
 		&hasSource,
 		&srcTitle,
@@ -127,6 +135,7 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 		&srcTotal,
 		&srcChapters,
 		&srcUnit,
+		&srcReleaseStatus,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -166,7 +175,7 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 
 	// Tính các cột lưu ở bảng works:
 	// Với tác phẩm có nguồn, chỉ ghi đè (khóa) những trường đã khóa từ trước hoặc người dùng thực sự thay đổi.
-	var titleVal, titleSearchVal, yearVal, descVal, totalVal, chaptersVal, unitVal any
+	var titleVal, titleSearchVal, yearVal, descVal, totalVal, chaptersVal, unitVal, releaseStatusVal any
 	if hasSource == 0 || oldWTitle.Valid || title != strings.TrimSpace(srcTitle.String) {
 		titleVal = title
 		titleSearchVal = NormalizeSearch(title)
@@ -185,6 +194,18 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 	} else {
 		if oldWDesc.Valid || trimmedDesc != strings.TrimSpace(srcDesc.String) {
 			descVal = trimmedDesc
+		}
+	}
+
+	if category != "game" {
+		if hasSource == 0 {
+			if releaseStatus != "" {
+				releaseStatusVal = releaseStatus
+			}
+		} else {
+			if oldWReleaseStatus.Valid || releaseStatus != strings.TrimSpace(srcReleaseStatus.String) {
+				releaseStatusVal = releaseStatus
+			}
 		}
 	}
 
@@ -285,10 +306,11 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 		    total = ?,
 		    chapters = ?,
 		    unit = ?,
+		    release_status = ?,
 		    creators_locked = ?,
 		    updated_at = ?
 		WHERE uuid = ?
-	`, in.Status, titleVal, titleSearchVal, yearVal, descVal, coverVal, totalVal, chaptersVal, unitVal, creatorsLocked, now, in.UUID)
+	`, in.Status, titleVal, titleSearchVal, yearVal, descVal, coverVal, totalVal, chaptersVal, unitVal, releaseStatusVal, creatorsLocked, now, in.UUID)
 	if err != nil {
 		return WorkDetail{}, nil, fmt.Errorf("không thể cập nhật tác phẩm: %w", err)
 	}

@@ -134,13 +134,14 @@ func PlanMerge(store *db.Store, incoming LibrarySnapshot) (MergePlan, error) {
 		DeletedItems: []MergeDeletedItem{},
 	}
 
-	// File sao lưu cũ (schema < 3) không có cột chapters -> bỏ qua so sánh chapters để tránh báo xung đột giả và bảo toàn số chương hiện có.
+	// File sao lưu cũ (schema < 3) không có cột chapters, (schema < 7) không có cột release_status -> bỏ qua so sánh trường chưa tồn tại để tránh báo xung đột giả.
 	hasChaptersField := incoming.SchemaVersion >= 3
+	hasReleaseStatusField := incoming.SchemaVersion >= 7
 
 	for _, inc := range incoming.Works {
 		localWork, reason, matched := matchIncomingWork(inc, localByUUID, localBySource)
 		if matched {
-			diffs := diffSnapshotWorks(localWork, inc, hasChaptersField)
+			diffs := diffSnapshotWorks(localWork, inc, hasChaptersField, hasReleaseStatusField)
 			if len(diffs) == 0 {
 				plan.UnchangedCount++
 				continue
@@ -264,12 +265,13 @@ func ApplyMerge(
 	}()
 
 	hasChaptersField := incoming.SchemaVersion >= 3
+	hasReleaseStatusField := incoming.SchemaVersion >= 7
 
 	for _, inc := range incoming.Works {
 		localWork, _, matched := matchIncomingWork(inc, localByUUID, localBySource)
 		if matched {
 			uuidRemap[inc.UUID] = localWork.UUID
-			diffs := diffSnapshotWorks(localWork, inc, hasChaptersField)
+			diffs := diffSnapshotWorks(localWork, inc, hasChaptersField, hasReleaseStatusField)
 			if len(diffs) == 0 {
 				res.Unchanged++
 				continue
@@ -306,6 +308,18 @@ func ApplyMerge(
 					localWork.Source != nil && localWork.Source.Chapters != nil {
 					v := *localWork.Source.Chapters
 					prepared.Source.Chapters = &v
+				}
+			}
+			// File sao lưu cũ (schema < 7) không có cột release_status: giữ nguyên tình trạng phát hành đang có ở máy local.
+			if !hasReleaseStatusField {
+				if prepared.ReleaseStatus == nil && localWork.ReleaseStatus != nil {
+					v := *localWork.ReleaseStatus
+					prepared.ReleaseStatus = &v
+				}
+				if prepared.Source != nil && prepared.Source.ReleaseStatus == nil &&
+					localWork.Source != nil && localWork.Source.ReleaseStatus != nil {
+					v := *localWork.Source.ReleaseStatus
+					prepared.Source.ReleaseStatus = &v
 				}
 			}
 			// Khi gộp từ JSON (không có ảnh) mà bản local đã có ảnh, giữ lại tên ảnh cũ của local để không mất ảnh offline!
@@ -623,7 +637,7 @@ func compareTimestamps(localISO, incomingISO string) string {
 	return "equal"
 }
 
-func diffSnapshotWorks(a, b SnapshotWork, compareChapters bool) []string {
+func diffSnapshotWorks(a, b SnapshotWork, compareChapters, compareReleaseStatus bool) []string {
 	diffs := []string{}
 	if a.Category != b.Category {
 		diffs = append(diffs, "Mục")
@@ -633,6 +647,9 @@ func diffSnapshotWorks(a, b SnapshotWork, compareChapters bool) []string {
 	}
 	if a.Status != b.Status {
 		diffs = append(diffs, "Trạng thái")
+	}
+	if compareReleaseStatus && a.EffectiveReleaseStatus() != b.EffectiveReleaseStatus() {
+		diffs = append(diffs, "Tình trạng phát hành")
 	}
 	if a.EffectiveTitle() != b.EffectiveTitle() {
 		diffs = append(diffs, "Tên")
@@ -881,7 +898,7 @@ func insertSnapshotWorkTx(tx *sql.Tx, w SnapshotWork, targetUUID string) error {
 		updatedAt = now
 	}
 
-	var titleVal, titleSearchVal, yearVal, descVal, coverVal, totalVal, chaptersVal, unitVal any
+	var titleVal, titleSearchVal, yearVal, descVal, coverVal, totalVal, chaptersVal, unitVal, releaseStatusVal any
 	if w.Title != nil {
 		titleVal = *w.Title
 		titleSearchVal = db.NormalizeSearch(*w.Title)
@@ -904,6 +921,11 @@ func insertSnapshotWorkTx(tx *sql.Tx, w SnapshotWork, targetUUID string) error {
 	if w.Unit != nil && *w.Unit != "" {
 		unitVal = *w.Unit
 	}
+	if w.Category != "game" && w.ReleaseStatus != nil {
+		if norm, err := db.NormalizeReleaseStatus(*w.ReleaseStatus); err == nil {
+			releaseStatusVal = norm
+		}
+	}
 
 	tagsLocked := 0
 	if w.TagsLocked {
@@ -917,12 +939,12 @@ func insertSnapshotWorkTx(tx *sql.Tx, w SnapshotWork, targetUUID string) error {
 	if _, err := tx.Exec(`
 		INSERT INTO works (
 			uuid, category, status, title, title_search, year, description,
-			cover_file, total, chapters, unit, progress, notes, tags_locked, creators_locked,
+			cover_file, total, chapters, unit, release_status, progress, notes, tags_locked, creators_locked,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		targetUUID, w.Category, w.Status, titleVal, titleSearchVal, yearVal, descVal,
-		coverVal, totalVal, chaptersVal, unitVal, w.Progress, w.Notes, tagsLocked, creatorsLocked,
+		coverVal, totalVal, chaptersVal, unitVal, releaseStatusVal, w.Progress, w.Notes, tagsLocked, creatorsLocked,
 		createdAt, updatedAt,
 	); err != nil {
 		return err
@@ -939,7 +961,7 @@ func replaceSnapshotWorkTx(tx *sql.Tx, w SnapshotWork, targetUUID string) error 
 		updatedAt = now
 	}
 
-	var titleVal, titleSearchVal, yearVal, descVal, coverVal, totalVal, chaptersVal, unitVal any
+	var titleVal, titleSearchVal, yearVal, descVal, coverVal, totalVal, chaptersVal, unitVal, releaseStatusVal any
 	if w.Title != nil {
 		titleVal = *w.Title
 		titleSearchVal = db.NormalizeSearch(*w.Title)
@@ -961,6 +983,11 @@ func replaceSnapshotWorkTx(tx *sql.Tx, w SnapshotWork, targetUUID string) error 
 	}
 	if w.Unit != nil && *w.Unit != "" {
 		unitVal = *w.Unit
+	}
+	if w.Category != "game" && w.ReleaseStatus != nil {
+		if norm, err := db.NormalizeReleaseStatus(*w.ReleaseStatus); err == nil {
+			releaseStatusVal = norm
+		}
 	}
 
 	tagsLocked := 0
@@ -984,6 +1011,7 @@ func replaceSnapshotWorkTx(tx *sql.Tx, w SnapshotWork, targetUUID string) error 
 		    total = ?,
 		    chapters = ?,
 		    unit = ?,
+		    release_status = ?,
 		    progress = ?,
 		    notes = ?,
 		    tags_locked = ?,
@@ -992,7 +1020,7 @@ func replaceSnapshotWorkTx(tx *sql.Tx, w SnapshotWork, targetUUID string) error 
 		WHERE uuid = ?
 	`,
 		w.Category, w.Status, titleVal, titleSearchVal, yearVal, descVal,
-		coverVal, totalVal, chaptersVal, unitVal, w.Progress, w.Notes, tagsLocked, creatorsLocked,
+		coverVal, totalVal, chaptersVal, unitVal, releaseStatusVal, w.Progress, w.Notes, tagsLocked, creatorsLocked,
 		updatedAt, targetUUID,
 	); err != nil {
 		return err
@@ -1023,7 +1051,7 @@ func insertSnapshotChildrenTx(tx *sql.Tx, w SnapshotWork, targetUUID string) err
 	// 1. work_sources
 	if w.Source != nil && strings.TrimSpace(w.Source.Source) != "" && strings.TrimSpace(w.Source.SourceID) != "" {
 		s := w.Source
-		var sTitle, sTitleSearch, sYear, sDesc, sCoverFile, sCoverURL, sTotal, sChapters, sUnit, sSiteURL, sRaw any
+		var sTitle, sTitleSearch, sYear, sDesc, sCoverFile, sCoverURL, sTotal, sChapters, sUnit, sReleaseStatus, sSiteURL, sRaw any
 		if s.Title != nil {
 			sTitle = *s.Title
 			sTitleSearch = db.NormalizeSearch(*s.Title)
@@ -1049,6 +1077,11 @@ func insertSnapshotChildrenTx(tx *sql.Tx, w SnapshotWork, targetUUID string) err
 		if s.Unit != nil && *s.Unit != "" {
 			sUnit = *s.Unit
 		}
+		if w.Category != "game" && s.ReleaseStatus != nil {
+			if norm, err := db.NormalizeReleaseStatus(*s.ReleaseStatus); err == nil && norm != "" {
+				sReleaseStatus = norm
+			}
+		}
 		if s.SiteURL != nil {
 			sSiteURL = *s.SiteURL
 		}
@@ -1066,12 +1099,12 @@ func insertSnapshotChildrenTx(tx *sql.Tx, w SnapshotWork, targetUUID string) err
 		if _, err := tx.Exec(`
 			INSERT INTO work_sources (
 				work_uuid, source, source_type, source_id, title, title_search,
-				year, description, cover_file, cover_url, total, chapters, unit,
+				year, description, cover_file, cover_url, total, chapters, unit, release_status,
 				site_url, raw_json, synced_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`,
 			targetUUID, strings.TrimSpace(s.Source), srcType, strings.TrimSpace(s.SourceID), sTitle, sTitleSearch,
-			sYear, sDesc, sCoverFile, sCoverURL, sTotal, sChapters, sUnit,
+			sYear, sDesc, sCoverFile, sCoverURL, sTotal, sChapters, sUnit, sReleaseStatus,
 			sSiteURL, sRaw, syncedAt,
 		); err != nil {
 			return err

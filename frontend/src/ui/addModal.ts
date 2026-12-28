@@ -5,6 +5,8 @@ import {
   creatorLabel,
   formatTotalLabel,
   MANUAL_GAME_PLATFORMS,
+  RELEASE_STATUS_OPTIONS,
+  ReleaseStatus,
   SearchSourceItem,
   sourceLabel,
   STATUS_IDS,
@@ -302,6 +304,21 @@ export function openAddWorkModal(opts: AddModalOptions): void {
 
   rowMeta.append(statusGroup, yearGroup, totalGroup, chapGroup);
 
+  const relStatusGroup = el("div", "field");
+  const relStatusLabelEl = el("label", "field-label", "Tình trạng phát hành");
+  relStatusLabelEl.htmlFor = "mv-add-release-status";
+  const relStatusSelect = el("select", "select");
+  relStatusSelect.id = "mv-add-release-status";
+  const rsEmptyOpt = el("option", undefined, "— (Để trống)");
+  rsEmptyOpt.value = "";
+  relStatusSelect.append(rsEmptyOpt);
+  for (const rs of RELEASE_STATUS_OPTIONS) {
+    const opt = el("option", undefined, rs.label);
+    opt.value = rs.id;
+    relStatusSelect.append(opt);
+  }
+  relStatusGroup.append(relStatusLabelEl, relStatusSelect);
+
   const creatorGroup = el("div", "field");
   const creatorLabelEl = el("label", "field-label");
   creatorLabelEl.htmlFor = "mv-add-creators";
@@ -358,6 +375,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
   fieldsCol.append(
     titleGroup,
     rowMeta,
+    relStatusGroup,
     creatorGroup,
     platGroup,
     aliasGroup,
@@ -790,6 +808,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
     const showChap = cat === "manga" || cat === "novel";
     totalGroup.hidden = !cfg.showTotal;
     chapGroup.hidden = !showChap;
+    relStatusGroup.hidden = cat === "game";
     rowMeta.classList.toggle("has-total", cfg.showTotal && !showChap);
     rowMeta.classList.toggle("has-vol-chap", showChap);
     if (cfg.showTotal) totalLabelEl.textContent = cfg.totalLabel;
@@ -851,6 +870,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
       yearInput.value.trim() !== "" ||
       totalInput.value.trim() !== "" ||
       chapInput.value.trim() !== "" ||
+      (selectedCategory !== "game" && relStatusSelect.value !== "") ||
       creatorInput.value.trim() !== "" ||
       aliasInput.value.trim() !== "" ||
       descInput.value.trim() !== "" ||
@@ -1100,6 +1120,7 @@ export function openAddWorkModal(opts: AddModalOptions): void {
         year,
         total,
         chapters,
+        releaseStatus: selectedCategory === "game" ? "" : (relStatusSelect.value as ReleaseStatus | ""),
         description: descInput.value.trim(),
         coverDataUrl,
         aliases,

@@ -1145,6 +1145,7 @@ func TestMergePreservesLockedSourceTagsCaseInsensitivePlatformsAndChecksSourceCo
 		SnapshotWork{Category: "manga", Status: "active", Title: strPtr("X"), Source: &SnapshotSource{Source: "anilist", SourceID: "1"}},
 		SnapshotWork{Category: "novel", Status: "active", Title: strPtr("X"), Source: &SnapshotSource{Source: "ranobedb", SourceID: "2"}},
 		true,
+		true,
 	)
 	hasCat, hasSrc := false, false
 	for _, x := range d {

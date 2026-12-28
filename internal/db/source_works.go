@@ -41,6 +41,7 @@ type CreateFromSourceInput struct {
 	Total           *int
 	Chapters        *int
 	Unit            string
+	ReleaseStatus   string
 	Aliases         []string
 	Tags            []string
 	Creators        []string
@@ -95,7 +96,7 @@ func (s *Store) CreateWorkFromSource(in CreateFromSourceInput) (WorkDetail, erro
 	}
 	titleSearch := NormalizeSearch(title)
 
-	var yearVal, totalVal, chaptersVal, unitVal, coverFileVal any
+	var yearVal, totalVal, chaptersVal, unitVal, releaseStatusVal, coverFileVal any
 	if in.Year != nil {
 		yearVal = *in.Year
 	}
@@ -107,6 +108,11 @@ func (s *Store) CreateWorkFromSource(in CreateFromSourceInput) (WorkDetail, erro
 	}
 	if strings.TrimSpace(in.Unit) != "" {
 		unitVal = strings.TrimSpace(in.Unit)
+	}
+	if in.Category != "game" {
+		if rs, err := NormalizeReleaseStatus(in.ReleaseStatus); err == nil && rs != "" {
+			releaseStatusVal = rs
+		}
 	}
 	if strings.TrimSpace(in.CoverFile) != "" {
 		coverFileVal = strings.TrimSpace(in.CoverFile)
@@ -133,13 +139,13 @@ func (s *Store) CreateWorkFromSource(in CreateFromSourceInput) (WorkDetail, erro
 		INSERT INTO work_sources (
 			work_uuid, source, source_type, source_id,
 			title, title_search, year, description,
-			cover_file, cover_url, total, chapters, unit,
+			cover_file, cover_url, total, chapters, unit, release_status,
 			site_url, raw_json, synced_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		id, sourceName, sourceType, sourceID,
 		title, titleSearch, yearVal, strings.TrimSpace(in.Description),
-		coverFileVal, strings.TrimSpace(in.CoverURL), totalVal, chaptersVal, unitVal,
+		coverFileVal, strings.TrimSpace(in.CoverURL), totalVal, chaptersVal, unitVal, releaseStatusVal,
 		strings.TrimSpace(in.SiteURL), in.RawJSON, now,
 	); err != nil {
 		return WorkDetail{}, fmt.Errorf("không thể lưu dữ liệu gốc từ nguồn: %w", err)
@@ -400,10 +406,11 @@ type AttachSourceInput struct {
 	CoverFile  string // file ảnh mới tải về data/covers/
 	CoverURL   string
 	SiteURL    string
-	Total      *int
-	Chapters   *int
-	Unit       string
-	Aliases    []string
+	Total         *int
+	Chapters      *int
+	Unit          string
+	ReleaseStatus string
+	Aliases       []string
 	Tags       []string
 	Creators   []string
 	Platforms  []string
@@ -475,7 +482,7 @@ func (s *Store) AttachSourceToWork(in AttachSourceInput) (WorkDetail, []string, 
 		srcTitle = "Không rõ tên"
 	}
 
-	var srcYear, srcTotal, srcUnit, srcCoverFile any
+	var srcYear, srcTotal, srcUnit, srcReleaseStatus, srcCoverFile any
 	if in.Year != nil {
 		srcYear = *in.Year
 	}
@@ -489,12 +496,17 @@ func (s *Store) AttachSourceToWork(in AttachSourceInput) (WorkDetail, []string, 
 	if u := strings.TrimSpace(in.Unit); u != "" {
 		srcUnit = u
 	}
+	if current.Category != "game" {
+		if rs, err := NormalizeReleaseStatus(in.ReleaseStatus); err == nil && rs != "" {
+			srcReleaseStatus = rs
+		}
+	}
 	if cf := strings.TrimSpace(in.CoverFile); cf != "" {
 		srcCoverFile = cf
 	}
 
 	// Tính giá trị lưu ở bảng works (NULL = mở khóa để lấy từ nguồn; có giá trị = giữ bản hiện tại).
-	var wTitle, wTitleSearch, wYear, wDesc, wCover, wTotal, wChapters, wUnit any
+	var wTitle, wTitleSearch, wYear, wDesc, wCover, wTotal, wChapters, wUnit, wReleaseStatus any
 	if keep["title"] {
 		wTitle = current.Title
 		wTitleSearch = NormalizeSearch(current.Title)
@@ -545,6 +557,9 @@ func (s *Store) AttachSourceToWork(in AttachSourceInput) (WorkDetail, []string, 
 	if keep["chapters"] && current.Chapters != nil {
 		wChapters = *current.Chapters
 	}
+	if current.Category != "game" && keep["release_status"] {
+		wReleaseStatus = current.ReleaseStatus
+	}
 
 	tagsLocked := 0
 	if keep["tags"] {
@@ -568,9 +583,9 @@ func (s *Store) AttachSourceToWork(in AttachSourceInput) (WorkDetail, []string, 
 		INSERT INTO work_sources (
 			work_uuid, source, source_type, source_id,
 			title, title_search, year, description,
-			cover_file, cover_url, total, chapters, unit,
+			cover_file, cover_url, total, chapters, unit, release_status,
 			site_url, raw_json, synced_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(work_uuid) DO UPDATE SET
 			source = excluded.source,
 			source_type = excluded.source_type,
@@ -584,13 +599,14 @@ func (s *Store) AttachSourceToWork(in AttachSourceInput) (WorkDetail, []string, 
 			total = excluded.total,
 			chapters = excluded.chapters,
 			unit = excluded.unit,
+			release_status = excluded.release_status,
 			site_url = excluded.site_url,
 			raw_json = excluded.raw_json,
 			synced_at = excluded.synced_at
 	`,
 		in.WorkUUID, sourceName, sourceType, sourceID,
 		srcTitle, NormalizeSearch(srcTitle), srcYear, strings.TrimSpace(in.Description),
-		srcCoverFile, strings.TrimSpace(in.CoverURL), srcTotal, srcChapters, srcUnit,
+		srcCoverFile, strings.TrimSpace(in.CoverURL), srcTotal, srcChapters, srcUnit, srcReleaseStatus,
 		strings.TrimSpace(in.SiteURL), in.RawJSON, now,
 	); err != nil {
 		return WorkDetail{}, nil, fmt.Errorf("không thể lưu thông tin nguồn: %w", err)
@@ -607,11 +623,12 @@ func (s *Store) AttachSourceToWork(in AttachSourceInput) (WorkDetail, []string, 
 		    total = ?,
 		    chapters = ?,
 		    unit = ?,
+		    release_status = ?,
 		    tags_locked = ?,
 		    creators_locked = ?,
 		    updated_at = ?
 		WHERE uuid = ?
-	`, wTitle, wTitleSearch, wYear, wDesc, wCover, wTotal, wChapters, wUnit, tagsLocked, creatorsLocked, now, in.WorkUUID); err != nil {
+	`, wTitle, wTitleSearch, wYear, wDesc, wCover, wTotal, wChapters, wUnit, wReleaseStatus, tagsLocked, creatorsLocked, now, in.WorkUUID); err != nil {
 		return WorkDetail{}, nil, fmt.Errorf("không thể cập nhật trường của tác phẩm: %w", err)
 	}
 

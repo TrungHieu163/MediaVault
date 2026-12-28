@@ -5,7 +5,7 @@ Cấu hình kết nối mỗi lần mở:
 - `PRAGMA foreign_keys = ON;`
 - `PRAGMA journal_mode = WAL;`
 - `PRAGMA busy_timeout = 5000;`
-- Quản lý phiên bản schema bằng `PRAGMA user_version` (hiện tại = `6`). Trước khi chạy migration luôn sao lưu `library.db` vào `data/backups/`.
+- Quản lý phiên bản schema bằng `PRAGMA user_version` (hiện tại = `7`). Trước khi chạy migration luôn sao lưu `library.db` vào `data/backups/`.
 - Toàn bộ mốc thời gian lưu dạng ISO 8601 UTC (ví dụ `2026-12-22T15:30:00Z`).
 
 ---
@@ -40,6 +40,7 @@ CREATE TABLE works (
   total        INTEGER,              -- tổng tập (Anime) hoặc tổng vol (Manga/Novel), NULL = lấy từ nguồn
   chapters     INTEGER,              -- tổng số chap tách riêng cho Manga/Novel (schema v3), NULL = lấy từ nguồn
   unit         TEXT CHECK (unit IS NULL OR unit IN ('episode','volume','chapter')),
+  release_status TEXT CHECK (release_status IS NULL OR release_status IN ('','releasing','finished','upcoming','hiatus','cancelled')), -- tình trạng phát hành tác phẩm (schema v7, chỉ Anime/Manga/Novel), NULL = lấy từ nguồn
   progress     INTEGER NOT NULL DEFAULT 0,
   notes        TEXT NOT NULL DEFAULT '',
   tags_locked  INTEGER NOT NULL DEFAULT 0,
@@ -61,6 +62,7 @@ CREATE TABLE work_sources (
   total        INTEGER,
   chapters     INTEGER,              -- tổng số chap từ nguồn (schema v3)
   unit         TEXT CHECK (unit IS NULL OR unit IN ('episode','volume','chapter')),
+  release_status TEXT CHECK (release_status IS NULL OR release_status IN ('releasing','finished','upcoming','hiatus','cancelled')), -- tình trạng phát hành từ nguồn (schema v7)
   site_url     TEXT,                 -- link trang gốc (AniList / https://rawg.io/games/{slug})
   raw_json     TEXT,                 -- giữ nguyên phản hồi gốc để đối chiếu/dùng sau
   synced_at    TEXT NOT NULL,
@@ -187,6 +189,9 @@ CREATE INDEX idx_creators_search       ON creators(search);
 **Migration v6:**
 - Mở rộng ràng buộc `work_tags.origin` thành `CHECK (origin IN ('source','user','locked_source'))` để tách biệt hoàn toàn tag nguồn bị khóa và tag cá nhân người dùng.
 
+**Migration v7 (`add_release_status`):**
+- Thêm cột `release_status TEXT` vào `works` và `work_sources` để lưu tình trạng phát hành của tác phẩm (`releasing` = Đang ra, `finished` = Hoàn thành, `upcoming` = Sắp ra, `hiatus` = Tạm ngưng, `cancelled` = Đã hủy; chỉ áp dụng cho Anime, Manga, Novel, không áp dụng cho Game). Tham gia đầy đủ cơ chế khóa/hoàn tác (`COALESCE(works.release_status, work_sources.release_status)`), lọc `HasLockedFields`, `PreviewAttachSource`, sao lưu/khôi phục và gộp dữ liệu.
+
 **Đường mở rộng sau này (không làm ở bản này):**
 - Khi cần thêm chấm điểm: tạo bảng `ratings(work_uuid PRIMARY KEY REFERENCES works(uuid) ON DELETE CASCADE, score REAL, updated_at TEXT)` qua migration mới, không phải đụng cấu trúc các bảng cũ.
 
@@ -216,7 +221,7 @@ MediaVault/
 │   ├── paths/               # tính đường dẫn data/ theo vị trí file .exe, khóa pre-launch single instance, replace nguyên tử
 │   ├── config/              # đọc/ghi data/config.json (RAWG API key, theme, màu nhấn, auto-backup)
 │   ├── covers/              # kiểm tra/tối ưu ảnh bìa (resize, nén JPEG, chặn decompression bomb)
-│   ├── db/                  # mở SQLite, migration (PRAGMA user_version v6 + tự backup), truy vấn + unit test
+│   ├── db/                  # mở SQLite, migration (PRAGMA user_version v7 + tự backup), truy vấn + unit test
 │   ├── sources/             # source.go (interface chung), anilist.go, ranobedb.go, rawg.go, cover.go (chống SSRF)
 │   ├── backup/              # xuất/nhập ZIP (VACUUM INTO + manifest.json) & JSON, logic gộp + unit test
 │   └── update/              # kiểm tra GitHub Releases, xác thực SHA-256, đổi/rollback .exe an toàn

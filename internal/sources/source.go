@@ -109,6 +109,7 @@ type SearchItem struct {
 	Total           *int     `json:"total"`
 	Unit            string   `json:"unit"`
 	Format          string   `json:"format"`
+	ReleaseStatus   string   `json:"releaseStatus,omitempty"`
 	Platforms       []string `json:"platforms"`
 	AniListID       string   `json:"anilistId,omitempty"`
 	AlreadyInDB     bool     `json:"alreadyInDb"`
@@ -143,10 +144,11 @@ type WorkData struct {
 	Description string
 	CoverURL    string
 	SiteURL     string
-	Total       *int
-	Chapters    *int
-	Unit        string
-	Aliases     []string
+	Total         *int
+	Chapters      *int
+	Unit          string
+	ReleaseStatus string
+	Aliases       []string
 	Tags        []string
 	Creators    []string
 	Platforms   []string

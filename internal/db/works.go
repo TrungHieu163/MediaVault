@@ -51,10 +51,11 @@ type WorkDetail struct {
 	Year             *int           `json:"year"`
 	Description      string         `json:"description"`
 	CoverFile        string         `json:"coverFile"`
-	Total            *int           `json:"total"`
-	Chapters         *int           `json:"chapters"`
-	Unit             string         `json:"unit"`
-	Progress         int            `json:"progress"`
+	Total             *int               `json:"total"`
+	Chapters          *int               `json:"chapters"`
+	Unit              string             `json:"unit"`
+	ReleaseStatus     string             `json:"releaseStatus"`
+	Progress          int                `json:"progress"`
 	Notes            string         `json:"notes"`
 	Source           string         `json:"source"`
 	SourceID         string         `json:"sourceId"`
@@ -90,10 +91,11 @@ type CreateManualWorkInput struct {
 	Status      string   `json:"status"`
 	Title       string   `json:"title"`
 	Year        *int     `json:"year"`
-	Total       *int     `json:"total"`
-	Chapters    *int     `json:"chapters"`
-	Unit        string   `json:"unit"` // "episode" | "volume" | "chapter" (rỗng -> mặc định theo mục)
-	Description string   `json:"description"`
+	Total         *int     `json:"total"`
+	Chapters      *int     `json:"chapters"`
+	Unit          string   `json:"unit"` // "episode" | "volume" | "chapter" (rỗng -> mặc định theo mục)
+	ReleaseStatus string   `json:"releaseStatus"`
+	Description   string   `json:"description"`
 	CoverFile   string   `json:"coverFile"`
 	Aliases     []string `json:"aliases"`
 	UserTags    []string `json:"userTags"`
@@ -113,6 +115,49 @@ var validStatuses = map[string]bool{
 	"completed": true,
 	"planned":   true,
 	"dropped":   true,
+}
+
+var validReleaseStatuses = map[string]bool{
+	"releasing": true,
+	"finished":  true,
+	"upcoming":  true,
+	"hiatus":    true,
+	"cancelled": true,
+}
+
+// IsValidReleaseStatus kiểm tra mã tình trạng phát hành có thuộc 5 giá trị hợp lệ hay không.
+func IsValidReleaseStatus(code string) bool {
+	return validReleaseStatuses[strings.ToLower(strings.TrimSpace(code))]
+}
+
+// NormalizeReleaseStatus chuẩn hóa mã tình trạng phát hành; chấp nhận chuỗi rỗng (chưa rõ / bỏ trống).
+func NormalizeReleaseStatus(raw string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return "", nil
+	}
+	if !validReleaseStatuses[s] {
+		return "", fmt.Errorf("tình trạng phát hành không hợp lệ: %q", raw)
+	}
+	return s, nil
+}
+
+// ReleaseStatusLabel trả về nhãn tiếng Việt cho tình trạng phát hành (trống nếu không có).
+func ReleaseStatusLabel(code string) string {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "releasing":
+		return "Đang ra"
+	case "finished":
+		return "Hoàn thành"
+	case "upcoming":
+		return "Sắp ra"
+	case "hiatus":
+		return "Tạm ngưng"
+	case "cancelled":
+		return "Đã hủy"
+	default:
+		return ""
+	}
 }
 
 // CreateManualWork thêm một tác phẩm nhập tay mới vào SQLite (chỉ bắt buộc Tên, Mục, Trạng thái).
@@ -136,6 +181,13 @@ func (s *Store) CreateManualWork(in CreateManualWorkInput) (WorkDetail, error) {
 	if in.Chapters != nil && *in.Chapters <= 0 {
 		return WorkDetail{}, fmt.Errorf("số chương phải lớn hơn 0")
 	}
+	releaseStatus, err := NormalizeReleaseStatus(in.ReleaseStatus)
+	if err != nil {
+		return WorkDetail{}, err
+	}
+	if in.Category == "game" {
+		releaseStatus = ""
+	}
 
 	id := strings.TrimSpace(in.UUID)
 	if id == "" {
@@ -156,6 +208,10 @@ func (s *Store) CreateManualWork(in CreateManualWorkInput) (WorkDetail, error) {
 	var yearVal any
 	if in.Year != nil {
 		yearVal = *in.Year
+	}
+	var releaseStatusVal any
+	if releaseStatus != "" {
+		releaseStatusVal = releaseStatus
 	}
 
 	// Đơn vị tiến độ mặc định theo từng mục (Game không dùng total/chapters/unit).
@@ -192,10 +248,10 @@ func (s *Store) CreateManualWork(in CreateManualWorkInput) (WorkDetail, error) {
 	_, err = tx.Exec(`
 		INSERT INTO works (
 			uuid, category, status, title, title_search,
-			year, description, cover_file, total, chapters, unit,
+			year, description, cover_file, total, chapters, unit, release_status,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, id, in.Category, in.Status, title, titleSearch, yearVal, descVal, coverVal, totalVal, chaptersVal, unitVal, now, now)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, id, in.Category, in.Status, title, titleSearch, yearVal, descVal, coverVal, totalVal, chaptersVal, unitVal, releaseStatusVal, now, now)
 	if err != nil {
 		return WorkDetail{}, fmt.Errorf("không thể lưu tác phẩm vào database: %w", err)
 	}
@@ -448,6 +504,7 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 			COALESCE(w.total, ws.total) AS eff_total,
 			COALESCE(w.chapters, ws.chapters) AS eff_chapters,
 			COALESCE(w.unit, ws.unit, '') AS eff_unit,
+			COALESCE(w.release_status, ws.release_status, '') AS eff_release_status,
 			w.progress,
 			w.notes,
 			w.tags_locked,
@@ -472,6 +529,7 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 		&total,
 		&chapters,
 		&d.Unit,
+		&d.ReleaseStatus,
 		&d.Progress,
 		&d.Notes,
 		&tagsLocked,
@@ -500,6 +558,9 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 	if chapters.Valid {
 		ch := int(chapters.Int64)
 		d.Chapters = &ch
+	}
+	if d.Category == "game" {
+		d.ReleaseStatus = ""
 	}
 
 	// Đọc danh sách tên phụ.

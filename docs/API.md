@@ -88,6 +88,7 @@ query ($q: String, $type: MediaType, $format: MediaFormat, $formatNot: MediaForm
 | `genres` + `tags[].name` | thể loại / tag | Lấy thẳng, không lọc spoiler; khử trùng không phân biệt hoa thường |
 | `studios(isMain: true)` (Anime) / `staff` vai trò `Story`, `Story & Art`, `Original Creator` (Manga/Novel) | Studio / Tác giả (`creators`) | Dùng để xem các tác phẩm cùng tác giả/studio |
 | `episodes` / `volumes` / `chapters` | tổng tiến độ | **Thường rỗng (`null`) với Manga/Novel đang ra** |
+| `status` | tình trạng phát hành (`release_status`) | `RELEASING` → Đang ra, `FINISHED` → Hoàn thành, `NOT_YET_RELEASED` → Sắp ra, `HIATUS` → Tạm ngưng, `CANCELLED` → Đã hủy; thiếu/khác để trống |
 | `relations.edges` | gợi ý nối Series | Lưu `node.id`, `node.type`, `relationType` |
 
 **Nhãn quan hệ nên giữ:**
@@ -182,6 +183,7 @@ query ($q: String, $type: MediaType, $format: MediaFormat, $formatNot: MediaForm
 | `tags[]` | thể loại / tag | Chuẩn hóa viết hoa chữ đầu |
 | `child_series[]` | gợi ý nối Series | Ánh xạ `prequel`, `sequel`, `side story`, `spin-off`, `parent story` |
 | `anilist_id` | đối chiếu trùng & đổi nguồn | Cảnh báo trùng khi bộ đã có từ AniList và đẩy đúng kết quả khớp lên #1 khi đổi nguồn |
+| `publication_status` | tình trạng phát hành (`release_status`) | `ongoing` → Đang ra, `completed` → Hoàn thành, `hiatus`/`stalled` → Tạm ngưng, `cancelled` → Đã hủy; `unknown`/trống để trống |
 | *(không có)* | `chapters` | RanobeDB là CSDL tập xuất bản, không lưu tổng số chương |
 
 ---

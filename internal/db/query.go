@@ -14,6 +14,7 @@ type ListWorksFilter struct {
 	ManualOnly      bool     `json:"manualOnly"`      // chỉ hiện tác phẩm chưa gắn nguồn
 	HasLockedFields bool     `json:"hasLockedFields"` // chỉ hiện tác phẩm có nguồn và có ít nhất 1 trường bị sửa đè (khóa)
 	MissingCover    bool     `json:"missingCover"`    // chỉ hiện tác phẩm chưa có ảnh bìa
+	ReleaseStatus   string   `json:"releaseStatus"`   // "" | "releasing" | "finished" | "upcoming" | "hiatus" | "cancelled"
 	Year            *int     `json:"year"`
 	Platform        string   `json:"platform"` // hệ máy đã tick chơi (played = 1)
 	SeriesUUID      string   `json:"seriesUuid"`
@@ -224,6 +225,7 @@ func buildWorksWhereAndOrder(f ListWorksFilter) (string, []any, string, error) {
 				OR w.cover_file IS NOT NULL
 				OR w.total IS NOT NULL
 				OR w.chapters IS NOT NULL
+				OR w.release_status IS NOT NULL
 				OR w.tags_locked = 1
 				OR w.creators_locked = 1
 			)
@@ -232,6 +234,14 @@ func buildWorksWhereAndOrder(f ListWorksFilter) (string, []any, string, error) {
 
 	if f.MissingCover {
 		where = append(where, `COALESCE(w.cover_file, ws.cover_file, '') = ''`)
+	}
+
+	if rs := strings.TrimSpace(f.ReleaseStatus); rs != "" && rs != "all" {
+		if !validReleaseStatuses[rs] {
+			return "", nil, "", fmt.Errorf("tình trạng phát hành không hợp lệ: %q", f.ReleaseStatus)
+		}
+		where = append(where, "w.category != 'game' AND COALESCE(w.release_status, ws.release_status, '') = ?")
+		args = append(args, rs)
 	}
 
 	if f.Year != nil && *f.Year > 0 {

@@ -75,6 +75,7 @@ query ($q: String, $type: MediaType, $format: MediaFormat, $formatNot: MediaForm
       id
       type
       format
+      status
       siteUrl
       title { romaji english native }
       startDate { year }
@@ -225,9 +226,10 @@ func aniListMediaToSearchItem(category string, m aniListMedia) SearchItem {
 		Year:        m.StartDate.Year,
 		CoverURL:    cover,
 		SiteURL:     strings.TrimSpace(m.SiteURL),
-		Total:       total,
-		Unit:        unit,
-		Format:      m.Format,
+		Total:         total,
+		Unit:          unit,
+		Format:        m.Format,
+		ReleaseStatus: mapAniListStatus(m.Status),
 	}
 }
 
@@ -440,10 +442,11 @@ func (a *AniListAdapter) GetDetail(ctx context.Context, category, sourceID strin
 		Description: StripHTML(m.Description),
 		CoverURL:    cover,
 		SiteURL:     strings.TrimSpace(m.SiteURL),
-		Total:       total,
-		Chapters:    chapters,
-		Unit:        unit,
-		Aliases:     aliases,
+		Total:         total,
+		Chapters:      chapters,
+		Unit:          unit,
+		ReleaseStatus: mapAniListStatus(m.Status),
+		Aliases:       aliases,
 		Tags:        tags,
 		Creators:    creators,
 		Relations:   relations,
@@ -643,6 +646,23 @@ func mapAniListNodeCategory(mediaType, format string) string {
 			return "novel"
 		}
 		return "manga"
+	default:
+		return ""
+	}
+}
+
+func mapAniListStatus(raw string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "RELEASING":
+		return "releasing"
+	case "FINISHED":
+		return "finished"
+	case "NOT_YET_RELEASED":
+		return "upcoming"
+	case "HIATUS":
+		return "hiatus"
+	case "CANCELLED":
+		return "cancelled"
 	default:
 		return ""
 	}

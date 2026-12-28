@@ -4,6 +4,8 @@ import {
   coverUrl,
   creatorLabel,
   MANUAL_GAME_PLATFORMS,
+  RELEASE_STATUS_OPTIONS,
+  ReleaseStatus,
   STATUS_IDS,
   statusLabel,
   WorkDetail,
@@ -207,6 +209,25 @@ export function openEditModal(opts: EditModalOptions): void {
 
   rowMeta.append(statusGroup, yearGroup, totalGroup, chapGroup);
 
+  // 2b. Tình trạng phát hành (chỉ Anime, Manga, Novel — tách khỏi trạng thái xem/đọc)
+  const relStatusGroup = el("div", "field");
+  relStatusGroup.hidden = cat === "game";
+  const relStatusSelect = el("select", "select");
+  relStatusSelect.id = "mv-edit-release-status";
+  const rsEmptyOpt = el("option", undefined, "— (Để trống)");
+  rsEmptyOpt.value = "";
+  relStatusSelect.append(rsEmptyOpt);
+  for (const rs of RELEASE_STATUS_OPTIONS) {
+    const opt = el("option", undefined, rs.label);
+    opt.value = rs.id;
+    if (rs.id === work.releaseStatus) opt.selected = true;
+    relStatusSelect.append(opt);
+  }
+  relStatusGroup.append(
+    createFieldLabel("Tình trạng phát hành", "release_status", "mv-edit-release-status"),
+    relStatusSelect
+  );
+
   // 3. Studio / Tác giả
   const creatorGroup = el("div", "field");
   const creatorInput = el("input", "input");
@@ -287,6 +308,7 @@ export function openEditModal(opts: EditModalOptions): void {
   fieldsCol.append(
     titleGroup,
     rowMeta,
+    relStatusGroup,
     creatorGroup,
     platGroup,
     aliasGroup,
@@ -372,6 +394,7 @@ export function openEditModal(opts: EditModalOptions): void {
       year: yearInput.value,
       total: totalInput.value,
       chapters: chapInput.value,
+      releaseStatus: relStatusSelect.value,
       creators: creatorInput.value,
       aliases: aliasInput.value,
       desc: descInput.value,
@@ -513,6 +536,7 @@ export function openEditModal(opts: EditModalOptions): void {
         year,
         total,
         chapters,
+        releaseStatus: cat === "game" ? "" : (relStatusSelect.value as ReleaseStatus | ""),
         description: descInput.value.trim(),
         coverAction,
         coverDataUrl,

@@ -3,6 +3,7 @@ export type CategoryFilter = "all" | Category;
 
 export type WorkStatus = "active" | "completed" | "planned" | "dropped";
 export type StatusFilter = "all" | WorkStatus;
+export type ReleaseStatus = "releasing" | "finished" | "upcoming" | "hiatus" | "cancelled";
 export type ViewMode = "details" | "list" | "grid";
 export type ThemeMode = "dark" | "light";
 export type AccentColor = string;
@@ -87,6 +88,7 @@ export interface LockedFieldInfo {
     | "year"
     | "total"
     | "chapters"
+    | "release_status"
     | "description"
     | "cover"
     | "creators"
@@ -176,6 +178,7 @@ export interface WorkDetail {
   total: number | null;
   chapters: number | null;
   unit: string;
+  releaseStatus: ReleaseStatus | "";
   progress: number;
   notes: string;
   source: string;
@@ -209,6 +212,7 @@ export interface SearchSourceItem {
   total: number | null;
   unit: string;
   format: string;
+  releaseStatus?: ReleaseStatus | "";
   platforms: string[];
   anilistId?: string;
   alreadyInDb: boolean;
@@ -492,6 +496,7 @@ export interface ListWorksFilter {
   manualOnly: boolean;
   hasLockedFields: boolean;
   missingCover: boolean;
+  releaseStatus?: string;
   year: number | null;
   platform: string;
   seriesUuid: string;
@@ -529,6 +534,7 @@ export interface CreateManualRequest {
   total: number | null;
   chapters?: number | null;
   unit?: string;
+  releaseStatus?: ReleaseStatus | "";
   description: string;
   coverDataUrl: string;
   aliases: string[];
@@ -545,6 +551,7 @@ export interface UpdateWorkRequest {
   total: number | null;
   chapters?: number | null;
   unit?: string;
+  releaseStatus?: ReleaseStatus | "";
   description: string;
   coverAction: "keep" | "replace" | "clear";
   coverDataUrl: string;
@@ -562,6 +569,19 @@ export const CATEGORIES: { id: Category; label: string }[] = [
 ];
 
 export const STATUS_IDS: WorkStatus[] = ["active", "completed", "planned", "dropped"];
+
+export const RELEASE_STATUS_OPTIONS: { id: ReleaseStatus; label: string }[] = [
+  { id: "releasing", label: "Đang ra" },
+  { id: "finished", label: "Hoàn thành" },
+  { id: "upcoming", label: "Sắp ra" },
+  { id: "hiatus", label: "Tạm ngưng" },
+  { id: "cancelled", label: "Đã hủy" },
+];
+
+export function releaseStatusLabel(code?: string | null): string {
+  if (!code) return "";
+  return RELEASE_STATUS_OPTIONS.find((o) => o.id === code)?.label ?? "";
+}
 
 const STATUS_LABELS: Record<CategoryFilter, Record<WorkStatus, string>> = {
   all: {
@@ -742,6 +762,8 @@ export function lockedFieldLabel(field: string, cat: Category): string {
       return cat === "anime" ? "Số tập" : "Số vol";
     case "chapters":
       return "Số chap";
+    case "release_status":
+      return "Tình trạng phát hành";
     case "description":
       return cat === "game" ? "Mô tả" : "Tóm tắt";
     case "cover":

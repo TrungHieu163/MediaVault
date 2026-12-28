@@ -239,9 +239,10 @@ type rdbSeriesSearchItem struct {
 	TitleOrig  *string `json:"title_orig"`
 	Romaji     *string `json:"romaji"`
 	RomajiOrig *string `json:"romaji_orig"`
-	Lang       string  `json:"lang"`
-	OLang      string  `json:"olang"`
-	CStartDate int     `json:"c_start_date"`
+	Lang              string  `json:"lang"`
+	OLang             string  `json:"olang"`
+	PublicationStatus string  `json:"publication_status"`
+	CStartDate        int     `json:"c_start_date"`
 	CEndDate   int     `json:"c_end_date"`
 	CNumBooks  int     `json:"c_num_books"`
 	AniListID  *int    `json:"anilist_id"`
@@ -438,10 +439,11 @@ func (a *RanobeDBAdapter) searchItemFromSeries(s rdbSeriesSearchItem) SearchItem
 		Year:        year,
 		CoverURL:    coverURL,
 		SiteURL:     fmt.Sprintf("%s/series/%d", a.siteBaseURL(), s.ID),
-		Total:       total,
-		Unit:        unit,
-		Format:      "Light Novel",
-		AniListID:   aniListID,
+		Total:         total,
+		Unit:          unit,
+		Format:        "Light Novel",
+		ReleaseStatus: mapRanobeDBStatus(s.PublicationStatus),
+		AniListID:     aniListID,
 	}
 }
 
@@ -633,10 +635,11 @@ func (a *RanobeDBAdapter) buildWorkData(s rdbSeriesDetail, rawJSON string) WorkD
 		Description: desc,
 		CoverURL:    coverURL,
 		SiteURL:     fmt.Sprintf("%s/series/%d", a.siteBaseURL(), s.ID),
-		Total:       total,
-		Chapters:    nil, // RanobeDB không lưu tổng số chương
-		Unit:        unit,
-		Aliases:     aliases,
+		Total:         total,
+		Chapters:      nil, // RanobeDB không lưu tổng số chương
+		Unit:          unit,
+		ReleaseStatus: mapRanobeDBStatus(s.PublicationStatus),
+		Aliases:       aliases,
 		Tags:        tags,
 		Creators:    creators,
 		Parts:       parts,
@@ -860,6 +863,23 @@ func formatRanobeDBTag(raw string) string {
 		}
 	}
 	return strings.Join(words, " ")
+}
+
+func mapRanobeDBStatus(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "ongoing":
+		return "releasing"
+	case "completed":
+		return "finished"
+	case "hiatus", "stalled":
+		return "hiatus"
+	case "cancelled", "canceled":
+		return "cancelled"
+	case "upcoming", "not_yet_released":
+		return "upcoming"
+	default:
+		return ""
+	}
 }
 
 func mapRanobeDBRelation(relType string) string {

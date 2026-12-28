@@ -12,7 +12,7 @@ import (
 
 const (
 	// LatestSchemaVersion là phiên bản schema mới nhất mà bản app này hỗ trợ.
-	LatestSchemaVersion = 6
+	LatestSchemaVersion = 7
 	// MaxBackupFiles giới hạn số bản sao lưu an toàn (pre-restore, pre-delete, pre-migrate, pre-optimize)
 	// giữ lại trong data/backups/, tính chung cả nhóm.
 	MaxBackupFiles = 5
@@ -56,6 +56,11 @@ var defaultMigrations = []migrationStep{
 		version: 6,
 		name:    "work_tags_locked_source_origin",
 		sql:     schemaV6SQL,
+	},
+	{
+		version: 7,
+		name:    "add_release_status",
+		sql:     schemaV7SQL,
 	},
 }
 
@@ -245,6 +250,11 @@ FROM work_tags;
 
 DROP TABLE work_tags;
 ALTER TABLE work_tags_new RENAME TO work_tags;
+`
+
+const schemaV7SQL = `
+ALTER TABLE works ADD COLUMN release_status TEXT CHECK (release_status IS NULL OR release_status IN ('','releasing','finished','upcoming','hiatus','cancelled'));
+ALTER TABLE work_sources ADD COLUMN release_status TEXT CHECK (release_status IS NULL OR release_status IN ('releasing','finished','upcoming','hiatus','cancelled'));
 `
 
 func readUserVersion(sqlDB *sql.DB) (int, error) {

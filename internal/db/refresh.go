@@ -38,10 +38,11 @@ type RefreshSourceInput struct {
 	CoverFile   string // file mới tải (hoặc giữ nguyên file nguồn cũ nếu URL không đổi)
 	CoverURL    string
 	SiteURL     string
-	Total       *int
-	Chapters    *int
-	Unit        string
-	Aliases     []string
+	Total         *int
+	Chapters      *int
+	Unit          string
+	ReleaseStatus string
+	Aliases       []string
 	Tags        []string
 	Creators    []string
 	Platforms   []string
@@ -89,27 +90,27 @@ func truncatePreview(s string, maxRunes int) string {
 // listLockedFields kiểm tra tác phẩm có gắn nguồn đang khóa những trường nào và lấy bản xem trước gốc offline.
 func (s *Store) listLockedFields(workUUID, category string) ([]LockedFieldInfo, error) {
 	var (
-		wTitle, wDesc, wCover        sql.NullString
-		wYear, wTotal, wChapters     sql.NullInt64
-		tagsLocked, creatorsLocked   int
-		wsTitle, wsDesc, wsCover     sql.NullString
-		wsCoverURL                   sql.NullString
-		wsYear, wsTotal, wsChapters  sql.NullInt64
-		wsUnit                       sql.NullString
+		wTitle, wDesc, wCover, wReleaseStatus   sql.NullString
+		wYear, wTotal, wChapters                sql.NullInt64
+		tagsLocked, creatorsLocked              int
+		wsTitle, wsDesc, wsCover                sql.NullString
+		wsCoverURL                              sql.NullString
+		wsYear, wsTotal, wsChapters             sql.NullInt64
+		wsUnit, wsReleaseStatus                 sql.NullString
 	)
 
 	err := s.sqlDB.QueryRow(`
 		SELECT
-			w.title, w.year, w.description, w.cover_file, w.total, w.chapters,
+			w.title, w.year, w.description, w.cover_file, w.total, w.chapters, w.release_status,
 			w.tags_locked, w.creators_locked,
-			ws.title, ws.year, ws.description, ws.cover_file, ws.cover_url, ws.total, ws.chapters, ws.unit
+			ws.title, ws.year, ws.description, ws.cover_file, ws.cover_url, ws.total, ws.chapters, ws.unit, ws.release_status
 		FROM works w
 		JOIN work_sources ws ON ws.work_uuid = w.uuid
 		WHERE w.uuid = ?
 	`, workUUID).Scan(
-		&wTitle, &wYear, &wDesc, &wCover, &wTotal, &wChapters,
+		&wTitle, &wYear, &wDesc, &wCover, &wTotal, &wChapters, &wReleaseStatus,
 		&tagsLocked, &creatorsLocked,
-		&wsTitle, &wsYear, &wsDesc, &wsCover, &wsCoverURL, &wsTotal, &wsChapters, &wsUnit,
+		&wsTitle, &wsYear, &wsDesc, &wsCover, &wsCoverURL, &wsTotal, &wsChapters, &wsUnit, &wsReleaseStatus,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -164,6 +165,16 @@ func (s *Store) listLockedFields(workUUID, category string) ([]LockedFieldInfo, 
 		}
 		out = append(out, LockedFieldInfo{
 			Field:         "chapters",
+			SourcePreview: prev,
+		})
+	}
+	if wReleaseStatus.Valid && category != "game" {
+		prev := ReleaseStatusLabel(wsReleaseStatus.String)
+		if prev == "" {
+			prev = "Trống"
+		}
+		out = append(out, LockedFieldInfo{
+			Field:         "release_status",
 			SourcePreview: prev,
 		})
 	}
@@ -378,7 +389,7 @@ func (s *Store) RefreshWorkSource(in RefreshSourceInput) (WorkDetail, []string, 
 		srcTitle = "Không rõ tên"
 	}
 
-	var srcYear, srcTotal, srcChapters, srcUnit, srcCoverFile any
+	var srcYear, srcTotal, srcChapters, srcUnit, srcReleaseStatus, srcCoverFile any
 	if in.Year != nil {
 		srcYear = *in.Year
 	}
@@ -390,6 +401,11 @@ func (s *Store) RefreshWorkSource(in RefreshSourceInput) (WorkDetail, []string, 
 	}
 	if u := strings.TrimSpace(in.Unit); u != "" {
 		srcUnit = u
+	}
+	if category != "game" {
+		if rs, err := NormalizeReleaseStatus(in.ReleaseStatus); err == nil && rs != "" {
+			srcReleaseStatus = rs
+		}
 	}
 
 	// Nếu người dùng đã thay ảnh bìa riêng (works.cover_file có giá trị), không giữ file ảnh nguồn thừa trên ổ đĩa.
@@ -435,13 +451,14 @@ func (s *Store) RefreshWorkSource(in RefreshSourceInput) (WorkDetail, []string, 
 		    total = ?,
 		    chapters = ?,
 		    unit = ?,
+		    release_status = ?,
 		    site_url = ?,
 		    raw_json = ?,
 		    synced_at = ?
 		WHERE work_uuid = ?
 	`,
 		srcTitle, NormalizeSearch(srcTitle), srcYear, strings.TrimSpace(in.Description),
-		srcCoverFile, strings.TrimSpace(in.CoverURL), srcTotal, srcChapters, srcUnit,
+		srcCoverFile, strings.TrimSpace(in.CoverURL), srcTotal, srcChapters, srcUnit, srcReleaseStatus,
 		strings.TrimSpace(in.SiteURL), in.RawJSON, now, in.WorkUUID,
 	); err != nil {
 		return WorkDetail{}, nil, fmt.Errorf("không thể cập nhật dữ liệu gốc từ nguồn: %w", err)
@@ -847,6 +864,8 @@ func (s *Store) UnlockWorkField(workUUID, field string) (WorkDetail, []string, e
 		}
 	case "chapters":
 		_, err = tx.Exec(`UPDATE works SET chapters = NULL, updated_at = ? WHERE uuid = ?`, now, workUUID)
+	case "release_status":
+		_, err = tx.Exec(`UPDATE works SET release_status = NULL, updated_at = ? WHERE uuid = ?`, now, workUUID)
 	case "cover":
 		// Không bao giờ xóa ảnh riêng của người dùng nếu nguồn có ảnh (cover_url) nhưng chưa có file cục bộ thay thế.
 		if (!srcCover.Valid || strings.TrimSpace(srcCover.String) == "") &&

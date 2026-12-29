@@ -1054,6 +1054,7 @@ type SettingsInfo struct {
 	HasRawgKey             bool   `json:"hasRawgKey"`
 	Theme                  string `json:"theme"`
 	Accent                 string `json:"accent"`
+	UIFont                 string `json:"uiFont"`
 	AutoBackupEnabled      bool   `json:"autoBackupEnabled"`
 	AutoBackupDir          string `json:"autoBackupDir"`
 	EffectiveAutoBackupDir string `json:"effectiveAutoBackupDir"`
@@ -1112,6 +1113,7 @@ func (a *App) buildSettingsInfo(cfg config.Config) SettingsInfo {
 		HasRawgKey:             cfg.RawgAPIKey != "",
 		Theme:                  cfg.Theme,
 		Accent:                 cfg.Accent,
+		UIFont:                 cfg.UIFont,
 		AutoBackupEnabled:      cfg.AutoBackupEnabled,
 		AutoBackupDir:          cfg.AutoBackupDir,
 		EffectiveAutoBackupDir: effDir,
@@ -1175,6 +1177,27 @@ func (a *App) SaveAppearance(theme, accent string) (SettingsInfo, error) {
 	}
 	cfg.Theme = t
 	cfg.Accent = ac
+	if err := config.Save(a.paths.ConfigPath, cfg); err != nil {
+		return SettingsInfo{}, err
+	}
+	return a.buildSettingsInfo(cfg), nil
+}
+
+// SaveUIFont lưu cài đặt font giao diện ("be_vietnam_pro" | "segoe_ui" | "custom:<FontName>") vào data/config.json.
+func (a *App) SaveUIFont(font string) (SettingsInfo, error) {
+	normFont, ok := config.NormalizeUIFont(font)
+	if !ok {
+		return SettingsInfo{}, fmt.Errorf("tên font giao diện không hợp lệ: %q", font)
+	}
+
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+
+	cfg, err := config.Load(a.paths.ConfigPath)
+	if err != nil {
+		return SettingsInfo{}, err
+	}
+	cfg.UIFont = normFont
 	if err := config.Save(a.paths.ConfigPath, cfg); err != nil {
 		return SettingsInfo{}, err
 	}

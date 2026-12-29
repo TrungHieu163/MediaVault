@@ -75,3 +75,46 @@ func TestNormalizeAccent(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeUIFontAndPersistence(t *testing.T) {
+	valid := map[string]string{
+		"":                         DefaultUIFont,
+		"  ":                       DefaultUIFont,
+		"be_vietnam_pro":           "be_vietnam_pro",
+		"SEGOE_UI":                 "segoe_ui",
+		"custom:  Inter  ":         "custom:Inter",
+		"CUSTOM:Noto Sans JP":      "custom:Noto Sans JP",
+	}
+	for in, want := range valid {
+		got, ok := NormalizeUIFont(in)
+		if !ok || got != want {
+			t.Errorf("NormalizeUIFont(%q) = (%q, %v), want (%q, true)", in, got, ok, want)
+		}
+	}
+	for _, bad := range []string{
+		"unknown",
+		"custom:",
+		"custom:   ",
+		`custom:Arial";color:red`,
+		"custom:Font{bad}",
+		"custom:Font\nLine2",
+	} {
+		if _, ok := NormalizeUIFont(bad); ok {
+			t.Errorf("NormalizeUIFont(%q) expected invalid", bad)
+		}
+	}
+
+	p := filepath.Join(t.TempDir(), "config.json")
+	cfg := Default()
+	cfg.UIFont = "custom:Inter"
+	if err := Save(p, cfg); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	got, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if got.UIFont != "custom:Inter" {
+		t.Fatalf("expected UIFont='custom:Inter', got %q", got.UIFont)
+	}
+}

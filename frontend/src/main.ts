@@ -1,3 +1,4 @@
+import "./styles/fonts.css";
 import "./styles/tokens.css";
 import "./styles/layout.css";
 import "./styles/components.css";
@@ -54,6 +55,7 @@ import {
 } from "./ui/contextMenu";
 import { createIcon, el, IconName } from "./ui/dom";
 import { openEditModal } from "./ui/editModal";
+import { applyUIFont, DEFAULT_UI_FONT } from "./ui/font";
 import {
   countActiveFilters,
   createEmptyFilterState,
@@ -176,12 +178,16 @@ function renderAutoBackupAlert(errorMsg: string, errorAt: string): void {
   openSettingsBtn.addEventListener("click", async () => {
     await flushPendingNotes();
     openSettingsModal({
+      initialTab: "backup",
       initialUpdate: availableUpdate,
       onSaved: (saved) => {
         renderAutoBackupAlert(saved.lastAutoBackupError, saved.lastAutoBackupErrorAt);
       },
       onAppearanceChange: (theme, accent) => {
         applyAppearance(theme, accent);
+      },
+      onFontChange: (uiFont) => {
+        applyUIFont(uiFont);
       },
       onUpdateChecked: (res) => {
         availableUpdate = res.updateAvailable ? res : null;
@@ -448,9 +454,13 @@ function buildShell(root: HTMLElement): void {
   updateNoticeBtnEl.addEventListener("click", () => {
     updateNoticeBtnEl.blur();
     openSettingsModal({
+      initialTab: "about",
       initialUpdate: availableUpdate,
       onAppearanceChange: (theme, accent) => {
         applyAppearance(theme, accent);
+      },
+      onFontChange: (uiFont) => {
+        applyUIFont(uiFont);
       },
       onUpdateChecked: (res) => {
         availableUpdate = res.updateAvailable ? res : null;
@@ -627,6 +637,9 @@ function buildShell(root: HTMLElement): void {
       },
       onAppearanceChange: (theme, accent) => {
         applyAppearance(theme, accent);
+      },
+      onFontChange: (uiFont) => {
+        applyUIFont(uiFont);
       },
       onUpdateChecked: (res) => {
         availableUpdate = res.updateAvailable ? res : null;
@@ -3197,13 +3210,15 @@ async function init(): Promise<void> {
   const root = document.getElementById("app");
   if (!root) return;
 
-  // Áp dụng nhanh theme/accent lưu tạm trước khi tải config.json để tránh chớp màu.
+  // Áp dụng nhanh theme/accent/font lưu tạm trước khi tải config.json để tránh chớp màu hoặc giật font.
   try {
     const cachedTheme = window.localStorage.getItem("mv_theme") === "light" ? "light" : "dark";
     const cachedAccent = normalizeAccentHex(window.localStorage.getItem("mv_accent"));
     applyAppearance(cachedTheme, cachedAccent);
+    applyUIFont(window.localStorage.getItem("mv_ui_font"));
   } catch {
     applyAppearance("dark", DEFAULT_ACCENT_HEX);
+    applyUIFont(DEFAULT_UI_FONT);
   }
 
   buildShell(root);
@@ -3234,6 +3249,7 @@ async function init(): Promise<void> {
       settings.theme === "light" ? "light" : "dark",
       normalizeAccentHex(settings.accent)
     );
+    applyUIFont(settings.uiFont);
     renderAutoBackupAlert(settings.lastAutoBackupError, settings.lastAutoBackupErrorAt);
   } catch {
     // Tiếp tục thử tải thư viện để báo lỗi rõ ràng nếu thiếu cầu nối Wails.

@@ -8,11 +8,16 @@ import {
 } from "../api/client";
 import { ACCENT_PRESETS, hexToRgb, normalizeAccentHex } from "./accent";
 import { createIcon, el } from "./dom";
+import { parseUIFont, sanitizeCustomFontName, UIFontMode } from "./font";
 import { isTopmostModal } from "./modalGuard";
+
+export type SettingsTabId = "appearance" | "sources" | "backup" | "about";
 
 export interface SettingsModalOptions {
   onSaved?: (info: SettingsInfo) => void;
   onAppearanceChange?: (theme: ThemeMode, accent: AccentColor) => void;
+  onFontChange?: (uiFont: string) => void;
+  initialTab?: SettingsTabId;
   initialUpdate?: UpdateCheckResult | null;
   onUpdateChecked?: (res: UpdateCheckResult) => void;
 }
@@ -31,75 +36,35 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
   closeBtn.append(createIcon("close", 14));
   header.append(closeBtn);
 
-  const form = el("form", "modal-form");
+  // === Thanh 4 tab ===
+  const tabDefs: { id: SettingsTabId; label: string }[] = [
+    { id: "appearance", label: "Giao diện" },
+    { id: "sources", label: "Nguồn dữ liệu" },
+    { id: "backup", label: "Sao lưu & Dữ liệu" },
+    { id: "about", label: "Cập nhật & Thông tin" },
+  ];
+
+  const tabsBar = el("div", "settings-tabs");
+  tabsBar.setAttribute("role", "tablist");
+  const tabBtns = new Map<SettingsTabId, HTMLButtonElement>();
+  const aboutTabDot = el("span", "settings-tab-dot");
+  aboutTabDot.hidden = !opts.initialUpdate?.updateAvailable;
+
   const body = el("div", "modal-body settings-body");
 
-  // === Mục RAWG API Key ===
-  const rawgSec = el("section", "settings-section");
-  rawgSec.append(el("h3", "panel-block-title", "Nguồn Game — RAWG API Key"));
-
-  const keyField = el("div", "field");
-  const keyLabel = el("label", "field-label", "RAWG API Key");
-  keyLabel.htmlFor = "mv-settings-rawg-key";
-
-  const keyRow = el("div", "key-input-row");
-  const keyInput = el("input", "input input-mono");
-  keyInput.id = "mv-settings-rawg-key";
-  keyInput.type = "password";
-  keyInput.placeholder = "Dán RAWG API key của bạn...";
-  keyInput.autocomplete = "off";
-
+  let updating = false;
+  let unsubUpdate: (() => void) | null = null;
   let keyDirty = false;
   let appearanceDirty = false;
-  keyInput.addEventListener("input", () => {
-    keyDirty = true;
-  });
+  let fontDirty = false;
 
-  let revealed = false;
-  const toggleBtn = el("button", "btn btn-ghost btn-sm");
-  toggleBtn.type = "button";
-  toggleBtn.title = "Hiện / Ẩn API key";
-  const syncToggleIcon = () => {
-    toggleBtn.replaceChildren(
-      createIcon(revealed ? "eyeOff" : "eye", 13),
-      el("span", undefined, revealed ? "Ẩn" : "Hiện")
-    );
-  };
-  syncToggleIcon();
-  toggleBtn.addEventListener("click", () => {
-    revealed = !revealed;
-    keyInput.type = revealed ? "text" : "password";
-    syncToggleIcon();
-  });
+  // =========================================================
+  // TAB 1: GIAO DIỆN (Chế độ Tối/Gradient, Màu nhấn, Font chữ)
+  // =========================================================
+  const appearancePanel = el("div", "settings-tab-panel");
 
-  const testBtn = el("button", "btn btn-ghost btn-sm", "Kiểm tra kết nối");
-  testBtn.type = "button";
-
-  keyRow.append(keyInput, toggleBtn, testBtn);
-  keyField.append(keyLabel, keyRow);
-
-  const guideLine = el("p", "settings-help");
-  guideLine.append(
-    document.createTextNode("Lấy API key miễn phí (20.000 lượt/tháng cho mục đích cá nhân) tại ")
-  );
-  const rawgLink = el("button", "source-origin-link", "rawg.io/apidocs");
-  rawgLink.type = "button";
-  rawgLink.addEventListener("click", () => {
-    void api.openExternalURL("https://rawg.io/apidocs").catch(() => {});
-  });
-  guideLine.append(
-    rawgLink,
-    document.createTextNode(". Key chỉ lưu cục bộ trong data/config.json, không đưa vào sao lưu ZIP.")
-  );
-
-  const testStatus = el("div", "settings-status");
-  testStatus.hidden = true;
-
-  rawgSec.append(keyField, guideLine, testStatus);
-
-  // === Mục Giao diện (Dark / Light & Màu nhấn RGB + bộ màu sẵn) ===
   const appearanceSec = el("section", "settings-section");
-  appearanceSec.append(el("h3", "panel-block-title", "Giao diện & Màu nhấn"));
+  appearanceSec.append(el("h3", "panel-block-title", "Chế độ hiển thị & Màu nhấn"));
 
   let selectedTheme: ThemeMode =
     document.documentElement.dataset.theme === "light" ? "light" : "dark";
@@ -134,7 +99,6 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
     presetGrid.append(btn);
   }
 
-  // Hàng chọn màu RGB tùy ý (bảng màu hệ thống + ô mã #RRGGBB + hiển thị RGB)
   const customRow = el("div", "accent-custom-row");
   const customLabel = el("label", "accent-custom-label");
   customLabel.htmlFor = "mv-settings-accent-color";
@@ -156,8 +120,62 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
 
   customRow.append(customLabel, colorInput, hexInput, rgbReadout);
   accentGroup.append(presetGrid, customRow);
-
   appearanceSec.append(themeGroup, accentGroup);
+
+  // === Mục Font chữ giao diện ===
+  const fontSec = el("section", "settings-section");
+  fontSec.append(el("h3", "panel-block-title", "Font chữ giao diện"));
+
+  const initialParsedFont = parseUIFont(document.documentElement.dataset.uiFont);
+  let selectedFontMode: UIFontMode = initialParsedFont.mode;
+  let customFontName = initialParsedFont.customName;
+
+  const fontOptsGrid = el("div", "font-options-grid");
+  const fontBeBtn = el("button", "appearance-btn");
+  fontBeBtn.type = "button";
+  fontBeBtn.textContent = "Be Vietnam Pro";
+  fontBeBtn.title = "Mặc định — đóng gói sẵn trong ứng dụng";
+
+  const fontSegoeBtn = el("button", "appearance-btn");
+  fontSegoeBtn.type = "button";
+  fontSegoeBtn.textContent = "Segoe UI";
+  fontSegoeBtn.title = "Font hệ thống Windows";
+
+  const fontCustomBtn = el("button", "appearance-btn");
+  fontCustomBtn.type = "button";
+  fontCustomBtn.textContent = "Tùy chọn trên máy...";
+  fontCustomBtn.title = "Nhập tên font đã cài trên máy của bạn";
+
+  fontOptsGrid.append(fontBeBtn, fontSegoeBtn, fontCustomBtn);
+
+  const fontCustomForm = el("form", "font-custom-row");
+  const fontCustomInput = el("input", "input");
+  fontCustomInput.type = "text";
+  fontCustomInput.placeholder = "Nhập tên font trên máy (vd: Inter, Noto Sans, Tahoma)...";
+  fontCustomInput.maxLength = 80;
+  fontCustomInput.value = customFontName;
+
+  const fontApplyBtn = el("button", "btn btn-primary btn-sm", "Áp dụng");
+  fontApplyBtn.type = "submit";
+  fontCustomForm.append(fontCustomInput, fontApplyBtn);
+
+  const fontHelp = el(
+    "p",
+    "settings-help",
+    "Mặc định dùng Be Vietnam Pro đóng gói sẵn (chạy hoàn toàn offline). Số liệu và mã luôn hiển thị bằng JetBrains Mono đóng gói sẵn."
+  );
+
+  const appearanceStatus = el("div", "settings-status");
+  appearanceStatus.hidden = true;
+
+  const setAppearanceStatus = (kind: "ok" | "error" | "info", msg: string) => {
+    appearanceStatus.className = `settings-status settings-status-${kind}`;
+    appearanceStatus.textContent = msg;
+    appearanceStatus.hidden = false;
+  };
+
+  fontSec.append(fontOptsGrid, fontCustomForm, fontHelp, appearanceStatus);
+  appearancePanel.append(appearanceSec, fontSec);
 
   const syncAppearanceBtns = () => {
     const normHex = normalizeAccentHex(selectedAccent);
@@ -173,10 +191,23 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
     const [r, g, b] = hexToRgb(normHex);
     rgbReadout.textContent = `RGB(${r}, ${g}, ${b})`;
   };
+
+  const syncFontBtns = () => {
+    fontBeBtn.classList.toggle("active", selectedFontMode === "be_vietnam_pro");
+    fontSegoeBtn.classList.toggle("active", selectedFontMode === "segoe_ui");
+    fontCustomBtn.classList.toggle("active", selectedFontMode === "custom");
+    fontCustomForm.hidden = selectedFontMode !== "custom";
+    if (document.activeElement !== fontCustomInput && customFontName) {
+      fontCustomInput.value = customFontName;
+    }
+  };
+
   syncAppearanceBtns();
+  syncFontBtns();
 
   const applyAndSaveAppearance = async (theme: ThemeMode, accent: AccentColor) => {
     appearanceDirty = true;
+    appearanceStatus.hidden = true;
     selectedTheme = theme;
     selectedAccent = normalizeAccentHex(accent);
     syncAppearanceBtns();
@@ -184,14 +215,40 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
     try {
       await api.saveAppearance(selectedTheme, selectedAccent);
     } catch (err) {
-      setStatus("error", err instanceof Error ? err.message : "Không lưu được giao diện.");
+      setAppearanceStatus(
+        "error",
+        err instanceof Error ? err.message : "Không lưu được cài đặt giao diện."
+      );
+    }
+  };
+
+  const applyAndSaveFont = async (rawFont: string, okMsg?: string) => {
+    fontDirty = true;
+    appearanceStatus.hidden = true;
+    const parsed = parseUIFont(rawFont);
+    selectedFontMode = parsed.mode;
+    if (parsed.mode === "custom") {
+      customFontName = parsed.customName;
+    }
+    syncFontBtns();
+    opts.onFontChange?.(parsed.rawValue);
+    try {
+      const saved = await api.saveUIFont(parsed.rawValue);
+      opts.onSaved?.(saved);
+      if (okMsg) {
+        setAppearanceStatus("ok", okMsg);
+      }
+    } catch (err) {
+      setAppearanceStatus(
+        "error",
+        err instanceof Error ? err.message : "Không lưu được cài đặt font chữ."
+      );
     }
   };
 
   darkBtn.addEventListener("click", () => void applyAndSaveAppearance("dark", selectedAccent));
   lightBtn.addEventListener("click", () => void applyAndSaveAppearance("light", selectedAccent));
 
-  // Kéo chọn màu trên bảng RGB: xem trước tức thì, thả chuột (change) mới ghi config.json.
   colorInput.addEventListener("input", () => {
     appearanceDirty = true;
     const hex = normalizeAccentHex(colorInput.value);
@@ -215,7 +272,178 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
     hexInput.value = normalizeAccentHex(selectedAccent);
   });
 
-  // === Mục Tự sao lưu khi đóng app ===
+  fontBeBtn.addEventListener("click", () => void applyAndSaveFont("be_vietnam_pro"));
+  fontSegoeBtn.addEventListener("click", () => void applyAndSaveFont("segoe_ui"));
+  fontCustomBtn.addEventListener("click", () => {
+    fontDirty = true;
+    selectedFontMode = "custom";
+    syncFontBtns();
+    fontCustomInput.focus();
+    fontCustomInput.select();
+  });
+
+  fontCustomForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const cleaned = sanitizeCustomFontName(fontCustomInput.value);
+    if (!cleaned) {
+      setAppearanceStatus(
+        "error",
+        "Vui lòng nhập tên font hợp lệ (không chứa ký tự đặc biệt như dấu ngoặc hoặc chấm phẩy)."
+      );
+      fontCustomInput.focus();
+      return;
+    }
+    fontCustomInput.value = cleaned;
+    void applyAndSaveFont(
+      `custom:${cleaned}`,
+      `Đã áp dụng font "${cleaned}" (nếu máy chưa cài font này, giao diện tự lùi về Be Vietnam Pro).`
+    );
+  });
+
+  // =========================================================
+  // TAB 2: NGUỒN DỮ LIỆU (RAWG API Key + Lưu key ngay trong tab)
+  // =========================================================
+  const sourcesPanel = el("div", "settings-tab-panel");
+
+  const rawgForm = el("form", "settings-section");
+  rawgForm.append(el("h3", "panel-block-title", "Nguồn Game — RAWG API Key"));
+
+  const keyField = el("div", "field");
+  const keyLabel = el("label", "field-label", "RAWG API Key");
+  keyLabel.htmlFor = "mv-settings-rawg-key";
+
+  const keyRow = el("div", "key-input-row");
+  const keyInput = el("input", "input input-mono");
+  keyInput.id = "mv-settings-rawg-key";
+  keyInput.type = "password";
+  keyInput.placeholder = "Dán RAWG API key của bạn...";
+  keyInput.autocomplete = "off";
+
+  keyInput.addEventListener("input", () => {
+    keyDirty = true;
+  });
+
+  let revealed = false;
+  const toggleBtn = el("button", "btn btn-ghost btn-sm");
+  toggleBtn.type = "button";
+  toggleBtn.title = "Hiện / Ẩn API key";
+  const syncToggleIcon = () => {
+    toggleBtn.replaceChildren(
+      createIcon(revealed ? "eyeOff" : "eye", 13),
+      el("span", undefined, revealed ? "Ẩn" : "Hiện")
+    );
+  };
+  syncToggleIcon();
+  toggleBtn.addEventListener("click", () => {
+    revealed = !revealed;
+    keyInput.type = revealed ? "text" : "password";
+    syncToggleIcon();
+  });
+
+  const testBtn = el("button", "btn btn-ghost btn-sm", "Kiểm tra kết nối");
+  testBtn.type = "button";
+
+  keyRow.append(keyInput, toggleBtn, testBtn);
+  keyField.append(keyLabel, keyRow);
+
+  const rawgActions = el("div", "settings-source-actions");
+  const saveKeyBtn = el("button", "btn btn-primary btn-sm", "Lưu API key");
+  saveKeyBtn.type = "submit";
+  rawgActions.append(saveKeyBtn);
+
+  const guideLine = el("p", "settings-help");
+  guideLine.append(
+    document.createTextNode("Lấy API key miễn phí (20.000 lượt/tháng cho mục đích cá nhân) tại ")
+  );
+  const rawgLink = el("button", "source-origin-link", "rawg.io/apidocs");
+  rawgLink.type = "button";
+  rawgLink.addEventListener("click", () => {
+    void api.openExternalURL("https://rawg.io/apidocs").catch(() => {});
+  });
+  guideLine.append(
+    rawgLink,
+    document.createTextNode(
+      ". Key chỉ lưu cục bộ trong data/config.json, không đưa vào sao lưu ZIP."
+    )
+  );
+
+  const testStatus = el("div", "settings-status");
+  testStatus.hidden = true;
+
+  const setStatus = (kind: "ok" | "error" | "info", msg: string) => {
+    testStatus.className = `settings-status settings-status-${kind}`;
+    testStatus.textContent = msg;
+    testStatus.hidden = false;
+  };
+
+  rawgForm.append(keyField, rawgActions, guideLine, testStatus);
+
+  const freeSourcesSec = el("section", "settings-section");
+  freeSourcesSec.append(el("h3", "panel-block-title", "Nguồn miễn phí không cần API key"));
+  const freeBox = el("div", "settings-free-sources");
+  const aniRow = el("div", "settings-free-source-row");
+  aniRow.append(
+    el("strong", undefined, "AniList"),
+    el("span", "settings-free-source-note", "Anime · Manga · Light Novel (sẵn sàng)")
+  );
+  const rdbRow = el("div", "settings-free-source-row");
+  rdbRow.append(
+    el("strong", undefined, "RanobeDB"),
+    el("span", "settings-free-source-note", "Light Novel — đủ danh sách Vol (sẵn sàng)")
+  );
+  freeBox.append(aniRow, rdbRow);
+  freeSourcesSec.append(freeBox);
+
+  sourcesPanel.append(rawgForm, freeSourcesSec);
+
+  testBtn.addEventListener("click", async () => {
+    const key = keyInput.value.trim();
+    if (!key) {
+      setStatus("error", "Vui lòng dán RAWG API key trước khi kiểm tra.");
+      keyInput.focus();
+      return;
+    }
+    testBtn.disabled = true;
+    testBtn.textContent = "Đang kiểm tra...";
+    setStatus("info", "Đang kết nối tới RAWG...");
+    try {
+      await api.testRAWGAPIKey(key);
+      setStatus("ok", "Kết nối RAWG thành công! API key hợp lệ.");
+    } catch (err) {
+      setStatus("error", err instanceof Error ? err.message : "Kiểm tra kết nối thất bại.");
+    } finally {
+      testBtn.disabled = false;
+      testBtn.textContent = "Kiểm tra kết nối";
+    }
+  });
+
+  rawgForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    saveKeyBtn.disabled = true;
+    saveKeyBtn.textContent = "Đang lưu...";
+    try {
+      const saved = await api.saveRAWGAPIKey(keyInput.value.trim());
+      keyDirty = false;
+      opts.onSaved?.(saved);
+      setStatus(
+        "ok",
+        saved.hasRawgKey
+          ? "Đã lưu RAWG API key vào data/config.json."
+          : "Đã xóa RAWG API key khỏi data/config.json."
+      );
+    } catch (err) {
+      setStatus("error", err instanceof Error ? err.message : "Không lưu được RAWG API key.");
+    } finally {
+      saveKeyBtn.disabled = false;
+      saveKeyBtn.textContent = "Lưu API key";
+    }
+  });
+
+  // =========================================================
+  // TAB 3: SAO LƯU & DỮ LIỆU (Tự sao lưu + Cache WebView2)
+  // =========================================================
+  const backupPanel = el("div", "settings-tab-panel");
+
   const autoBackupSec = el("section", "settings-section");
   autoBackupSec.append(el("h3", "panel-block-title", "Tự sao lưu khi đóng app"));
 
@@ -334,7 +562,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
     );
   });
 
-  // === Mục Bộ nhớ đệm (WebView2) ===
+  // === Bộ nhớ đệm WebView2 ===
   const cacheSec = el("section", "settings-section");
   const cacheHead = el("div", "settings-sec-head");
   cacheHead.append(el("h3", "panel-block-title", "Bộ nhớ đệm (WebView2)"));
@@ -387,7 +615,13 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
     }
   });
 
-  // === Mục Thông tin ứng dụng & Cập nhật ===
+  backupPanel.append(autoBackupSec, cacheSec);
+
+  // =========================================================
+  // TAB 4: CẬP NHẬT & THÔNG TIN
+  // =========================================================
+  const aboutPanel = el("div", "settings-tab-panel");
+
   const aboutSec = el("section", "settings-section");
   const aboutHead = el("div", "settings-sec-head");
   aboutHead.append(el("h3", "panel-block-title", "Phiên bản & Cập nhật"));
@@ -426,28 +660,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
   updateBox.hidden = true;
 
   aboutSec.append(aboutHead, infoKv, updateStatus, updateBox);
-
-  body.append(rawgSec, appearanceSec, autoBackupSec, cacheSec, aboutSec);
-
-  const footer = el("div", "modal-footer");
-  const hint = el("span", "modal-footer-hint", "AniList & RanobeDB không cần API key");
-  const footerBtns = el("div", "modal-footer-actions");
-  const cancelBtn = el("button", "btn btn-ghost", "Đóng");
-  cancelBtn.type = "button";
-  const saveBtn = el("button", "btn btn-primary", "Lưu");
-  saveBtn.type = "submit";
-  footerBtns.append(cancelBtn, saveBtn);
-  footer.append(hint, footerBtns);
-
-  form.append(body, footer);
-  modal.append(header, form);
-  backdrop.append(modal);
-
-  const setStatus = (kind: "ok" | "error" | "info", msg: string) => {
-    testStatus.className = `settings-status settings-status-${kind}`;
-    testStatus.textContent = msg;
-    testStatus.hidden = false;
-  };
+  aboutPanel.append(aboutSec);
 
   const setUpdateStatus = (kind: "ok" | "error" | "info", msg: string) => {
     updateStatus.className = `settings-status settings-status-${kind}`;
@@ -455,13 +668,27 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
     updateStatus.hidden = false;
   };
 
-  let updating = false;
-  let unsubUpdate: (() => void) | null = null;
-
   const formatMB = (bytes: number) =>
     bytes > 0 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : "";
 
+  const footer = el("div", "modal-footer");
+  const footerHint = el(
+    "span",
+    "modal-footer-hint",
+    "Thay đổi giao diện, font chữ và tự sao lưu được lưu tự động"
+  );
+  const doneBtn = el("button", "btn btn-ghost", "Đóng");
+  doneBtn.type = "button";
+  footer.append(footerHint, doneBtn);
+
+  const setTabsDisabled = (disabled: boolean) => {
+    for (const btn of tabBtns.values()) {
+      btn.disabled = disabled;
+    }
+  };
+
   const renderUpdateAvailable = (res: UpdateCheckResult) => {
+    aboutTabDot.hidden = false;
     const frag = document.createDocumentFragment();
     const head = el("div", "update-box-head");
     head.append(
@@ -477,8 +704,7 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
     frag.append(head);
 
     if (res.releaseNotes) {
-      const notes = el("div", "update-notes", res.releaseNotes);
-      frag.append(notes);
+      frag.append(el("div", "update-notes", res.releaseNotes));
     }
 
     if (res.expectedSha256) {
@@ -518,9 +744,9 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
         updating = true;
         applyBtn.disabled = true;
         checkUpdateBtn.disabled = true;
-        saveBtn.disabled = true;
-        cancelBtn.disabled = true;
+        doneBtn.disabled = true;
         closeBtn.disabled = true;
+        setTabsDisabled(true);
         updateStatus.hidden = true;
         progWrap.hidden = false;
         progFill.style.width = "0%";
@@ -536,16 +762,13 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
           progFill.style.width = "100%";
           progText.textContent = "Đã tải xong và xác thực SHA-256. Đang khởi động lại...";
         } catch (err) {
-          setUpdateStatus(
-            "error",
-            err instanceof Error ? err.message : "Cập nhật thất bại."
-          );
+          setUpdateStatus("error", err instanceof Error ? err.message : "Cập nhật thất bại.");
           updating = false;
           applyBtn.disabled = false;
           checkUpdateBtn.disabled = false;
-          saveBtn.disabled = false;
-          cancelBtn.disabled = false;
+          doneBtn.disabled = false;
           closeBtn.disabled = false;
+          setTabsDisabled(false);
           progWrap.hidden = true;
         } finally {
           unsubUpdate?.();
@@ -585,22 +808,57 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
         updateStatus.hidden = true;
         renderUpdateAvailable(res);
       } else {
-        setUpdateStatus(
-          "ok",
-          `Bạn đang dùng phiên bản mới nhất (v${res.currentVersion}).`
-        );
+        aboutTabDot.hidden = true;
+        setUpdateStatus("ok", `Bạn đang dùng phiên bản mới nhất (v${res.currentVersion}).`);
       }
     } catch (err) {
-      setUpdateStatus(
-        "error",
-        err instanceof Error ? err.message : "Không kiểm tra được cập nhật."
-      );
+      setUpdateStatus("error", err instanceof Error ? err.message : "Không kiểm tra được cập nhật.");
     } finally {
       checkUpdateBtn.disabled = false;
     }
   });
 
-  // Tải cài đặt hiện tại
+  // === Gắn các panel vào body & quản lý chuyển tab ===
+  const panels: Record<SettingsTabId, HTMLElement> = {
+    appearance: appearancePanel,
+    sources: sourcesPanel,
+    backup: backupPanel,
+    about: aboutPanel,
+  };
+  body.append(appearancePanel, sourcesPanel, backupPanel, aboutPanel);
+
+  const selectTab = (tabId: SettingsTabId) => {
+    if (updating) return;
+    for (const [id, btn] of tabBtns.entries()) {
+      const active = id === tabId;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+      panels[id].hidden = !active;
+    }
+    if (tabId === "sources") {
+      footerHint.textContent = "Bấm \"Lưu API key\" sau khi thay đổi RAWG API key";
+    } else {
+      footerHint.textContent = "Thay đổi giao diện, font chữ và tự sao lưu được lưu tự động";
+    }
+  };
+
+  for (const def of tabDefs) {
+    const btn = el("button", "settings-tab");
+    btn.type = "button";
+    btn.setAttribute("role", "tab");
+    btn.append(el("span", undefined, def.label));
+    if (def.id === "about") {
+      btn.append(aboutTabDot);
+    }
+    btn.addEventListener("click", () => selectTab(def.id));
+    tabBtns.set(def.id, btn);
+    tabsBar.append(btn);
+  }
+
+  modal.append(header, tabsBar, body, footer);
+  backdrop.append(modal);
+
+  // Tải cài đặt hiện tại từ data/config.json
   void (async () => {
     try {
       const info = await api.getSettings();
@@ -612,6 +870,12 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
         selectedAccent = normalizeAccentHex(info.accent);
         syncAppearanceBtns();
       }
+      if (!fontDirty) {
+        const parsed = parseUIFont(info.uiFont);
+        selectedFontMode = parsed.mode;
+        customFontName = parsed.customName;
+        syncFontBtns();
+      }
       syncAutoBackupUI(info);
       syncWebViewCacheUI(info.webViewSizeBytes, info.clearWebViewPending);
       verDd.textContent = `v${info.version}`;
@@ -622,30 +886,12 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
       dataDd.textContent = info.dataDir;
       cfgDd.textContent = info.configPath;
     } catch (err) {
-      setStatus("error", err instanceof Error ? err.message : "Không đọc được cấu hình.");
+      setAppearanceStatus(
+        "error",
+        err instanceof Error ? err.message : "Không đọc được cấu hình."
+      );
     }
   })();
-
-  testBtn.addEventListener("click", async () => {
-    const key = keyInput.value.trim();
-    if (!key) {
-      setStatus("error", "Vui lòng dán RAWG API key trước khi kiểm tra.");
-      keyInput.focus();
-      return;
-    }
-    testBtn.disabled = true;
-    testBtn.textContent = "Đang kiểm tra...";
-    setStatus("info", "Đang kết nối tới RAWG...");
-    try {
-      await api.testRAWGAPIKey(key);
-      setStatus("ok", "Kết nối RAWG thành công! API key hợp lệ.");
-    } catch (err) {
-      setStatus("error", err instanceof Error ? err.message : "Kiểm tra kết nối thất bại.");
-    } finally {
-      testBtn.disabled = false;
-      testBtn.textContent = "Kiểm tra kết nối";
-    }
-  });
 
   const cleanup = () => {
     if (updating) return;
@@ -664,31 +910,17 @@ export function openSettingsModal(opts: SettingsModalOptions = {}): void {
 
   window.addEventListener("keydown", onKeyDown);
   closeBtn.addEventListener("click", cleanup);
-  cancelBtn.addEventListener("click", cleanup);
+  doneBtn.addEventListener("click", cleanup);
   backdrop.addEventListener("click", (e) => {
     if (e.target === backdrop) cleanup();
   });
 
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    saveBtn.disabled = true;
-    saveBtn.textContent = "Đang lưu...";
-    try {
-      const saved = await api.saveRAWGAPIKey(keyInput.value.trim());
-      opts.onSaved?.(saved);
-      cleanup();
-    } catch (err) {
-      setStatus("error", err instanceof Error ? err.message : "Không lưu được cài đặt.");
-      saveBtn.disabled = false;
-      saveBtn.textContent = "Lưu";
-    }
-  });
-
   document.body.append(backdrop);
+
+  const defaultTab: SettingsTabId =
+    opts.initialTab ?? (opts.initialUpdate?.updateAvailable ? "about" : "appearance");
+  selectTab(defaultTab);
   if (opts.initialUpdate?.updateAvailable) {
     renderUpdateAvailable(opts.initialUpdate);
-    aboutSec.scrollIntoView({ block: "end" });
-  } else {
-    keyInput.focus();
   }
 }

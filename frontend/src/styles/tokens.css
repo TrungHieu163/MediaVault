@@ -68,7 +68,7 @@
 }
 
 :root[data-theme="light"] .modal,
-:root[data-theme="light"] .context-menu,
+:root[data-theme="light"] .ctx-menu,
 :root[data-theme="light"] .filter-panel {
   background: rgba(18, 18, 26, 0.92);
   backdrop-filter: blur(12px);

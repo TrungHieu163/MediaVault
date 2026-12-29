@@ -15,6 +15,7 @@ type Config struct {
 	RawgAPIKey        string `json:"rawg_api_key"`
 	Theme             string `json:"theme,omitempty"`               // "dark" | "light"
 	Accent            string `json:"accent,omitempty"`              // "blue" | "orange" | "#RRGGBB"
+	UIFont            string `json:"ui_font,omitempty"`             // "be_vietnam_pro" | "segoe_ui" | "custom:<FontName>"
 	AutoBackupEnabled bool   `json:"auto_backup_enabled"`            // tự sao lưu ZIP mỗi lần đóng app (ghi đè file ngày hôm nay)
 	AutoBackupDir     string `json:"auto_backup_dir,omitempty"`      // rỗng = mặc định data/backups/
 	LastAutoBackupDay     string `json:"last_auto_backup_day,omitempty"`      // YYYY-MM-DD (tương thích bản cũ)
@@ -46,11 +47,41 @@ func NormalizeAccent(raw string) (string, bool) {
 	return "", false
 }
 
+// DefaultUIFont là font giao diện mặc định (đóng gói cục bộ trong app).
+const DefaultUIFont = "be_vietnam_pro"
+
+// NormalizeUIFont chuẩn hóa và kiểm tra an toàn giá trị cài đặt font giao diện:
+// - "" hoặc "be_vietnam_pro" -> "be_vietnam_pro"
+// - "segoe_ui" -> "segoe_ui"
+// - "custom:<Tên font>" -> kiểm tra không chứa ký tự gây lỗi/tiêm CSS và tối đa 80 ký tự.
+func NormalizeUIFont(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return DefaultUIFont, true
+	}
+	low := strings.ToLower(s)
+	if low == "be_vietnam_pro" || low == "segoe_ui" {
+		return low, true
+	}
+	if strings.HasPrefix(low, "custom:") {
+		name := strings.TrimSpace(s[len("custom:"):])
+		if name == "" || len([]rune(name)) > 80 {
+			return "", false
+		}
+		if strings.ContainsAny(name, "\"';{}\\\r\n\t()<>/") || strings.Contains(name, "/*") || strings.Contains(name, "*/") {
+			return "", false
+		}
+		return "custom:" + name, true
+	}
+	return "", false
+}
+
 // Default trả về cấu hình mặc định khi máy chưa có file data/config.json.
 func Default() Config {
 	return Config{
 		Theme:             "dark",
 		Accent:            "blue",
+		UIFont:            DefaultUIFont,
 		AutoBackupEnabled: true,
 	}
 }
@@ -85,6 +116,11 @@ func Load(path string) (Config, error) {
 	if cfg.Accent == "" {
 		cfg.Accent = "blue"
 	}
+	if normFont, ok := NormalizeUIFont(cfg.UIFont); ok {
+		cfg.UIFont = normFont
+	} else {
+		cfg.UIFont = DefaultUIFont
+	}
 	return cfg, nil
 }
 
@@ -101,6 +137,11 @@ func Save(path string, cfg Config) error {
 	}
 	if cfg.Accent == "" {
 		cfg.Accent = "blue"
+	}
+	if normFont, ok := NormalizeUIFont(cfg.UIFont); ok {
+		cfg.UIFont = normFont
+	} else {
+		cfg.UIFont = DefaultUIFont
 	}
 
 	dir := filepath.Dir(path)

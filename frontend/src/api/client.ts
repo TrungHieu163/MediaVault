@@ -332,6 +332,7 @@ export interface SettingsInfo {
   hasRawgKey: boolean;
   theme: string;
   accent: string;
+  uiFont: string;
   autoBackupEnabled: boolean;
   autoBackupDir: string;
   effectiveAutoBackupDir: string;
@@ -921,6 +922,7 @@ interface WailsAppAPI {
   GetSettings: () => Promise<SettingsInfo>;
   SaveRAWGAPIKey: (apiKey: string) => Promise<SettingsInfo>;
   SaveAppearance: (theme: string, accent: string) => Promise<SettingsInfo>;
+  SaveUIFont: (font: string) => Promise<SettingsInfo>;
   PickAutoBackupDir: () => Promise<string>;
   SaveAutoBackupSettings: (enabled: boolean, dir: string) => Promise<SettingsInfo>;
   DismissAutoBackupError: () => Promise<void>;
@@ -1080,6 +1082,7 @@ export const api = {
   saveRAWGAPIKey: (apiKey: string) => getBackend().SaveRAWGAPIKey(apiKey),
   saveAppearance: (theme: ThemeMode, accent: AccentColor) =>
     getBackend().SaveAppearance(theme, accent),
+  saveUIFont: (font: string) => getBackend().SaveUIFont(font),
   pickAutoBackupDir: () => getBackend().PickAutoBackupDir(),
   saveAutoBackupSettings: (enabled: boolean, dir: string) =>
     getBackend().SaveAutoBackupSettings(enabled, dir),

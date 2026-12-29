@@ -1093,12 +1093,70 @@
   color: var(--text-main);
 }
 
-/* Màn hình Cài đặt */
+/* Màn hình Cài đặt (4 tab) */
 .modal-settings {
-  max-width: 600px;
+  max-width: 640px;
+}
+
+.settings-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-main);
+  flex-shrink: 0;
+}
+
+.settings-tab {
+  position: relative;
+  height: 36px;
+  padding: 0 12px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-sub);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.settings-tab:hover:not(:disabled) {
+  color: var(--text-main);
+  background: var(--bg-hover);
+}
+
+.settings-tab.active {
+  color: var(--text-main);
+  border-bottom-color: var(--accent);
+}
+
+.settings-tab:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.settings-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
 }
 
 .settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 360px;
+}
+
+.settings-tab-panel {
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -1108,6 +1166,50 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.font-options-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.font-custom-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.settings-source-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.settings-free-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-main);
+}
+
+.settings-free-source-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-main);
+}
+
+.settings-free-source-note {
+  font-size: 11.5px;
+  color: var(--text-mute);
 }
 
 .key-input-row {

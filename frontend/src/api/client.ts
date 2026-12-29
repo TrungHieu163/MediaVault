@@ -476,6 +476,8 @@ export interface MergeDeletedItem {
 export interface MergePlan {
   newCount: number;
   unchangedCount: number;
+  seriesNewCount?: number;
+  seriesUpdatedCount?: number;
   conflicts: MergeConflict[];
   deletedItems: MergeDeletedItem[];
 }
@@ -500,6 +502,8 @@ export interface MergeResult {
   unchanged: number;
   skippedDeleted: number;
   restoredDeleted: number;
+  seriesAdded?: number;
+  seriesUpdated?: number;
   coversRestored: number;
   coversFailed: number;
   safetyBackupPath: string;

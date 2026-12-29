@@ -49,10 +49,12 @@ type MergeDeletedItem struct {
 
 // MergePlan tóm tắt kết quả phân tích trước khi người dùng xác nhận Gộp (Merge).
 type MergePlan struct {
-	NewCount       int                `json:"newCount"`
-	UnchangedCount int                `json:"unchangedCount"`
-	Conflicts      []MergeConflict    `json:"conflicts"`
-	DeletedItems   []MergeDeletedItem `json:"deletedItems"`
+	NewCount           int                `json:"newCount"`
+	UnchangedCount     int                `json:"unchangedCount"`
+	SeriesNewCount     int                `json:"seriesNewCount"`
+	SeriesUpdatedCount int                `json:"seriesUpdatedCount"`
+	Conflicts          []MergeConflict    `json:"conflicts"`
+	DeletedItems       []MergeDeletedItem `json:"deletedItems"`
 }
 
 // MergeOptions chứa lựa chọn xử lý xung đột và tùy chọn khôi phục mục đã xóa của người dùng.
@@ -70,6 +72,8 @@ type MergeResult struct {
 	Unchanged        int    `json:"unchanged"`
 	SkippedDeleted   int    `json:"skippedDeleted"`
 	RestoredDeleted  int    `json:"restoredDeleted"`
+	SeriesAdded      int    `json:"seriesAdded"`
+	SeriesUpdated    int    `json:"seriesUpdated"`
 	CoversRestored   int    `json:"coversRestored"`
 	CoversFailed     int    `json:"coversFailed"`
 	SafetyBackupPath string `json:"safetyBackupPath"`
@@ -138,9 +142,16 @@ func PlanMerge(store *db.Store, incoming LibrarySnapshot) (MergePlan, error) {
 	hasChaptersField := incoming.SchemaVersion >= 3
 	hasReleaseStatusField := incoming.SchemaVersion >= 7
 
+	uuidRemap := map[string]string{}
+	candidateActive := map[string]bool{}
+	for _, w := range local.Works {
+		candidateActive[w.UUID] = true
+	}
+
 	for _, inc := range incoming.Works {
 		localWork, reason, matched := matchIncomingWork(inc, localByUUID, localBySource)
 		if matched {
+			uuidRemap[inc.UUID] = localWork.UUID
 			diffs := diffSnapshotWorks(localWork, inc, hasChaptersField, hasReleaseStatusField)
 			if len(diffs) == 0 {
 				plan.UnchangedCount++
@@ -175,7 +186,71 @@ func PlanMerge(store *db.Store, incoming LibrarySnapshot) (MergePlan, error) {
 			continue
 		}
 
+		uuidRemap[inc.UUID] = inc.UUID
+		candidateActive[inc.UUID] = true
 		plan.NewCount++
+	}
+
+	// Phân tích trước số nhóm Series thêm mới hoặc có thay đổi (tên Series, vai trò, hoặc thành viên mới).
+	localSeriesByUUID := make(map[string]SnapshotSeries, len(local.Series))
+	localWorkToSeries := map[string]string{}
+	for _, ls := range local.Series {
+		localSeriesByUUID[ls.UUID] = ls
+		for _, lm := range ls.Members {
+			localWorkToSeries[lm.WorkUUID] = ls.UUID
+		}
+	}
+	for _, ser := range incoming.Series {
+		serUUID := strings.TrimSpace(ser.UUID)
+		serName := strings.TrimSpace(ser.Name)
+		if serUUID == "" || serName == "" {
+			continue
+		}
+		eligible := []SnapshotSeriesMember{}
+		seenM := map[string]bool{}
+		for _, m := range ser.Members {
+			mapped := m.WorkUUID
+			if r, ok := uuidRemap[m.WorkUUID]; ok {
+				mapped = r
+			}
+			if !candidateActive[mapped] || seenM[mapped] {
+				continue
+			}
+			if ownerSer := localWorkToSeries[mapped]; ownerSer != "" && ownerSer != serUUID {
+				continue
+			}
+			seenM[mapped] = true
+			eligible = append(eligible, SnapshotSeriesMember{
+				WorkUUID: mapped,
+				Role:     strings.TrimSpace(m.Role),
+			})
+		}
+		localSer, exists := localSeriesByUUID[serUUID]
+		if !exists {
+			if len(eligible) > 0 {
+				plan.SeriesNewCount++
+				for _, m := range eligible {
+					if localWorkToSeries[m.WorkUUID] == "" {
+						localWorkToSeries[m.WorkUUID] = serUUID
+					}
+				}
+			}
+			continue
+		}
+		localRoles := make(map[string]string, len(localSer.Members))
+		for _, lm := range localSer.Members {
+			localRoles[lm.WorkUUID] = strings.TrimSpace(lm.Role)
+		}
+		changed := strings.TrimSpace(localSer.Name) != serName
+		for _, m := range eligible {
+			curRole, hasMember := localRoles[m.WorkUUID]
+			if !hasMember || curRole != m.Role {
+				changed = true
+			}
+		}
+		if changed {
+			plan.SeriesUpdatedCount++
+		}
 	}
 
 	return plan, nil
@@ -322,16 +397,32 @@ func ApplyMerge(
 					prepared.Source.ReleaseStatus = &v
 				}
 			}
-			// Khi gộp từ JSON (không có ảnh) mà bản local đã có ảnh, giữ lại tên ảnh cũ của local để không mất ảnh offline!
+			// Khi gộp từ JSON (không mang file ảnh):
+			// - Ảnh tự dán (works.cover_file): chỉ giữ khi file nhập VẪN đang khóa ảnh đó (không tự khóa lại nếu file nhập đã mở khóa về nil).
+			// - Ảnh nguồn (work_sources.cover_file): chỉ giữ file cũ trên máy khi không bị che bởi ảnh tự dán VÀ cùng cover_url
+			//   (nếu đổi nguồn hoặc đổi cover_url thì để nil để bước RedownloadMissingCovers tải lại ảnh mới).
 			if incomingCoversDir == "" {
-				if prepared.CoverFile == nil && localWork.CoverFile != nil {
-					v := *localWork.CoverFile
-					prepared.CoverFile = &v
+				if inc.CoverFile != nil && ptrTrim(inc.CoverFile) != "" {
+					if coversDir != "" {
+						if kept, _ := resolveExistingCover(inc.CoverFile, coversDir); kept != nil {
+							prepared.CoverFile = kept
+						}
+					} else if localWork.CoverFile != nil && strings.EqualFold(ptrTrim(inc.CoverFile), ptrTrim(localWork.CoverFile)) {
+						v := ptrTrim(localWork.CoverFile)
+						prepared.CoverFile = &v
+					}
 				}
-				if prepared.Source != nil && prepared.Source.CoverFile == nil &&
-					localWork.Source != nil && localWork.Source.CoverFile != nil {
-					v := *localWork.Source.CoverFile
-					prepared.Source.CoverFile = &v
+				if prepared.CoverFile == nil && prepared.Source != nil && inc.Source != nil &&
+					localWork.Source != nil && localWork.Source.CoverFile != nil && ptrTrim(localWork.Source.CoverFile) != "" &&
+					ptrTrim(localWork.Source.CoverURL) == ptrTrim(inc.Source.CoverURL) {
+					if coversDir != "" {
+						if kept, _ := resolveExistingCover(localWork.Source.CoverFile, coversDir); kept != nil {
+							prepared.Source.CoverFile = kept
+						}
+					} else {
+						v := ptrTrim(localWork.Source.CoverFile)
+						prepared.Source.CoverFile = &v
+					}
 				}
 			}
 			// Kiểm tra xung đột UNIQUE(source, source_type, source_id) trước khi cập nhật.
@@ -365,6 +456,11 @@ func ApplyMerge(
 				return MergeResult{}, err
 			}
 			prepared := prepareCovers(inc)
+			if incomingCoversDir == "" && coversDir != "" && inc.CoverFile != nil {
+				if kept, _ := resolveExistingCover(inc.CoverFile, coversDir); kept != nil {
+					prepared.CoverFile = kept
+				}
+			}
 			if err := checkWorkSourceConflictTx(tx, prepared, inc.UUID, inc.EffectiveTitle()); err != nil {
 				return MergeResult{}, err
 			}
@@ -384,6 +480,11 @@ func ApplyMerge(
 
 		// Tác phẩm mới hoàn toàn -> thêm vào thư viện.
 		prepared := prepareCovers(inc)
+		if incomingCoversDir == "" && coversDir != "" && inc.CoverFile != nil {
+			if kept, _ := resolveExistingCover(inc.CoverFile, coversDir); kept != nil {
+				prepared.CoverFile = kept
+			}
+		}
 		if err := checkWorkSourceConflictTx(tx, prepared, inc.UUID, inc.EffectiveTitle()); err != nil {
 			return MergeResult{}, err
 		}
@@ -399,53 +500,124 @@ func ApplyMerge(
 		res.Added++
 	}
 
-	// Gộp các nhóm Series (chỉ gắn cho các tác phẩm hiện đang tồn tại và chưa thuộc Series khác;
-	// không tạo Series rỗng nếu mọi thành viên đều đã thuộc Series khác).
+	// Gộp các nhóm Series:
+	// - Series chưa tồn tại: chỉ tạo khi có ít nhất 1 thành viên hợp lệ chưa thuộc Series khác.
+	// - Series đã tồn tại: cập nhật tên Series và vai trò thành viên theo chiến lược Gộp đang chọn
+	//   (so sánh series.updated_at khi chọn Lấy bản mới hơn), luôn gộp thêm thành viên mới chưa thuộc Series khác
+	//   và KHÔNG tự gỡ các thành viên đang có trên máy.
+	localSeriesByUUID := make(map[string]SnapshotSeries, len(local.Series))
+	for _, ls := range local.Series {
+		localSeriesByUUID[ls.UUID] = ls
+	}
+
 	for _, ser := range incoming.Series {
-		if strings.TrimSpace(ser.UUID) == "" || strings.TrimSpace(ser.Name) == "" {
+		serUUID := strings.TrimSpace(ser.UUID)
+		serName := strings.TrimSpace(ser.Name)
+		if serUUID == "" || serName == "" {
 			continue
 		}
 		eligibleMembers := []SnapshotSeriesMember{}
+		seenEligible := map[string]bool{}
 		for _, m := range ser.Members {
 			mappedUUID := m.WorkUUID
 			if remapped, ok := uuidRemap[m.WorkUUID]; ok {
 				mappedUUID = remapped
 			}
-			if !activeUUIDs[mappedUUID] {
+			if !activeUUIDs[mappedUUID] || seenEligible[mappedUUID] {
 				continue
 			}
 			var existingSeries string
 			qErr := tx.QueryRow(`SELECT series_uuid FROM series_members WHERE work_uuid = ?`, mappedUUID).Scan(&existingSeries)
-			if qErr == nil && existingSeries != ser.UUID {
-				// Tác phẩm này đã thuộc một Series khác -> bỏ qua để tránh tạo Series rỗng.
+			if qErr == nil && existingSeries != serUUID {
+				// Tác phẩm này đã thuộc một Series khác -> bỏ qua để tránh tạo Series rỗng hoặc giành thành viên.
 				continue
 			}
 			if qErr != nil && qErr != sql.ErrNoRows {
 				return MergeResult{}, qErr
 			}
+			seenEligible[mappedUUID] = true
 			eligibleMembers = append(eligibleMembers, SnapshotSeriesMember{
 				WorkUUID: mappedUUID,
-				Role:     m.Role,
+				Role:     strings.TrimSpace(m.Role),
 			})
 		}
-		if len(eligibleMembers) == 0 {
-			continue
-		}
 
-		upd := ser.UpdatedAt
+		upd := strings.TrimSpace(ser.UpdatedAt)
 		if upd == "" {
 			upd = time.Now().UTC().Format(time.RFC3339)
 		}
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO series (uuid, name, updated_at) VALUES (?, ?, ?)`, ser.UUID, ser.Name, upd); err != nil {
-			return MergeResult{}, err
-		}
-		for _, m := range eligibleMembers {
-			if _, err := tx.Exec(`
-				INSERT OR IGNORE INTO series_members (series_uuid, work_uuid, role)
-				VALUES (?, ?, ?)
-			`, ser.UUID, m.WorkUUID, m.Role); err != nil {
+
+		localSer, existsLocal := localSeriesByUUID[serUUID]
+		if !existsLocal {
+			if len(eligibleMembers) == 0 {
+				continue
+			}
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO series (uuid, name, updated_at) VALUES (?, ?, ?)`, serUUID, serName, upd); err != nil {
 				return MergeResult{}, err
 			}
+			for _, m := range eligibleMembers {
+				if _, err := tx.Exec(`
+					INSERT OR IGNORE INTO series_members (series_uuid, work_uuid, role)
+					VALUES (?, ?, ?)
+				`, serUUID, m.WorkUUID, m.Role); err != nil {
+					return MergeResult{}, err
+				}
+			}
+			res.SeriesAdded++
+			continue
+		}
+
+		takeIncomingSeries := false
+		switch defaultStrat {
+		case MergeUseIncoming:
+			takeIncomingSeries = true
+		case MergeUseNewer:
+			takeIncomingSeries = compareTimestamps(localSer.UpdatedAt, ser.UpdatedAt) == "incoming"
+		default: // MergeKeepLocal
+			takeIncomingSeries = false
+		}
+
+		seriesChanged := false
+		if takeIncomingSeries && strings.TrimSpace(localSer.Name) != serName {
+			if _, err := tx.Exec(`UPDATE series SET name = ?, updated_at = ? WHERE uuid = ?`, serName, upd, serUUID); err != nil {
+				return MergeResult{}, err
+			}
+			seriesChanged = true
+		} else if takeIncomingSeries && compareTimestamps(localSer.UpdatedAt, upd) == "incoming" {
+			if _, err := tx.Exec(`UPDATE series SET updated_at = ? WHERE uuid = ?`, upd, serUUID); err != nil {
+				return MergeResult{}, err
+			}
+		}
+
+		localMemberRoles := make(map[string]string, len(localSer.Members))
+		for _, lm := range localSer.Members {
+			localMemberRoles[lm.WorkUUID] = strings.TrimSpace(lm.Role)
+		}
+
+		for _, m := range eligibleMembers {
+			curRole, alreadyMember := localMemberRoles[m.WorkUUID]
+			if !alreadyMember {
+				if _, err := tx.Exec(`
+					INSERT OR IGNORE INTO series_members (series_uuid, work_uuid, role)
+					VALUES (?, ?, ?)
+				`, serUUID, m.WorkUUID, m.Role); err != nil {
+					return MergeResult{}, err
+				}
+				localMemberRoles[m.WorkUUID] = m.Role
+				seriesChanged = true
+			} else if takeIncomingSeries && curRole != m.Role {
+				if _, err := tx.Exec(`
+					UPDATE series_members SET role = ? WHERE series_uuid = ? AND work_uuid = ?
+				`, m.Role, serUUID, m.WorkUUID); err != nil {
+					return MergeResult{}, err
+				}
+				localMemberRoles[m.WorkUUID] = m.Role
+				seriesChanged = true
+			}
+		}
+
+		if seriesChanged {
+			res.SeriesUpdated++
 		}
 	}
 
@@ -486,7 +658,53 @@ func ApplyMerge(
 		}
 	}
 
+	// Dọn các file ảnh bìa cũ trong data/covers/ không còn được bất kỳ tác phẩm nào tham chiếu sau khi Gộp.
+	pruneUnreferencedCovers(store, coversDir)
+
 	return res, nil
+}
+
+// pruneUnreferencedCovers xóa an toàn các file phẳng trong coversDir không còn được tham chiếu
+// bởi bất kỳ dòng nào trong works.cover_file hoặc work_sources.cover_file.
+func pruneUnreferencedCovers(store *db.Store, coversDir string) {
+	if store == nil || strings.TrimSpace(coversDir) == "" {
+		return
+	}
+	rows, err := store.DB().Query(`
+		SELECT cover_file FROM works WHERE COALESCE(cover_file, '') != ''
+		UNION
+		SELECT cover_file FROM work_sources WHERE COALESCE(cover_file, '') != ''
+	`)
+	if err != nil {
+		return
+	}
+	referenced := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			return
+		}
+		clean := strings.ToLower(filepath.Base(strings.TrimSpace(name)))
+		if clean != "" && clean != "." {
+			referenced[clean] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return
+	}
+	_ = rows.Close()
+
+	files, err := listFlatFiles(coversDir)
+	if err != nil {
+		return
+	}
+	for _, name := range files {
+		if !referenced[strings.ToLower(name)] {
+			_ = os.Remove(filepath.Join(coversDir, name))
+		}
+	}
 }
 
 // RedownloadMissingCovers tải lại ảnh bìa từ work_sources.cover_url cho các tác phẩm chưa có file ảnh cục bộ

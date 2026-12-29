@@ -226,6 +226,12 @@ export function openBackupModal(opts: BackupModalOptions): void {
         `Xung đột: ${mergePlan.conflicts.length}`,
         `Giống nhau: ${mergePlan.unchangedCount}`,
       ];
+      if ((mergePlan.seriesNewCount ?? 0) > 0) {
+        statsParts.push(`Series mới: ${mergePlan.seriesNewCount}`);
+      }
+      if ((mergePlan.seriesUpdatedCount ?? 0) > 0) {
+        statsParts.push(`Series thay đổi: ${mergePlan.seriesUpdatedCount}`);
+      }
       if (mergePlan.deletedItems.length > 0) {
         statsParts.push(`Đã xóa trước đó: ${mergePlan.deletedItems.length}`);
       }
@@ -352,6 +358,23 @@ export function openBackupModal(opts: BackupModalOptions): void {
         }
         confSec.append(confList);
         frag.append(confSec);
+      } else if ((mergePlan.seriesUpdatedCount ?? 0) > 0) {
+        const serStratSec = el("div", "merge-conflicts-sec");
+        const serStratHead = el("div", "merge-conflicts-head");
+        serStratHead.append(
+          el("span", "panel-block-title", `Nhóm Series có thay đổi (${mergePlan.seriesUpdatedCount})`)
+        );
+        const serStratWrap = el("div", "merge-apply-all");
+        serStratWrap.append(el("span", "muted-text", "Cách gộp Series:"));
+        const serStratSel = createStrategySelect(defaultStrategy, (next) => {
+          defaultStrategy = next;
+          renderPreview();
+        });
+        serStratSel.disabled = busy;
+        serStratWrap.append(serStratSel);
+        serStratHead.append(serStratWrap);
+        serStratSec.append(serStratHead);
+        frag.append(serStratSec);
       }
     } else {
       // Chế độ Ghi đè toàn bộ
@@ -461,6 +484,8 @@ export function openBackupModal(opts: BackupModalOptions): void {
             `Giữ bản đang có: ${res.keptLocal}`,
           ];
           if (res.skippedDeleted > 0) parts.push(`Bỏ qua đã xóa: ${res.skippedDeleted}`);
+          if ((res.seriesAdded ?? 0) > 0) parts.push(`Series mới: ${res.seriesAdded}`);
+          if ((res.seriesUpdated ?? 0) > 0) parts.push(`Series cập nhật: ${res.seriesUpdated}`);
           if (res.coversRestored > 0) parts.push(`Ảnh bìa: ${res.coversRestored}`);
           setBoxStatus(
             restoreStatus,

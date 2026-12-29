@@ -928,6 +928,9 @@ func TestPlanAndApplyMerge_CoverDifferenceIsConflict(t *testing.T) {
 	if !fileExists(filepath.Join(coversA, "w1_user_b.jpg")) {
 		t.Fatalf("expected w1_user_b.jpg copied into coversA")
 	}
+	if fileExists(filepath.Join(coversA, "w1_user_a.jpg")) {
+		t.Fatalf("expected unreferenced old cover w1_user_a.jpg pruned from coversA")
+	}
 }
 
 func TestMergeDiffsSameSecondSourceConflictAndNoEmptySeries(t *testing.T) {
@@ -1189,5 +1192,281 @@ func TestMergePreservesLockedSourceTagsCaseInsensitivePlatformsAndChecksSourceCo
 	}
 	if resDup.Added != 1 || resDup.KeptLocal != 1 {
 		t.Fatalf("expected Added=1 KeptLocal=1 when second item matches newly inserted source, got %+v", resDup)
+	}
+}
+
+func TestJSONMerge_CoverUnlockAndSourceChangeAndPrune(t *testing.T) {
+	dir := t.TempDir()
+	coversDir := filepath.Join(dir, "covers")
+	_ = os.MkdirAll(coversDir, 0o755)
+
+	// Ảnh tự dán cũ và ảnh nguồn cũ có sẵn trên ổ đĩa.
+	_ = os.WriteFile(filepath.Join(coversDir, "w_unlock_user.jpg"), []byte("user-cover"), 0o644)
+	_ = os.WriteFile(filepath.Join(coversDir, "w_unlock_src.jpg"), []byte("src-cover"), 0o644)
+	_ = os.WriteFile(filepath.Join(coversDir, "w_switch_old.jpg"), []byte("old-anilist-cover"), 0o644)
+
+	storeLocal, err := db.Open(filepath.Join(dir, "local.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storeLocal.Close()
+
+	// Tác phẩm 1: local đang khóa ảnh tự dán w_unlock_user.jpg (và có sẵn ảnh nguồn w_unlock_src.jpg).
+	if _, err := storeLocal.CreateWorkFromSource(db.CreateFromSourceInput{
+		UUID:       "w-unlock",
+		Category:   "anime",
+		Status:     "active",
+		Source:     "anilist",
+		SourceType: "anime",
+		SourceID:   "101",
+		Title:      "Unlock Cover Anime",
+		CoverFile:  "w_unlock_src.jpg",
+		CoverURL:   "https://img.test/101.jpg",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storeLocal.DB().Exec(`UPDATE works SET cover_file = ? WHERE uuid = ?`, "w_unlock_user.jpg", "w-unlock"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Tác phẩm 2: local đang gắn nguồn AniList với ảnh cũ w_switch_old.jpg.
+	if _, err := storeLocal.CreateWorkFromSource(db.CreateFromSourceInput{
+		UUID:       "w-switch",
+		Category:   "novel",
+		Status:     "active",
+		Source:     "anilist",
+		SourceType: "novel",
+		SourceID:   "202",
+		Title:      "Switched Source Novel",
+		CoverFile:  "w_switch_old.jpg",
+		CoverURL:   "https://img.test/old-202.jpg",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Server giả lập để test RedownloadMissingCovers tải ảnh mới sau khi gộp JSON.
+	pngBytes, err := base64.StdEncoding.DecodeString(
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/new-rdb.png" {
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	// Bản sao lưu JSON (incomingCoversDir == ""):
+	// - w-unlock đã mở khóa ảnh tự dán (CoverFile: nil) để quay về ảnh nguồn 101.jpg.
+	// - w-switch đã đổi nguồn sang RanobeDB với CoverURL mới.
+	snapIncoming := LibrarySnapshot{
+		FormatVersion: CurrentJSONFormatVersion,
+		SchemaVersion: db.LatestSchemaVersion,
+		Works: []SnapshotWork{
+			{
+				UUID:      "w-unlock",
+				Category:  "anime",
+				Status:    "completed",
+				CoverFile: nil,
+				UpdatedAt: "2099-01-01T00:00:00Z",
+				Source: &SnapshotSource{
+					Source:     "anilist",
+					SourceType: "anime",
+					SourceID:   "101",
+					Title:      strPtr("Unlock Cover Anime"),
+					CoverFile:  strPtr("remote_src_101.jpg"),
+					CoverURL:   strPtr("https://img.test/101.jpg"),
+				},
+			},
+			{
+				UUID:      "w-switch",
+				Category:  "novel",
+				Status:    "active",
+				CoverFile: nil,
+				UpdatedAt: "2099-01-01T00:00:00Z",
+				Source: &SnapshotSource{
+					Source:     "ranobedb",
+					SourceType: "novel",
+					SourceID:   "909",
+					Title:      strPtr("Switched Source Novel"),
+					CoverFile:  strPtr("remote_rdb_909.png"),
+					CoverURL:   strPtr(srv.URL + "/new-rdb.png"),
+				},
+			},
+		},
+	}
+
+	res, err := ApplyMerge(storeLocal, coversDir, snapIncoming, "", MergeOptions{
+		DefaultStrategy: MergeUseIncoming,
+	})
+	if err != nil {
+		t.Fatalf("ApplyMerge JSON failed: %v", err)
+	}
+	if res.Updated != 2 {
+		t.Fatalf("expected Updated=2, got %+v", res)
+	}
+
+	// 1. w-unlock KHÔNG bị khóa lại ảnh tự dán cũ, giữ được ảnh nguồn w_unlock_src.jpg (vì cùng CoverURL),
+	//    và file w_unlock_user.jpg không còn tham chiếu đã được dọn khỏi coversDir.
+	dUnlock, err := storeLocal.GetWorkDetail("w-unlock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var userCoverCol string
+	if err := storeLocal.DB().QueryRow(`SELECT COALESCE(cover_file, '') FROM works WHERE uuid = 'w-unlock'`).Scan(&userCoverCol); err != nil {
+		t.Fatal(err)
+	}
+	if userCoverCol != "" {
+		t.Fatalf("expected w-unlock works.cover_file unlocked (NULL) after JSON merge, got %q", userCoverCol)
+	}
+	if dUnlock.CoverFile != "w_unlock_src.jpg" {
+		t.Fatalf("expected w-unlock to keep matching local source cover w_unlock_src.jpg, got %q", dUnlock.CoverFile)
+	}
+	if fileExists(filepath.Join(coversDir, "w_unlock_user.jpg")) {
+		t.Fatalf("expected unlocked user cover file w_unlock_user.jpg pruned")
+	}
+
+	// 2. w-switch đổi CoverURL nên không giữ nhầm w_switch_old.jpg, file cũ được dọn sạch,
+	//    và RedownloadMissingCoversWithClient tải ảnh mới từ RanobeDB URL.
+	dSwitchBeforeDL, err := storeLocal.GetWorkDetail("w-switch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dSwitchBeforeDL.CoverFile != "" {
+		t.Fatalf("expected w-switch stale source cover cleared before redownload, got %q", dSwitchBeforeDL.CoverFile)
+	}
+	if fileExists(filepath.Join(coversDir, "w_switch_old.jpg")) {
+		t.Fatalf("expected stale source cover w_switch_old.jpg pruned")
+	}
+
+	okDL, failDL := RedownloadMissingCoversWithClient(context.Background(), storeLocal, coversDir, srv.Client())
+	if okDL != 1 || failDL != 0 {
+		t.Fatalf("expected RedownloadMissingCovers ok=1 fail=0, got ok=%d fail=%d", okDL, failDL)
+	}
+	dSwitchAfterDL, err := storeLocal.GetWorkDetail("w-switch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dSwitchAfterDL.CoverFile == "" || !fileExists(filepath.Join(coversDir, dSwitchAfterDL.CoverFile)) {
+		t.Fatalf("expected new cover downloaded for w-switch, got CoverFile=%q", dSwitchAfterDL.CoverFile)
+	}
+}
+
+func TestMergeExistingSeries_UpdatesNameRolesAndKeepsLocalMembers(t *testing.T) {
+	dir := t.TempDir()
+	store, err := db.Open(filepath.Join(dir, "series_merge.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	for _, id := range []string{"w-1", "w-2", "w-3"} {
+		if _, err := store.CreateManualWork(db.CreateManualWorkInput{
+			UUID:     id,
+			Category: "novel",
+			Status:   "active",
+			Title:    "Work " + id,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ser, err := store.CreateSeries("Tên Series Cũ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddWorkToSeries(ser.UUID, "w-1", "Bản gốc"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddWorkToSeries(ser.UUID, "w-2", "Ngoại truyện"); err != nil {
+		t.Fatal(err)
+	}
+	// Đặt updated_at của Series local cũ hơn bản nhập.
+	if _, err := store.DB().Exec(`UPDATE series SET updated_at = '2025-01-01T00:00:00Z' WHERE uuid = ?`, ser.UUID); err != nil {
+		t.Fatal(err)
+	}
+
+	baseSnap, err := ReadLibrarySnapshot(store, "1.2.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Bản nhập có cùng Series UUID nhưng đổi tên mới hơn, đổi vai trò w-1 -> "Nguyên tác",
+	// thêm thành viên mới w-3 ("Phần tiếp theo"), và KHÔNG chứa w-2.
+	incSnap := baseSnap
+	incSnap.Series = []SnapshotSeries{
+		{
+			UUID:      ser.UUID,
+			Name:      "Tên Series Mới",
+			UpdatedAt: "2026-06-01T00:00:00Z",
+			Members: []SnapshotSeriesMember{
+				{WorkUUID: "w-1", Role: "Nguyên tác"},
+				{WorkUUID: "w-3", Role: "Phần tiếp theo"},
+			},
+		},
+	}
+
+	plan, err := PlanMerge(store, incSnap)
+	if err != nil {
+		t.Fatalf("PlanMerge failed: %v", err)
+	}
+	if plan.SeriesUpdatedCount != 1 || plan.SeriesNewCount != 0 {
+		t.Fatalf("expected SeriesUpdatedCount=1 SeriesNewCount=0, got %+v", plan)
+	}
+
+	// 1. Với MergeKeepLocal: giữ nguyên tên Series cũ & vai trò cũ của w-1, giữ w-2, nhưng vẫn gộp thêm thành viên mới w-3.
+	resKeep, err := ApplyMerge(store, "", incSnap, "", MergeOptions{
+		DefaultStrategy: MergeKeepLocal,
+	})
+	if err != nil {
+		t.Fatalf("ApplyMerge MergeKeepLocal failed: %v", err)
+	}
+	if resKeep.SeriesUpdated != 1 {
+		t.Fatalf("expected SeriesUpdated=1 when new member w-3 joined, got %+v", resKeep)
+	}
+	d1Keep, err := store.GetWorkDetail("w-1")
+	if err != nil || d1Keep.Series == nil {
+		t.Fatalf("expected series on w-1, err=%v", err)
+	}
+	if d1Keep.Series.Name != "Tên Series Cũ" {
+		t.Fatalf("expected MergeKeepLocal to keep old series name, got %q", d1Keep.Series.Name)
+	}
+	roleMapKeep := map[string]string{}
+	for _, m := range d1Keep.Series.Members {
+		roleMapKeep[m.Work.UUID] = m.Role
+	}
+	if len(roleMapKeep) != 3 || roleMapKeep["w-1"] != "Bản gốc" || roleMapKeep["w-2"] != "Ngoại truyện" || roleMapKeep["w-3"] != "Phần tiếp theo" {
+		t.Fatalf("unexpected members after MergeKeepLocal: %+v", roleMapKeep)
+	}
+
+	// 2. Với MergeUseNewer: incoming có series.updated_at mới hơn -> cập nhật tên Series mới & vai trò w-1,
+	//    nhưng tuyệt đối KHÔNG xóa thành viên w-2 đang có ở local.
+	resNewer, err := ApplyMerge(store, "", incSnap, "", MergeOptions{
+		DefaultStrategy: MergeUseNewer,
+	})
+	if err != nil {
+		t.Fatalf("ApplyMerge MergeUseNewer failed: %v", err)
+	}
+	if resNewer.SeriesUpdated != 1 {
+		t.Fatalf("expected SeriesUpdated=1 on MergeUseNewer, got %+v", resNewer)
+	}
+	d1Newer, err := store.GetWorkDetail("w-1")
+	if err != nil || d1Newer.Series == nil {
+		t.Fatalf("expected series on w-1 after MergeUseNewer, err=%v", err)
+	}
+	if d1Newer.Series.Name != "Tên Series Mới" {
+		t.Fatalf("expected series name updated to 'Tên Series Mới', got %q", d1Newer.Series.Name)
+	}
+	roleMapNewer := map[string]string{}
+	for _, m := range d1Newer.Series.Members {
+		roleMapNewer[m.Work.UUID] = m.Role
+	}
+	if len(roleMapNewer) != 3 || roleMapNewer["w-1"] != "Nguyên tác" || roleMapNewer["w-2"] != "Ngoại truyện" || roleMapNewer["w-3"] != "Phần tiếp theo" {
+		t.Fatalf("unexpected members after MergeUseNewer: %+v", roleMapNewer)
 	}
 }

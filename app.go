@@ -25,8 +25,8 @@ import (
 	"mediavault/internal/update"
 )
 
-// appVersion có thể được truyền lúc build bản phát hành qua: -ldflags "-X main.appVersion=1.0.0"
-var appVersion = "0.1.0"
+// appVersion có thể được truyền lúc build bản phát hành qua: -ldflags "-X main.appVersion=1.2.0"
+var appVersion = "1.2.0"
 
 // AppInfo cung cấp thông tin cơ bản và đường dẫn portable cho giao diện hiển thị.
 type AppInfo struct {
@@ -2163,7 +2163,7 @@ func (a *App) RestoreBackupZIPOverwrite(zipPath string) (backup.RestoreResult, e
 		return backup.RestoreResult{}, errStoreNotReady
 	}
 
-	// 2. Tự động tạo 1 bản sao lưu ZIP an toàn vào data/backups/ trước khi ghi đè (giữ tối đa 10 bản).
+	// 2. Tự động tạo 1 bản sao lưu ZIP an toàn vào data/backups/ trước khi ghi đè (giữ tối đa 5 bản).
 	safetyPath, err := backup.CreateSafetyBackup(a.store, a.paths.CoversDir, a.paths.BackupsDir, appVersion)
 	if err != nil {
 		return backup.RestoreResult{}, err

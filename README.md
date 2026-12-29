@@ -13,7 +13,8 @@
 - **4 mục riêng biệt:** `Game`, `Anime`, `Manga`, `Novel` (mỗi mục có nhãn trạng thái tự nhiên riêng: *Đang chơi / Đã chơi*, *Đang xem / Đã xem*, *Đang đọc / Đã đọc*, *Dự định*, *Dropped*).
 - **Tìm & thêm từ nguồn ngoài:**
   - **AniList** (miễn phí, không cần API key): Anime, Manga, Light Novel.
-  - **RAWG** (miễn phí, mỗi người tự dán API key cá nhân trong *Cài đặt*): Game, hệ máy phát hành, DLC/bản mở rộng.
+  - **RanobeDB** (miễn phí, không cần API key): Light Novel kèm đầy đủ danh sách tập (Vol) đã phát hành.
+  - **RAWG** (miễn phí, mỗi người tự dán API key cá nhân trong *Cài đặt → Nguồn dữ liệu*): Game, hệ máy phát hành, DLC/bản mở rộng.
   - Tự động tải ảnh bìa về lưu cục bộ (`data/covers/`) để xem offline; tự thích ứng khung **`2:3`** (ảnh dọc) và **`16:9`** (ảnh ngang).
   - Cảnh báo trùng theo nguồn/ID và trùng tên cùng mục; cho phép **gắn/đổi nguồn** về sau cho tác phẩm đã nhập tay.
 - **Tách dữ liệu gốc & phần sửa tay:** Trường nào bạn sửa đổi sẽ được **khóa** (làm mới không ghi đè), kèm nút **Hoàn tác** từng trường về dữ liệu gốc của nguồn ngay cả khi offline.
@@ -22,7 +23,7 @@
 - **Studio / Tác giả & Series:** Bấm vào Studio/Tác giả hoặc Tag để lọc các tác phẩm cùng nhóm; gom **Series / Franchise** kèm gợi ý nối tự động từ dữ liệu `relations` của API.
 - **3 chế độ xem & điều khiển nhanh:** `Chi tiết` (Master–Detail), `Danh sách` (bảng sắp xếp theo cột), `Lưới` (poster phẳng); menu chuột phải trên cả 3 chế độ; tìm kiếm không dấu theo tên chính, tên Nhật và tên phụ.
 - **Sao lưu & Khôi phục:** Xuất/nhập **ZIP** (dữ liệu + ảnh bìa) và **JSON** (dữ liệu gọn nhẹ); hỗ trợ **Ghi đè toàn bộ** (tự tạo backup an toàn vào `data/backups/`) và **Gộp (Merge)** xử lý xung đột. *Không bao giờ đóng gói `config.json` (API key).*
-- **Giao diện:** Dark Mode / Light Mode + 2 màu nhấn (*Xanh thép* / *Cam gạch*), nút chuyển nhanh ở đáy Sidebar.
+- **Giao diện & Cài đặt 4 tab:** Chế độ **Tối** / **Gradient** (phối ánh nền theo màu nhấn), 6 màu nhấn sẵn + bảng chọn màu **RGB** tùy ý, tùy chọn **Font chữ giao diện** (`Be Vietnam Pro` mặc định đóng gói cục bộ, `Segoe UI`, hoặc font cài sẵn trên máy; số liệu luôn dùng `JetBrains Mono` đóng gói cục bộ). Hộp thoại Cài đặt chia 4 tab: *Giao diện* · *Nguồn dữ liệu* · *Sao lưu & Dữ liệu* · *Cập nhật & Thông tin*.
 - **Tự cập nhật:** Kiểm tra bản phát hành mới từ GitHub Releases, xác thực **SHA-256**, tự thay file `.exe` an toàn và giữ nguyên `data/`.
 
 ---
@@ -34,8 +35,8 @@
    > Nếu Windows SmartScreen cảnh báo (vì file `.exe` không ký số), bấm **More info → Run anyway**.
 3. Để tìm và thêm **Game** từ RAWG:
    - Đăng ký API key miễn phí tại [rawg.io/apidocs](https://rawg.io/apidocs) (20.000 lượt/tháng cho mục đích cá nhân).
-   - Mở **Cài đặt** trong MediaVault → dán key → **Kiểm tra kết nối** → **Lưu**.
-   > **Anime, Manga và Light Novel** dùng AniList công khai nên không cần API key.
+   - Mở **Cài đặt → Nguồn dữ liệu** trong MediaVault → dán key → **Kiểm tra kết nối** → **Lưu API key**.
+   > **Anime, Manga và Light Novel** dùng AniList & RanobeDB công khai nên không cần API key.
 
 ### Cấu trúc thư mục portable
 
@@ -43,11 +44,11 @@
 MediaVault/
 ├── MediaVault.exe          # File chạy duy nhất
 └── data/
-    ├── library.db          # SQLite chứa toàn bộ thư viện
-    ├── config.json         # Cài đặt riêng máy (API key, theme, màu nhấn)
+    ├── library.db          # SQLite chứa toàn bộ thư viện (schema v7)
+    ├── config.json         # Cài đặt riêng máy (API key, chế độ hiển thị, màu nhấn, font chữ, tự sao lưu)
     ├── covers/             # Ảnh bìa tải về cục bộ
     ├── webview/            # Cache của WebView2 (không sinh dữ liệu ở %APPDATA%)
-    └── backups/            # Tối đa 10 bản sao lưu tự động gần nhất
+    └── backups/            # Tối đa 5 bản sao lưu tự động gần nhất mỗi loại
 ```
 
 Muốn chuyển sang máy khác, chỉ cần chép nguyên thư mục `MediaVault/`.
@@ -171,6 +172,7 @@ MediaVault/
 ├── attach_search.go              # Tìm kiếm phục vụ gắn/đổi nguồn cho tác phẩm đã có
 ├── batch_add.go                  # Tìm và thêm hàng loạt tác phẩm từ nguồn
 ├── covers.go                     # Xử lý đọc/ghi ảnh bìa an toàn (chống path traversal)
+├── recommendations.go            # Tải gợi ý Liên quan & Cùng tác giả/studio/hãng (phân trang)
 ├── .github/workflows/release.yml # Tự động test, build, tạo SHA256SUMS.txt và đăng Release khi push tag
 ├── build/
 │   ├── appicon.svg               # Icon gốc vector SVG (nguồn của appicon.png và icon.ico)
@@ -182,7 +184,7 @@ MediaVault/
 │   ├── paths/           # Đường dẫn portable, replace file nguyên tử, single-instance lock
 │   ├── config/          # Đọc/ghi data/config.json
 │   ├── covers/          # Tối ưu ảnh bìa và kiểm tra an toàn trước khi giải mã
-│   ├── db/              # SQLite, migration (schema v6, tự backup), truy vấn, tiến độ, Series, refresh
+│   ├── db/              # SQLite, migration (schema v7, tự backup), truy vấn, tiến độ, Series, refresh
 │   ├── sources/         # Adapter chung + AniList + RanobeDB + RAWG + tải ảnh bìa (chống SSRF)
 │   ├── backup/          # Sao lưu/khôi phục ZIP & JSON + logic Gộp (Merge)
 │   └── update/          # Kiểm tra GitHub Releases, xác thực SHA-256, đổi/rollback .exe
@@ -196,4 +198,5 @@ MediaVault/
 - Thư mục `data/` đã nằm trong `.gitignore` — **không bao giờ** đưa API key hay thư viện cá nhân lên Git.
 - Dữ liệu Game được cung cấp bởi [**RAWG**](https://rawg.io) (chỉ dùng cho mục đích cá nhân, phi thương mại, tối đa 20.000 lượt/tháng).
 - Dữ liệu Anime, Manga và Light Novel được lấy từ [**AniList**](https://anilist.co) cho mục đích lưu trữ cá nhân, phi thương mại.
+- Dữ liệu Light Novel bổ sung được cung cấp bởi [**RanobeDB**](https://ranobedb.org) (giấy phép ODbL 1.0 / DbCL 1.0, phi thương mại).
 - Xem chi tiết thiết kế và tài liệu kỹ thuật trong thư mục [`docs/`](docs/).

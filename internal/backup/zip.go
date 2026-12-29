@@ -531,19 +531,19 @@ func ReplaceLibraryFiles(dbPath, coversDir string, staged *StagedRestore) error 
 }
 
 // CreateSafetyBackup tạo một bản sao lưu ZIP tự động trong data/backups/ trước khi ghi đè/gộp
-// và dọn giữ tối đa 10 bản mới nhất.
+// và dọn giữ tối đa 5 bản mới nhất.
 func CreateSafetyBackup(store *db.Store, coversDir, backupsDir, appVersion string) (string, error) {
 	return createSafetyBackupWithPrefix(store, coversDir, backupsDir, appVersion, "pre-restore", "khôi phục")
 }
 
 // CreatePreDeleteBackup tạo một bản sao lưu ZIP tự động trong data/backups/ trước khi xóa hàng loạt
-// và dọn giữ tối đa 10 bản mới nhất. Nếu tạo thất bại, người gọi PHẢI dừng và không xóa tác phẩm nào.
+// và dọn giữ tối đa 5 bản mới nhất. Nếu tạo thất bại, người gọi PHẢI dừng và không xóa tác phẩm nào.
 func CreatePreDeleteBackup(store *db.Store, coversDir, backupsDir, appVersion string) (string, error) {
 	return createSafetyBackupWithPrefix(store, coversDir, backupsDir, appVersion, "pre-delete", "xóa hàng loạt")
 }
 
 // CreatePreOptimizeBackup tạo một bản sao lưu ZIP tự động trong data/backups/ trước khi nén ảnh bìa hàng loạt
-// và dọn giữ tối đa 10 bản mới nhất. Nếu tạo thất bại, người gọi PHẢI dừng và không nén ảnh nào.
+// và dọn giữ tối đa 5 bản mới nhất. Nếu tạo thất bại, người gọi PHẢI dừng và không nén ảnh nào.
 func CreatePreOptimizeBackup(store *db.Store, coversDir, backupsDir, appVersion string) (string, error) {
 	return createSafetyBackupWithPrefix(store, coversDir, backupsDir, appVersion, "pre-optimize", "tối ưu ảnh bìa")
 }

@@ -26,17 +26,14 @@ Tài liệu này quy định chuẩn giao diện cho ứng dụng desktop Window
 | Chữ phụ (`--text-sub`) | `#ABABB5` | Tên gốc, nhãn phụ, mô tả |
 | Chữ mờ (`--text-mute`) | `#90909A` | Placeholder, ngày tháng, ID nguồn |
 
-### Light Mode (Tùy chọn chuyển đổi)
-- Nền chính: `#F4F4F2` · Panel: `#FAFAFA` · Control: `#EAEAE7` · Hover: `#E3E3DF`
-- Viền chính: `#DCDCD8` · Viền phụ: `#E8E8E4`
-- Chữ chính: `#1B1B1E` · Chữ phụ: `#4E4E57` · Chữ mờ: `#62626B`
+### Chế độ Gradient (Tùy chọn chuyển đổi — giữ key `"light"` trong `config.json` để tương thích ngược)
+- Nền cửa sổ dùng gradient tối sâu ánh nhẹ theo màu nhấn hiện tại (`--grad-bg`), panel bán trong suốt (`rgba(18, 18, 24, 0.62)`), viền ánh theo màu nhấn (`--grad-border`).
+- Modal, menu chuột phải (`.ctx-menu`) và bảng Bộ lọc dùng nền đậm `rgba(18, 18, 26, 0.92)` kèm `backdrop-filter: blur(12px)` để giữ độ tương phản sắc nét.
 
 ### Màu nhấn duy nhất (Accent)
 Chỉ dùng cho: nút hành động chính, gạch chân tab đang chọn, viền trái dòng đang chọn, thanh tiến độ và biểu tượng khóa trường.
-- **Xanh thép (Mặc định):** `#4C82F7` (hover `#3B70E6`, nền dòng chọn Dark `#252A34` / Light `#E8EEF9`)
-- **Cam gạch (Tùy chọn):** `#D96B43` (hover `#C55D37`, nền dòng chọn Dark `#2F2522` / Light `#F5E8E3`)
-
-- **Nền nút chính có chữ trắng (`--accent-fill`):** Xanh `#3566D6` (hover `#2F5BC4`), Cam `#B0502C` (hover `#98431F`). Màu nhấn gốc dùng cho vạch, gạch chân, thanh tiến độ.
+- **6 bộ màu chọn nhanh:** Xanh thép (`#4C82F7`, mặc định), Cam gạch (`#D96B43`), Xanh ngọc (`#2EA89C`), Xanh lá (`#4EA86E`), Tím oải hương (`#8B6CF6`), Hồng đào (`#D95B82`).
+- **Tùy chọn RGB tự do (`#RRGGBB`):** Hỗ trợ bảng chọn màu hệ thống + ô nhập mã Hex; tự tính các sắc độ hover, nền nút chính (`--accent-fill`, tự đổi màu chữ tương phản trắng/đen), nền dòng chọn và nền Gradient tương ứng.
 
 ### 4 chấm màu trạng thái (`6px` tròn)
 Không dùng badge nền màu cầu vồng; chỉ hiển thị 1 chấm màu nhỏ kèm chữ ngắn gọn:
@@ -50,9 +47,8 @@ Nơi chỉ hiện chấm (không kèm chữ) phải có tooltip tên trạng th�
 ---
 
 ## 3. Chữ viết (Typography) & Hình khối
-- **Font chữ giao diện:** `Be Vietnam Pro` (hiển thị dấu tiếng Việt sắc nét). Font dự phòng cho chữ Nhật: `Yu Gothic UI`, `Meiryo`; gắn `lang="ja"` cho tên tiếng Nhật. Cỡ chữ chuẩn `12.5px`, line-height `1.45`.
-- **Đóng gói font trong app**, không tải từ mạng.
-- **Font số & mã:** `JetBrains Mono` kết hợp `font-variant-numeric: tabular-nums` cho số tập/vol, năm phát hành, ngày tháng, ID nguồn, số đếm.
+- **Font chữ giao diện:** Đóng gói cục bộ **`Be Vietnam Pro`** (400/500/600/700, đủ bộ tiếng Việt & Latin, `.woff2`) trong `frontend/src/assets/fonts/`, không tải từ mạng. Trong *Cài đặt → Giao diện*, người dùng chọn được 3 chế độ: *Be Vietnam Pro* (mặc định), *Segoe UI* (hệ thống Windows), hoặc *Tùy chọn trên máy...* (nhập tên font cài sẵn trên máy, tự lùi về *Be Vietnam Pro* nếu thiếu). Font dự phòng cho chữ Nhật: `Yu Gothic UI`, `Meiryo`; gắn `lang="ja"` cho tên tiếng Nhật. Cỡ chữ chuẩn `12.5px`, line-height `1.45`.
+- **Font số & mã:** Đóng gói cục bộ **`JetBrains Mono`** (Variable 400–700, `.woff2`) kết hợp `font-variant-numeric: tabular-nums` cho số tập/vol/chương, năm phát hành, ngày tháng, ID nguồn, mã Hex/RGB và số đếm (giữ cố định không đổi theo font giao diện).
 - **Bo góc nhỏ nhất quán:**
   - Nút/input/tag/ảnh bìa: `2px–4px`
   - Modal/context menu: `4px`
@@ -77,7 +73,7 @@ Nơi chỉ hiện chấm (không kèm chữ) phải có tooltip tên trạng th�
 
 2. **Sidebar trái (`168px`, cố định):**
    - Nhóm *Thư viện*: `Tất cả`, `Game`, `Anime`, `Manga`, `Novel` kèm số lượng căn phải.
-   - Đáy sidebar: `Làm mới nhóm`, `Xóa hàng loạt`, `Sao lưu & Khôi phục`, `Cài đặt`, nút chuyển nhanh `Dark / Light`.
+   - Đáy sidebar: `Làm mới nhóm`, `Xóa hàng loạt`, `Sao lưu & Khôi phục`, `Cài đặt`, nút chuyển nhanh `Chế độ tối / Chế độ Gradient`.
 
 3. **Vùng giữa (linh hoạt):**
    - **Thanh 4 tab trạng thái kiểu Benri (cao `36px`):** `Tất cả` · 4 trạng thái (tự đổi nhãn theo mục đang chọn ở Sidebar: *Game* dùng `Đang chơi / Đã chơi / Dự định chơi`; *Anime* dùng `Đang xem / Đã xem / Dự định xem`; *Manga & Novel* dùng `Đang đọc / Đã đọc / Dự định đọc`; *Tất cả* dùng `Đang theo dõi/chơi / Đã hoàn thành / Dự định xem/chơi`), kèm chấm màu và số lượng nhỏ.
@@ -130,7 +126,11 @@ Khung **Master–Detail** luôn mở sẵn:
 - **Chỉnh sửa:** đánh dấu trường đã khóa, sửa được tên phụ, chọn tay Tình trạng phát hành (cho Anime, Manga, Novel, kể cả khi tác phẩm chưa có dữ liệu).
 - **Series:** tạo, đổi tên, xóa; tìm và thêm/gỡ tác phẩm.
 - **Sao lưu & Khôi phục:** xuất ZIP/JSON; chọn Ghi đè hoặc Gộp; danh sách xung đột, có lựa chọn áp dụng cho tất cả.
-- **Cài đặt:** RAWG API key (ẩn/hiện, nút kiểm tra kết nối), giao diện & màu nhấn, tự sao lưu ZIP mỗi lần đóng app (bật/tắt, chọn thư mục, giữ 5 ngày gần nhất), phiên bản và kiểm tra cập nhật (có nhãn báo nhẹ trên Toolbar khi mở app nếu có bản mới, không tự cài).
+- **Cài đặt (4 tab):**
+  - *Giao diện:* Chế độ Tối / Gradient, 6 màu nhấn sẵn + bảng chọn màu RGB (`#RRGGBB`), và chọn Font chữ giao diện (*Be Vietnam Pro* mặc định / *Segoe UI* / *Tùy chọn trên máy...*).
+  - *Nguồn dữ liệu:* RAWG API key (ẩn/hiện, kiểm tra kết nối, nút *Lưu API key* ngay trong tab) và tóm tắt nguồn miễn phí (AniList, RanobeDB).
+  - *Sao lưu & Dữ liệu:* Tự sao lưu ZIP mỗi lần đóng app (bật/tắt, chọn thư mục, giữ 5 ngày gần nhất) và dọn bộ nhớ đệm WebView2 (`data/webview/`).
+  - *Cập nhật & Thông tin:* Phiên bản, kho GitHub, đường dẫn `data/` và kiểm tra/tự cập nhật (có nhãn báo nhẹ trên Toolbar và chấm báo trên tab khi có bản mới, không tự cài).
 - **Xác nhận xóa:** nêu tên tác phẩm.
 - **Trạng thái cần thiết kế:** kho trống (lần đầu mở), không có kết quả, mất mạng, lỗi API, thiếu API key, đang làm mới, thiếu ảnh bìa.
 

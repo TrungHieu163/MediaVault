@@ -96,7 +96,7 @@ interface AppState {
 }
 
 const state: AppState = {
-  version: "0.1.0",
+  version: "1.2.0",
   viewMode: "details",
   activeCategory: "all",
   activeStatus: "all",

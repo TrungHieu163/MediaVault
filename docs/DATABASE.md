@@ -131,9 +131,9 @@ CREATE TABLE series_members (
 -- Mỗi tác phẩm thuộc tối đa 1 Series; sau này muốn nới thì chỉ cần bỏ index này
 CREATE UNIQUE INDEX one_series_per_work ON series_members(work_uuid);
 
-CREATE TABLE source_relations (      -- lưu quan hệ từ AniList / RAWG để gợi ý nối Series
+CREATE TABLE source_relations (      -- lưu quan hệ từ AniList / RanobeDB / RAWG để gợi ý nối Series (kèm đối chiếu chéo offline RanobeDB ↔ AniList qua raw_json)
   work_uuid        TEXT NOT NULL REFERENCES works(uuid) ON DELETE CASCADE,
-  source           TEXT NOT NULL,    -- 'anilist' | 'rawg'
+  source           TEXT NOT NULL,    -- 'anilist' | 'ranobedb' | 'rawg'
   target_source_type TEXT NOT NULL CHECK (target_source_type IN ('game','anime','manga','novel')),
   target_source_id TEXT NOT NULL,
   relation         TEXT NOT NULL,    -- 'SOURCE' | 'ADAPTATION' | 'PARENT' | 'PREQUEL' | 'SEQUEL' | 'SIDE_STORY' | 'SPIN_OFF' | 'SERIES'
@@ -219,7 +219,7 @@ MediaVault/
 ├── docs/                    # tài liệu thiết kế & kế hoạch
 ├── internal/
 │   ├── paths/               # tính đường dẫn data/ theo vị trí file .exe, khóa pre-launch single instance, replace nguyên tử
-│   ├── config/              # đọc/ghi data/config.json (RAWG API key, theme, màu nhấn, auto-backup)
+│   ├── config/              # đọc/ghi data/config.json (RAWG API key, theme Tối/Gradient, màu nhấn RGB, ui_font, auto-backup)
 │   ├── covers/              # kiểm tra/tối ưu ảnh bìa (resize, nén JPEG, chặn decompression bomb)
 │   ├── db/                  # mở SQLite, migration (PRAGMA user_version v7 + tự backup), truy vấn + unit test
 │   ├── sources/             # source.go (interface chung), anilist.go, ranobedb.go, rawg.go, cover.go (chống SSRF)
@@ -231,8 +231,8 @@ MediaVault/
     ├── tsconfig.json
     └── src/
         ├── main.ts          # khởi chạy app, đăng ký phím tắt toàn cục
-        ├── styles/          # tokens.css (Dark/Light + Accent), layout.css, components.css
-        ├── assets/          # font Be Vietnam Pro & JetBrains Mono đóng gói cục bộ, icon SVG nét mảnh
+        ├── styles/          # fonts.css (@font-face cục bộ), tokens.css (Tối/Gradient + Màu nhấn), layout.css, components.css
+        ├── assets/fonts/    # 15 file .woff2 Be Vietnam Pro & JetBrains Mono đóng gói cục bộ (offline)
         ├── api/             # wrapper mỏng gọi các hàm Go của Wails
         ├── state/           # trạng thái đang chọn, chế độ xem, bộ lọc
         └── ui/              # toolbar, sidebar, masterList, detailPane, listView, gridView, modals, contextMenu

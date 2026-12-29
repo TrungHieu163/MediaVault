@@ -25,8 +25,8 @@ import (
 	"mediavault/internal/update"
 )
 
-// appVersion có thể được truyền lúc build bản phát hành qua: -ldflags "-X main.appVersion=1.2.0"
-var appVersion = "1.2.0"
+// appVersion có thể được truyền lúc build bản phát hành qua: -ldflags "-X main.appVersion=1.3.0"
+var appVersion = "1.3.0"
 
 // AppInfo cung cấp thông tin cơ bản và đường dẫn portable cho giao diện hiển thị.
 type AppInfo struct {

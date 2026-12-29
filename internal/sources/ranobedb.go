@@ -354,6 +354,7 @@ func (a *RanobeDBAdapter) Search(ctx context.Context, category, query string) ([
 }
 
 // SearchByCreator tìm Light Novel trên RanobeDB theo tên tác giả (qua /staff rồi /series?staff=...).
+// Ưu tiên khớp đúng tên tác giả trước (hỗ trợ đảo họ-tên); chỉ mở rộng gộp tối đa 3 tác giả gần nhất khi không ai khớp đúng.
 func (a *RanobeDBAdapter) SearchByCreator(ctx context.Context, category, creator string) ([]SearchItem, error) {
 	if !a.SupportsCategory(category) {
 		return nil, fmt.Errorf("RanobeDB chỉ hỗ trợ mục Novel")
@@ -365,16 +366,19 @@ func (a *RanobeDBAdapter) SearchByCreator(ctx context.Context, category, creator
 
 	staffParams := url.Values{}
 	staffParams.Set("q", q)
-	staffParams.Set("limit", "3")
+	staffParams.Set("limit", "5")
 	staffBody, err := a.doGet(ctx, a.baseURL()+"/staff?"+staffParams.Encode())
 	if err != nil {
 		return nil, err
 	}
 
+	type rdbStaffEntry struct {
+		ID     int     `json:"id"`
+		Name   string  `json:"name"`
+		Romaji *string `json:"romaji"`
+	}
 	var staffResp struct {
-		Staff []struct {
-			ID int `json:"id"`
-		} `json:"staff"`
+		Staff []rdbStaffEntry `json:"staff"`
 	}
 	if err := json.Unmarshal(staffBody, &staffResp); err != nil {
 		return nil, fmt.Errorf("không đọc được danh sách tác giả từ RanobeDB: %w", err)
@@ -383,12 +387,30 @@ func (a *RanobeDBAdapter) SearchByCreator(ctx context.Context, category, creator
 		return []SearchItem{}, nil
 	}
 
-	seen := map[int]bool{}
-	items := make([]SearchItem, 0, 20)
+	chosen := make([]rdbStaffEntry, 0, len(staffResp.Staff))
 	for _, st := range staffResp.Staff {
 		if st.ID <= 0 {
 			continue
 		}
+		if MatchCreatorName(q, derefStr(st.Romaji)) || MatchCreatorName(q, st.Name) {
+			chosen = append(chosen, st)
+		}
+	}
+	if len(chosen) == 0 {
+		for _, st := range staffResp.Staff {
+			if st.ID <= 0 {
+				continue
+			}
+			chosen = append(chosen, st)
+			if len(chosen) >= 3 {
+				break
+			}
+		}
+	}
+
+	seen := map[int]bool{}
+	items := make([]SearchItem, 0, 20)
+	for _, st := range chosen {
 		sp := url.Values{}
 		sp.Set("staff", strconv.Itoa(st.ID))
 		sp.Set("limit", "20")

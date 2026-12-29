@@ -129,13 +129,25 @@ func (a *App) GetWorkRecommendations(workUUID string) (RecommendationsResponse, 
 		CreatorWorks: []sources.RecommendedItem{},
 	}
 
-	creatorName := ""
-	if len(work.Creators) > 0 {
-		creatorName = strings.TrimSpace(work.Creators[0])
+	creatorCandidates := make([]string, 0, len(work.Creators))
+	seenCreators := map[string]bool{}
+	for _, rawC := range work.Creators {
+		c := strings.TrimSpace(rawC)
+		if c == "" {
+			continue
+		}
+		key := strings.ToLower(c)
+		if seenCreators[key] {
+			continue
+		}
+		seenCreators[key] = true
+		creatorCandidates = append(creatorCandidates, c)
 	}
-	resp.CreatorName = creatorName
+	if len(creatorCandidates) > 0 {
+		resp.CreatorName = creatorCandidates[0]
+	}
 
-	if work.Source == "" && creatorName == "" {
+	if work.Source == "" && len(creatorCandidates) == 0 {
 		resp.Notice = "Tác phẩm nhập tay chưa gắn nguồn và chưa có Studio/tác giả để tìm gợi ý."
 		return resp, nil
 	}
@@ -234,34 +246,61 @@ func (a *App) GetWorkRecommendations(workUUID string) (RecommendationsResponse, 
 	}
 
 	// 2. Nhóm "Cùng tác giả/studio/hãng" (mới nhất trước, mỗi lần 12 bộ, không lặp nhóm Liên quan).
-	if creatorName != "" && hasCreatorFetcher {
-		// Tôn trọng giới hạn AniList nếu số lượt còn lại thấp sau bước tải Liên quan.
-		if sourceName == "anilist" && a.anilist != nil && len(notices) == 0 {
-			if rem := a.anilist.LastRateLimitRemaining(); rem >= 0 && rem <= 3 {
-				_ = sleepWithContext(ctx, 2200*time.Millisecond)
+	// Nếu tác phẩm có nhiều đồng tác giả/studio và người đầu tiên không tìm thấy trên nguồn (ErrCreatorNotFound),
+	// tự động thử lần lượt người kế tiếp trước khi báo không tìm thấy.
+	if len(creatorCandidates) > 0 && hasCreatorFetcher {
+		var (
+			lastCreatorErr error
+			matchedCreator bool
+		)
+		for idx, candName := range creatorCandidates {
+			// Tôn trọng giới hạn AniList nếu số lượt còn lại thấp sau bước tải trước đó.
+			if sourceName == "anilist" && a.anilist != nil && (idx > 0 || len(notices) == 0) {
+				if rem := a.anilist.LastRateLimitRemaining(); rem >= 0 && rem <= 3 {
+					_ = sleepWithContext(ctx, 2200*time.Millisecond)
+				}
 			}
-		}
 
-		sess := &recSession{
-			source:      sourceName,
-			category:    work.Category,
-			creatorName: creatorName,
-			nextPage:    1,
-			apiHasMore:  true,
-			shownKeys:   shownKeys,
-			updatedAt:   time.Now(),
-		}
+			candShown := make(map[string]bool, len(shownKeys))
+			for k, v := range shownKeys {
+				candShown[k] = v
+			}
 
-		items, hasMore, cErr := a.collectCreatorBatch(ctx, creatorFetcher, sess, existingKeys, aniListNovelMap)
-		if cErr != nil {
-			notices = append(notices, gentleRecError(cErr, sourceName))
-		} else {
+			sess := &recSession{
+				source:      sourceName,
+				category:    work.Category,
+				creatorName: candName,
+				nextPage:    1,
+				apiHasMore:  true,
+				shownKeys:   candShown,
+				updatedAt:   time.Now(),
+			}
+
+			items, hasMore, cErr := a.collectCreatorBatch(ctx, creatorFetcher, sess, existingKeys, aniListNovelMap)
+			if cErr != nil {
+				lastCreatorErr = cErr
+				if errors.Is(cErr, sources.ErrCreatorNotFound) && idx < len(creatorCandidates)-1 {
+					continue
+				}
+				break
+			}
+
 			for i := range items {
 				annotatePossibleDuplicate(&items[i], titleIndex)
 			}
+			resp.CreatorName = candName
 			resp.CreatorWorks = items
 			resp.CreatorHasMore = hasMore
 			a.saveRecSession(workUUID, sess)
+			matchedCreator = true
+			break
+		}
+
+		if !matchedCreator {
+			a.deleteRecSession(workUUID)
+			if lastCreatorErr != nil {
+				notices = append(notices, gentleRecError(lastCreatorErr, sourceName))
+			}
 		}
 	} else {
 		a.deleteRecSession(workUUID)

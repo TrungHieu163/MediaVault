@@ -175,10 +175,30 @@ export function openSeriesModal(opts: SeriesModalOptions): void {
   let activeSeriesUUID: string | null = opts.contextWork?.series?.uuid ?? null;
   let activeSeriesDetail: SeriesDetail | null = null;
   let allWorks: WorkSummary[] = [];
+  let searchMatchedWorks: WorkSummary[] | null = null;
   let workSearchQuery = "";
+  let searchTimer: number | null = null;
+  let searchSeq = 0;
   let confirmDelete = false;
   let dirty = false;
   let loadSeq = 0;
+
+  const queryWorksForSeries = (q: string) =>
+    api.queryWorks({
+      category: "all",
+      status: "all",
+      query: q,
+      source: "",
+      manualOnly: false,
+      hasLockedFields: false,
+      missingCover: false,
+      year: null,
+      platform: "",
+      seriesUuid: "",
+      creator: "",
+      tags: [],
+      sortBy: "title_asc",
+    });
 
   const showError = (msg: string) => {
     errBox.textContent = msg;
@@ -382,7 +402,7 @@ export function openSeriesModal(opts: SeriesModalOptions): void {
     const addFilterRow = el("div", "series-add-controls");
     const searchInput = el("input", "input");
     searchInput.type = "text";
-    searchInput.placeholder = "Tìm tác phẩm trong thư viện...";
+    searchInput.placeholder = "Tìm theo tên, tên phụ, Studio/tác giả...";
     searchInput.value = workSearchQuery;
 
     const addRolePicker = createRolePicker("");
@@ -391,13 +411,11 @@ export function openSeriesModal(opts: SeriesModalOptions): void {
     const candListEl = el("div", "series-cand-list");
     const memberSet = new Set(detail.members.map((m) => m.work.uuid));
 
-    const renderCandidates = () => {
-      const q = workSearchQuery.trim().toLowerCase();
+    const renderCandidates = (sourceList: WorkSummary[]) => {
       const ctxUUID = opts.contextWork?.uuid;
 
-      const cands = allWorks
+      const cands = sourceList
         .filter((w) => !memberSet.has(w.uuid))
-        .filter((w) => !q || w.title.toLowerCase().includes(q) || w.creator.toLowerCase().includes(q))
         .sort((a, b) => {
           if (ctxUUID) {
             if (a.uuid === ctxUUID) return -1;
@@ -420,6 +438,7 @@ export function openSeriesModal(opts: SeriesModalOptions): void {
         const info = el("div", "related-info");
         const sub = [categoryLabel(w.category)];
         if (w.year) sub.push(String(w.year));
+        if (w.creator) sub.push(w.creator);
         if (w.uuid === ctxUUID) sub.push("Đang chọn");
         info.append(
           el("div", "related-title", w.title),
@@ -451,11 +470,38 @@ export function openSeriesModal(opts: SeriesModalOptions): void {
       candListEl.replaceChildren(cFrag);
     };
 
+    const runBackendSearch = (rawQuery: string) => {
+      if (searchTimer !== null) {
+        window.clearTimeout(searchTimer);
+        searchTimer = null;
+      }
+      const trimmed = rawQuery.trim();
+      if (!trimmed) {
+        searchSeq++;
+        searchMatchedWorks = null;
+        renderCandidates(allWorks);
+        return;
+      }
+      const mySeq = ++searchSeq;
+      searchTimer = window.setTimeout(async () => {
+        searchTimer = null;
+        try {
+          const matched = await queryWorksForSeries(trimmed);
+          if (mySeq !== searchSeq || activeSeriesDetail?.uuid !== detail.uuid) return;
+          searchMatchedWorks = matched;
+          renderCandidates(matched);
+        } catch (err) {
+          if (mySeq !== searchSeq) return;
+          showError(err instanceof Error ? err.message : "Không tìm được tác phẩm trong thư viện.");
+        }
+      }, 180);
+    };
+
     searchInput.addEventListener("input", () => {
       workSearchQuery = searchInput.value;
-      renderCandidates();
+      runBackendSearch(workSearchQuery);
     });
-    renderCandidates();
+    renderCandidates(workSearchQuery.trim() && searchMatchedWorks ? searchMatchedWorks : allWorks);
 
     addSec.append(addFilterRow, candListEl);
     frag.append(addSec);
@@ -485,26 +531,15 @@ export function openSeriesModal(opts: SeriesModalOptions): void {
 
   const reloadAll = async (preferSeriesUUID?: string) => {
     try {
-      const [seriesList, worksList] = await Promise.all([
+      const trimmedSearch = workSearchQuery.trim();
+      const [seriesList, worksList, matchedList] = await Promise.all([
         api.listSeries(),
-        api.queryWorks({
-          category: "all",
-          status: "all",
-          query: "",
-          source: "",
-          manualOnly: false,
-          hasLockedFields: false,
-          missingCover: false,
-          year: null,
-          platform: "",
-          seriesUuid: "",
-          creator: "",
-          tags: [],
-          sortBy: "title_asc",
-        }),
+        queryWorksForSeries(""),
+        trimmedSearch ? queryWorksForSeries(trimmedSearch) : Promise.resolve(null),
       ]);
       allSeries = seriesList;
       allWorks = worksList;
+      searchMatchedWorks = matchedList;
 
       const target = preferSeriesUUID ?? activeSeriesUUID;
       if (target && allSeries.some((s) => s.uuid === target)) {
@@ -547,6 +582,11 @@ export function openSeriesModal(opts: SeriesModalOptions): void {
 
   const cleanup = () => {
     loadSeq++;
+    searchSeq++;
+    if (searchTimer !== null) {
+      window.clearTimeout(searchTimer);
+      searchTimer = null;
+    }
     window.removeEventListener("keydown", onKeyDown);
     backdrop.remove();
     if (dirty) {

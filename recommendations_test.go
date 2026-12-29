@@ -1063,3 +1063,100 @@ func TestGetWorkRecommendations_CreatorExactMatchSwappedNameAndNotFound(t *testi
 		t.Fatalf("expected notice containing 'Không tìm thấy đúng tác giả', got %q", resMissing.Notice)
 	}
 }
+
+func TestGetWorkRecommendations_FallbackToNextCoCreator(t *testing.T) {
+	app, _ := newRecTestApp(t)
+
+	// Tác phẩm có 2 đồng tác giả (sắp theo bảng chữ cái: "Alpha Missing..." đứng đầu, "Zeta Known..." đứng sau):
+	// người đầu tiên không khớp trên AniList, người thứ hai có dữ liệu.
+	wCo, err := app.store.CreateManualWork(db.CreateManualWorkInput{
+		Category: "manga",
+		Status:   "active",
+		Title:    "Co-Authored Manga",
+		Creators: []string{"Alpha Missing Co-Author", "Zeta Known Co-Author"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wAllMissing, err := app.store.CreateManualWork(db.CreateManualWorkInput{
+		Category: "manga",
+		Status:   "active",
+		Title:    "All Missing Authors",
+		Creators: []string{"Missing A", "Missing B"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var queriedCreators []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Variables map[string]any `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		q, _ := body.Variables["q"].(string)
+		queriedCreators = append(queriedCreators, q)
+		w.Header().Set("Content-Type", "application/json")
+
+		if q == "Zeta Known Co-Author" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"Page": map[string]any{
+						"staff": []map[string]any{
+							{
+								"id":   77,
+								"name": map[string]any{"full": "Zeta Known Co-Author"},
+								"staffMedia": map[string]any{
+									"pageInfo": map[string]any{"hasNextPage": false},
+									"nodes": []map[string]any{
+										{"id": 7701, "type": "MANGA", "format": "MANGA", "status": "FINISHED", "title": map[string]any{"romaji": "Second Author Work"}},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+			return
+		}
+
+		// Không khớp tác giả
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"Page": map[string]any{
+					"staff": []map[string]any{},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	app.anilist = &sources.AniListAdapter{Endpoint: srv.URL, Client: srv.Client()}
+
+	res, err := app.GetWorkRecommendations(wCo.UUID)
+	if err != nil {
+		t.Fatalf("GetWorkRecommendations co-creator fallback failed: %v", err)
+	}
+	if res.Notice != "" {
+		t.Fatalf("expected empty notice when second co-creator succeeds, got %q", res.Notice)
+	}
+	if res.CreatorName != "Zeta Known Co-Author" {
+		t.Fatalf("expected CreatorName='Zeta Known Co-Author', got %q", res.CreatorName)
+	}
+	if len(res.CreatorWorks) != 1 || res.CreatorWorks[0].SourceID != "7701" {
+		t.Fatalf("expected #7701 from second co-creator, got %+v", res.CreatorWorks)
+	}
+	if len(queriedCreators) != 2 || queriedCreators[0] != "Alpha Missing Co-Author" || queriedCreators[1] != "Zeta Known Co-Author" {
+		t.Fatalf("expected both co-creators queried in order, got %v", queriedCreators)
+	}
+
+	// Khi tất cả đồng tác giả đều không tìm thấy -> trả Notice nhẹ như cũ.
+	resAllMissing, err := app.GetWorkRecommendations(wAllMissing.UUID)
+	if err != nil {
+		t.Fatalf("GetWorkRecommendations all-missing failed: %v", err)
+	}
+	if len(resAllMissing.CreatorWorks) != 0 || !strings.Contains(resAllMissing.Notice, "Không tìm thấy đúng tác giả") {
+		t.Fatalf("expected ErrCreatorNotFound notice when all co-creators missing, got works=%+v notice=%q", resAllMissing.CreatorWorks, resAllMissing.Notice)
+	}
+}

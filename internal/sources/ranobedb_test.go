@@ -460,3 +460,86 @@ func TestRanobeDBDecimalVolumeNotNumberedAsNextMainVol(t *testing.T) {
 		}
 	}
 }
+
+func TestRanobeDBSearchByCreatorExactMatchAndFallback(t *testing.T) {
+	var requestedStaffIDs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/staff":
+			q := r.URL.Query().Get("q")
+			if strings.Contains(q, "Nagatsuki") {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"staff": []map[string]any{
+						{"id": 10, "name": "Other Person", "romaji": "Nagatsuki Other"},
+						{"id": 11, "name": "長月達平", "romaji": "Tappei Nagatsuki"},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"staff": []map[string]any{
+					{"id": 21, "name": "A", "romaji": "Fuzzy One"},
+					{"id": 22, "name": "B", "romaji": "Fuzzy Two"},
+					{"id": 23, "name": "C", "romaji": "Fuzzy Three"},
+					{"id": 24, "name": "D", "romaji": "Fuzzy Four"},
+				},
+			})
+		case "/series":
+			sid := r.URL.Query().Get("staff")
+			requestedStaffIDs = append(requestedStaffIDs, sid)
+			idNum := 1000
+			switch sid {
+			case "10":
+				idNum = 1010
+			case "11":
+				idNum = 1011
+			case "21":
+				idNum = 1021
+			case "22":
+				idNum = 1022
+			case "23":
+				idNum = 1023
+			case "24":
+				idNum = 1024
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"series": []map[string]any{
+					{"id": idNum, "title": "Series " + sid, "publication_status": "ongoing"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := &RanobeDBAdapter{
+		BaseURL:      srv.URL,
+		SiteBaseURL:  "https://ranobedb.org",
+		ImageBaseURL: "https://images.ranobedb.org",
+		Client:       srv.Client(),
+		MinInterval:  0,
+	}
+
+	// 1. Khớp đúng tên (đảo họ tên): chỉ gọi /series?staff=11, không gọi staff=10.
+	items, err := adapter.SearchByCreator(context.Background(), "novel", "Nagatsuki Tappei")
+	if err != nil {
+		t.Fatalf("SearchByCreator exact failed: %v", err)
+	}
+	if len(items) != 1 || items[0].SourceID != "1011" {
+		t.Fatalf("expected only exact staff #11 series (1011), got %+v", items)
+	}
+	if len(requestedStaffIDs) != 1 || requestedStaffIDs[0] != "11" {
+		t.Fatalf("expected only staff=11 queried, got %v", requestedStaffIDs)
+	}
+
+	// 2. Không ai khớp đúng: mở rộng tối đa 3 tác giả đầu (21, 22, 23; không gọi 24).
+	requestedStaffIDs = nil
+	fuzzy, err := adapter.SearchByCreator(context.Background(), "novel", "Fuz")
+	if err != nil {
+		t.Fatalf("SearchByCreator fuzzy failed: %v", err)
+	}
+	if len(fuzzy) != 3 || len(requestedStaffIDs) != 3 {
+		t.Fatalf("expected 3 fuzzy results and 3 staff queries, got items=%d queries=%v", len(fuzzy), requestedStaffIDs)
+	}
+}

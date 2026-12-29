@@ -410,6 +410,29 @@ func (s *Store) GetAniListNovelMap() (map[string]string, error) {
 	return out, rows.Err()
 }
 
+// parseRanobeDBAniListID trích xuất anilist_id từ raw_json của RanobeDB (hỗ trợ cả dạng phẳng lẫn bọc trong "series").
+func parseRanobeDBAniListID(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	var parsed struct {
+		AniListID *int `json:"anilist_id"`
+		Series    *struct {
+			AniListID *int `json:"anilist_id"`
+		} `json:"series"`
+	}
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return ""
+	}
+	if parsed.AniListID != nil && *parsed.AniListID > 0 {
+		return strconv.Itoa(*parsed.AniListID)
+	}
+	if parsed.Series != nil && parsed.Series.AniListID != nil && *parsed.Series.AniListID > 0 {
+		return strconv.Itoa(*parsed.Series.AniListID)
+	}
+	return ""
+}
+
 // GetRanobeDBAniListIDs đọc toàn bộ anilist_id được lưu trong raw_json của các Novel từ RanobeDB.
 // Dùng để ẩn các Novel đã có trong thư viện qua RanobeDB khi hiển thị gợi ý từ AniList.
 func (s *Store) GetRanobeDBAniListIDs() (map[string]bool, error) {
@@ -428,19 +451,8 @@ func (s *Store) GetRanobeDBAniListIDs() (map[string]bool, error) {
 		if err := rows.Scan(&raw); err != nil {
 			return nil, err
 		}
-		var parsed struct {
-			AniListID *int `json:"anilist_id"`
-			Series    *struct {
-				AniListID *int `json:"anilist_id"`
-			} `json:"series"`
-		}
-		if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
-			continue
-		}
-		if parsed.AniListID != nil && *parsed.AniListID > 0 {
-			out[strconv.Itoa(*parsed.AniListID)] = true
-		} else if parsed.Series != nil && parsed.Series.AniListID != nil && *parsed.Series.AniListID > 0 {
-			out[strconv.Itoa(*parsed.Series.AniListID)] = true
+		if id := parseRanobeDBAniListID(raw); id != "" {
+			out[id] = true
 		}
 	}
 	return out, rows.Err()

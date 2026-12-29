@@ -243,7 +243,7 @@ func aniListMediaToSearchItem(category string, m aniListMedia) SearchItem {
 
 const aniListStudioSearchQuery = `
 query ($q: String) {
-  Page(perPage: 3) {
+  Page(perPage: 5) {
     studios(search: $q) {
       id
       name
@@ -252,6 +252,7 @@ query ($q: String) {
           id
           type
           format
+          status
           siteUrl
           title { romaji english native }
           startDate { year }
@@ -268,15 +269,16 @@ query ($q: String) {
 
 const aniListStaffSearchQuery = `
 query ($q: String) {
-  Page(perPage: 3) {
+  Page(perPage: 5) {
     staff(search: $q) {
       id
-      name { full }
+      name { full native alternative }
       staffMedia(type: MANGA, perPage: 25, sort: POPULARITY_DESC) {
         nodes {
           id
           type
           format
+          status
           siteUrl
           title { romaji english native }
           startDate { year }
@@ -291,7 +293,20 @@ query ($q: String) {
 }
 `
 
+func matchAniListStaffName(q, full, native string, alternative []string) bool {
+	if MatchCreatorName(q, full) || MatchCreatorName(q, native) {
+		return true
+	}
+	for _, alt := range alternative {
+		if MatchCreatorName(q, alt) {
+			return true
+		}
+	}
+	return false
+}
+
 // SearchByCreator tìm tác phẩm trên AniList theo tên Studio (Anime) hoặc tên Tác giả (Manga / Novel).
+// Ưu tiên khớp đúng tên Studio/Tác giả trước (hỗ trợ đảo họ-tên); chỉ mở rộng gộp tối đa 3 kết quả gần nhất khi không ai khớp đúng.
 func (a *AniListAdapter) SearchByCreator(ctx context.Context, category, creator string) ([]SearchItem, error) {
 	if !a.SupportsCategory(category) {
 		return nil, fmt.Errorf("AniList không hỗ trợ mục %q", category)
@@ -309,20 +324,36 @@ func (a *AniListAdapter) SearchByCreator(ctx context.Context, category, creator 
 		if err != nil {
 			return nil, err
 		}
+		type studioEntry struct {
+			Name  string `json:"name"`
+			Media struct {
+				Nodes []aniListMedia `json:"nodes"`
+			} `json:"media"`
+		}
 		var parsed struct {
 			Page struct {
-				Studios []struct {
-					Name  string `json:"name"`
-					Media struct {
-						Nodes []aniListMedia `json:"nodes"`
-					} `json:"media"`
-				} `json:"studios"`
+				Studios []studioEntry `json:"studios"`
 			} `json:"Page"`
 		}
 		if err := json.Unmarshal(rawData, &parsed); err != nil {
 			return nil, fmt.Errorf("không đọc được kết quả tìm Studio từ AniList: %w", err)
 		}
+
+		chosen := make([]studioEntry, 0, len(parsed.Page.Studios))
 		for _, st := range parsed.Page.Studios {
+			if MatchCreatorName(q, st.Name) {
+				chosen = append(chosen, st)
+			}
+		}
+		if len(chosen) == 0 {
+			limit := len(parsed.Page.Studios)
+			if limit > 3 {
+				limit = 3
+			}
+			chosen = parsed.Page.Studios[:limit]
+		}
+
+		for _, st := range chosen {
 			for _, m := range st.Media.Nodes {
 				if m.Type != "ANIME" || seen[m.ID] {
 					continue
@@ -342,19 +373,40 @@ func (a *AniListAdapter) SearchByCreator(ctx context.Context, category, creator 
 	if err != nil {
 		return nil, err
 	}
+	type staffEntry struct {
+		Name struct {
+			Full        string   `json:"full"`
+			Native      string   `json:"native"`
+			Alternative []string `json:"alternative"`
+		} `json:"name"`
+		StaffMedia struct {
+			Nodes []aniListMedia `json:"nodes"`
+		} `json:"staffMedia"`
+	}
 	var parsed struct {
 		Page struct {
-			Staff []struct {
-				StaffMedia struct {
-					Nodes []aniListMedia `json:"nodes"`
-				} `json:"staffMedia"`
-			} `json:"staff"`
+			Staff []staffEntry `json:"staff"`
 		} `json:"Page"`
 	}
 	if err := json.Unmarshal(rawData, &parsed); err != nil {
 		return nil, fmt.Errorf("không đọc được kết quả tìm tác giả từ AniList: %w", err)
 	}
+
+	chosen := make([]staffEntry, 0, len(parsed.Page.Staff))
 	for _, st := range parsed.Page.Staff {
+		if matchAniListStaffName(q, st.Name.Full, st.Name.Native, st.Name.Alternative) {
+			chosen = append(chosen, st)
+		}
+	}
+	if len(chosen) == 0 {
+		limit := len(parsed.Page.Staff)
+		if limit > 3 {
+			limit = 3
+		}
+		chosen = parsed.Page.Staff[:limit]
+	}
+
+	for _, st := range chosen {
 		for _, m := range st.StaffMedia.Nodes {
 			if m.Type != "MANGA" || seen[m.ID] {
 				continue

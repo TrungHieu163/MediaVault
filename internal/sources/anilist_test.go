@@ -312,3 +312,131 @@ func TestAniListDetailSeparatesChaptersFromVolumeTotal(t *testing.T) {
 		t.Fatalf("expected Chapters=50, got %v", detail.Chapters)
 	}
 }
+
+func TestAniListSearchByCreatorExactMatchFallbackAndReleaseStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		q, _ := body.Variables["q"].(string)
+		w.Header().Set("Content-Type", "application/json")
+
+		if strings.Contains(body.Query, "studios(search:") {
+			if !strings.Contains(body.Query, "status") {
+				t.Errorf("aniListStudioSearchQuery must request status field")
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"Page": map[string]any{
+						"studios": []map[string]any{
+							{
+								"id":   1,
+								"name": "Kyoto Animation Sub",
+								"media": map[string]any{
+									"nodes": []map[string]any{
+										{"id": 1001, "type": "ANIME", "format": "TV", "status": "FINISHED", "title": map[string]any{"romaji": "Wrong Studio Anime"}},
+									},
+								},
+							},
+							{
+								"id":   2,
+								"name": "Kyoto Animation",
+								"media": map[string]any{
+									"nodes": []map[string]any{
+										{"id": 1002, "type": "ANIME", "format": "TV", "status": "FINISHED", "title": map[string]any{"romaji": "Violet Evergarden"}},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+			return
+		}
+
+		// Staff query
+		if !strings.Contains(body.Query, "status") {
+			t.Errorf("aniListStaffSearchQuery must request status field")
+		}
+		if strings.Contains(q, "Nagatsuki") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"Page": map[string]any{
+						"staff": []map[string]any{
+							{
+								"id":   10,
+								"name": map[string]any{"full": "Nagatsuki Someone Else"},
+								"staffMedia": map[string]any{
+									"nodes": []map[string]any{
+										{"id": 2001, "type": "MANGA", "format": "NOVEL", "status": "FINISHED", "title": map[string]any{"romaji": "Wrong Author LN"}},
+									},
+								},
+							},
+							{
+								"id":   11,
+								"name": map[string]any{"full": "Tappei Nagatsuki"},
+								"staffMedia": map[string]any{
+									"nodes": []map[string]any{
+										{"id": 2002, "type": "MANGA", "format": "NOVEL", "status": "RELEASING", "title": map[string]any{"romaji": "Re:Zero LN"}},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+			return
+		}
+
+		// Fuzzy fallback case: 4 unrelated staff -> chỉ gộp tối đa 3 người đầu tiên.
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"Page": map[string]any{
+					"staff": []map[string]any{
+						{"id": 21, "name": map[string]any{"full": "Fuzzy One"}, "staffMedia": map[string]any{"nodes": []map[string]any{{"id": 3001, "type": "MANGA", "format": "MANGA", "status": "RELEASING", "title": map[string]any{"romaji": "M1"}}}}},
+						{"id": 22, "name": map[string]any{"full": "Fuzzy Two"}, "staffMedia": map[string]any{"nodes": []map[string]any{{"id": 3002, "type": "MANGA", "format": "MANGA", "status": "FINISHED", "title": map[string]any{"romaji": "M2"}}}}},
+						{"id": 23, "name": map[string]any{"full": "Fuzzy Three"}, "staffMedia": map[string]any{"nodes": []map[string]any{{"id": 3003, "type": "MANGA", "format": "MANGA", "status": "HIATUS", "title": map[string]any{"romaji": "M3"}}}}},
+						{"id": 24, "name": map[string]any{"full": "Fuzzy Four"}, "staffMedia": map[string]any{"nodes": []map[string]any{{"id": 3004, "type": "MANGA", "format": "MANGA", "status": "FINISHED", "title": map[string]any{"romaji": "M4"}}}}},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	adapter := &AniListAdapter{Endpoint: srv.URL, Client: srv.Client()}
+
+	// 1. Exact Studio match + releaseStatus.
+	animeItems, err := adapter.SearchByCreator(context.Background(), "anime", "Kyoto Animation")
+	if err != nil {
+		t.Fatalf("SearchByCreator anime failed: %v", err)
+	}
+	if len(animeItems) != 1 || animeItems[0].SourceID != "1002" || animeItems[0].ReleaseStatus != "finished" {
+		t.Fatalf("expected only exact studio #1002 (finished), got %+v", animeItems)
+	}
+
+	// 2. Exact Staff match (reversed name order) + releaseStatus.
+	novelItems, err := adapter.SearchByCreator(context.Background(), "novel", "Nagatsuki Tappei")
+	if err != nil {
+		t.Fatalf("SearchByCreator novel failed: %v", err)
+	}
+	if len(novelItems) != 1 || novelItems[0].SourceID != "2002" || novelItems[0].ReleaseStatus != "releasing" {
+		t.Fatalf("expected only exact staff #2002 (releasing), got %+v", novelItems)
+	}
+
+	// 3. Fuzzy fallback: không ai khớp đúng -> gộp tối đa 3 staff đầu (#3001..#3003, bỏ #3004).
+	fuzzyItems, err := adapter.SearchByCreator(context.Background(), "manga", "Fuz")
+	if err != nil {
+		t.Fatalf("SearchByCreator fuzzy failed: %v", err)
+	}
+	if len(fuzzyItems) != 3 {
+		t.Fatalf("expected 3 items from top-3 fuzzy fallback, got %d (%+v)", len(fuzzyItems), fuzzyItems)
+	}
+	if fuzzyItems[2].ReleaseStatus != "hiatus" {
+		t.Fatalf("expected releaseStatus='hiatus' on fuzzyItems[2], got %+v", fuzzyItems[2])
+	}
+}

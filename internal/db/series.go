@@ -2,7 +2,10 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -308,14 +311,33 @@ func (s *Store) AcceptSeriesSuggestion(workUUID, targetWorkUUID, suggestedRole s
 	if role == "Cùng series" {
 		role = ""
 	}
+	selfRole := inverseSeriesRole(role)
 
 	// Trường hợp 1: work hiện tại đã thuộc 1 Series -> thêm target vào Series đó.
+	// Nếu work hiện tại chưa có nhãn vai trò và suy được vai trò đối xứng chắc chắn, tự điền bổ sung (không ghi đè vai trò cũ).
 	if w1.Series != nil {
-		return s.AddWorkToSeries(w1.Series.UUID, targetWorkUUID, role)
+		if _, err := s.AddWorkToSeries(w1.Series.UUID, targetWorkUUID, role); err != nil {
+			return SeriesDetail{}, err
+		}
+		if selfRole != "" && seriesMemberRole(w1.Series, workUUID) == "" {
+			if _, err := s.UpdateSeriesMemberRole(w1.Series.UUID, workUUID, selfRole); err != nil {
+				return SeriesDetail{}, err
+			}
+		}
+		return s.GetSeriesDetail(w1.Series.UUID)
 	}
-	// Trường hợp 2: target đã thuộc 1 Series -> thêm work hiện tại vào Series của target.
+	// Trường hợp 2: target đã thuộc 1 Series -> thêm work hiện tại vào Series của target với vai trò đối xứng (nếu chắc chắn).
+	// Nếu target chưa có nhãn vai trò thì tự điền nhãn gợi ý (không ghi đè vai trò đã có sẵn).
 	if w2.Series != nil {
-		return s.AddWorkToSeries(w2.Series.UUID, workUUID, "")
+		if _, err := s.AddWorkToSeries(w2.Series.UUID, workUUID, selfRole); err != nil {
+			return SeriesDetail{}, err
+		}
+		if role != "" && seriesMemberRole(w2.Series, targetWorkUUID) == "" {
+			if _, err := s.UpdateSeriesMemberRole(w2.Series.UUID, targetWorkUUID, role); err != nil {
+				return SeriesDetail{}, err
+			}
+		}
+		return s.GetSeriesDetail(w2.Series.UUID)
 	}
 
 	// Trường hợp 3: cả 2 đều chưa có Series -> tạo Series mới và thêm cả 2 thành viên trong 1 transaction duy nhất.
@@ -345,7 +367,7 @@ func (s *Store) AcceptSeriesSuggestion(workUUID, targetWorkUUID, suggestedRole s
 		workUUID string
 		role     string
 	}{
-		{workUUID: workUUID, role: ""},
+		{workUUID: workUUID, role: selfRole},
 		{workUUID: targetWorkUUID, role: role},
 	} {
 		if _, err := tx.Exec(`DELETE FROM series_members WHERE work_uuid = ?`, member.workUUID); err != nil {
@@ -384,13 +406,14 @@ func (s *Store) getWorkSeriesDetail(workUUID string) (*SeriesDetail, error) {
 }
 
 // getSeriesSuggestions tìm các tác phẩm khác đã có sẵn trong thư viện mà dữ liệu relations của API
-// (AniList / RAWG) báo có liên quan tới workUUID nhưng chưa nằm chung Series.
+// (AniList / RAWG / RanobeDB) báo có liên quan tới workUUID nhưng chưa nằm chung Series.
+// Hỗ trợ cả đối chiếu chéo offline giữa Light Novel RanobeDB và Anime/Manga AniList qua anilist_id trong raw_json.
 func (s *Store) getSeriesSuggestions(workUUID string, currentSeriesUUID string) ([]SeriesSuggestion, error) {
 	// Kiểm tra tác phẩm hiện tại có gắn nguồn không.
-	var mySource, mySourceType, mySourceID string
+	var mySource, mySourceType, mySourceID, myRawJSON string
 	err := s.sqlDB.QueryRow(`
-		SELECT source, source_type, source_id FROM work_sources WHERE work_uuid = ?
-	`, workUUID).Scan(&mySource, &mySourceType, &mySourceID)
+		SELECT source, source_type, source_id, COALESCE(raw_json, '') FROM work_sources WHERE work_uuid = ?
+	`, workUUID).Scan(&mySource, &mySourceType, &mySourceID, &myRawJSON)
 	if err == sql.ErrNoRows {
 		return []SeriesSuggestion{}, nil
 	}
@@ -533,7 +556,394 @@ func (s *Store) getSeriesSuggestions(workUUID string, currentSeriesUUID string) 
 		sg.RelationLabel = relationCodeToVietnamese(sg.RelationCode)
 		out = append(out, sg)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	_ = rows.Close()
+
+	// Đối chiếu chéo offline giữa Light Novel RanobeDB và Anime/Manga/Novel AniList thông qua anilist_id lưu sẵn trong raw_json.
+	crossCands, err := s.findCrossSourceSeriesCandidates(workUUID, mySource, mySourceType, mySourceID, myRawJSON)
+	if err != nil {
+		return nil, err
+	}
+	crossAdded := []SeriesSuggestion{}
+	for _, cand := range crossCands {
+		if seen[cand.targetUUID] || cand.targetUUID == workUUID {
+			continue
+		}
+		sg, ok, err := s.loadSeriesSuggestionByWorkUUID(cand.targetUUID, cand.relCode)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		if currentSeriesUUID != "" && sg.TargetSeriesUUID == currentSeriesUUID {
+			continue
+		}
+		seen[sg.TargetWork.UUID] = true
+		crossAdded = append(crossAdded, sg)
+	}
+	if len(crossAdded) > 0 {
+		sort.SliceStable(crossAdded, func(i, j int) bool {
+			yi, yj := 9999, 9999
+			if crossAdded[i].TargetWork.Year != nil {
+				yi = *crossAdded[i].TargetWork.Year
+			}
+			if crossAdded[j].TargetWork.Year != nil {
+				yj = *crossAdded[j].TargetWork.Year
+			}
+			if yi != yj {
+				return yi < yj
+			}
+			return strings.ToLower(crossAdded[i].TargetWork.Title) < strings.ToLower(crossAdded[j].TargetWork.Title)
+		})
+		out = append(out, crossAdded...)
+	}
+
+	return out, nil
+}
+
+type crossSeriesCandidate struct {
+	targetUUID string
+	relCode    string
+}
+
+func (s *Store) findCrossSourceSeriesCandidates(workUUID, mySource, mySourceType, mySourceID, myRawJSON string) ([]crossSeriesCandidate, error) {
+	cands := []crossSeriesCandidate{}
+
+	if mySource == "ranobedb" && mySourceType == "novel" {
+		// 1. Chiều về: Anime/Manga/Novel AniList trong thư viện có source_relations trỏ tới novel:<anilist_id> của bộ RanobeDB này.
+		if myAniID := parseRanobeDBAniListID(myRawJSON); myAniID != "" {
+			rows, err := s.sqlDB.Query(`
+				SELECT sr.work_uuid, sr.relation
+				FROM source_relations sr
+				WHERE sr.source = 'anilist'
+				  AND sr.target_source_type = 'novel'
+				  AND sr.target_source_id = ?
+				  AND sr.work_uuid != ?
+			`, myAniID, workUUID)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				var targetUUID, rel string
+				if err := rows.Scan(&targetUUID, &rel); err != nil {
+					_ = rows.Close()
+					return nil, err
+				}
+				cands = append(cands, crossSeriesCandidate{
+					targetUUID: targetUUID,
+					relCode:    invertRelationCode(rel),
+				})
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			_ = rows.Close()
+		}
+
+		// 2. Chiều đi: child_series trong raw_json của RanobeDB có anilist_id khớp với Novel AniList đang có trong thư viện.
+		for _, child := range parseRanobeDBChildAniListRelations(myRawJSON) {
+			rows, err := s.sqlDB.Query(`
+				SELECT work_uuid FROM work_sources
+				WHERE source = 'anilist' AND source_type = 'novel' AND source_id = ? AND work_uuid != ?
+			`, child.aniListID, workUUID)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				var targetUUID string
+				if err := rows.Scan(&targetUUID); err != nil {
+					_ = rows.Close()
+					return nil, err
+				}
+				cands = append(cands, crossSeriesCandidate{
+					targetUUID: targetUUID,
+					relCode:    child.relCode,
+				})
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			_ = rows.Close()
+		}
+		return cands, nil
+	}
+
+	if mySource == "anilist" {
+		// Thu thập tất cả target novel trên AniList mà tác phẩm này trỏ tới.
+		relRows, err := s.sqlDB.Query(`
+			SELECT target_source_id, relation
+			FROM source_relations
+			WHERE work_uuid = ?
+			  AND source = 'anilist'
+			  AND target_source_type = 'novel'
+		`, workUUID)
+		if err != nil {
+			return nil, err
+		}
+		targetRelByAniID := map[string]string{}
+		for relRows.Next() {
+			var tid, rel string
+			if err := relRows.Scan(&tid, &rel); err != nil {
+				_ = relRows.Close()
+				return nil, err
+			}
+			if _, exists := targetRelByAniID[tid]; !exists {
+				targetRelByAniID[tid] = rel
+			}
+		}
+		if err := relRows.Err(); err != nil {
+			_ = relRows.Close()
+			return nil, err
+		}
+		_ = relRows.Close()
+
+		needScanRDB := len(targetRelByAniID) > 0 || (mySourceType == "novel" && mySourceID != "")
+		if !needScanRDB {
+			return cands, nil
+		}
+
+		rdbRows, err := s.sqlDB.Query(`
+			SELECT work_uuid, COALESCE(raw_json, '')
+			FROM work_sources
+			WHERE source = 'ranobedb'
+			  AND source_type = 'novel'
+			  AND COALESCE(raw_json, '') != ''
+			  AND work_uuid != ?
+		`, workUUID)
+		if err != nil {
+			return nil, err
+		}
+		for rdbRows.Next() {
+			var rdbUUID, raw string
+			if err := rdbRows.Scan(&rdbUUID, &raw); err != nil {
+				_ = rdbRows.Close()
+				return nil, err
+			}
+			if len(targetRelByAniID) > 0 {
+				if aniID := parseRanobeDBAniListID(raw); aniID != "" {
+					if rel, ok := targetRelByAniID[aniID]; ok {
+						cands = append(cands, crossSeriesCandidate{
+							targetUUID: rdbUUID,
+							relCode:    rel,
+						})
+					}
+				}
+			}
+			// Chiều về: bộ RanobeDB này có child_series trỏ tới Novel AniList hiện tại.
+			if mySourceType == "novel" && mySourceID != "" {
+				for _, child := range parseRanobeDBChildAniListRelations(raw) {
+					if child.aniListID == mySourceID {
+						cands = append(cands, crossSeriesCandidate{
+							targetUUID: rdbUUID,
+							relCode:    invertRelationCode(child.relCode),
+						})
+					}
+				}
+			}
+		}
+		if err := rdbRows.Err(); err != nil {
+			_ = rdbRows.Close()
+			return nil, err
+		}
+		_ = rdbRows.Close()
+	}
+
+	return cands, nil
+}
+
+func (s *Store) loadSeriesSuggestionByWorkUUID(targetUUID, relCode string) (SeriesSuggestion, bool, error) {
+	var sg SeriesSuggestion
+	var year, total, chapters sql.NullInt64
+	err := s.sqlDB.QueryRow(`
+		SELECT
+			w.uuid,
+			COALESCE(sm.series_uuid, '') AS target_series_uuid,
+			COALESCE(ser.name, '') AS target_series_name,
+			w.category,
+			w.status,
+			COALESCE(w.title, ws.title, '') AS eff_title,
+			COALESCE(w.year, ws.year) AS eff_year,
+			COALESCE(w.cover_file, ws.cover_file, '') AS eff_cover,
+			COALESCE(ws.source, '') AS source_name,
+			COALESCE((
+				SELECT cr.name
+				FROM work_creators wc
+				JOIN creators cr ON cr.id = wc.creator_id
+				WHERE wc.work_uuid = w.uuid
+				  AND wc.origin = CASE WHEN w.creators_locked = 1 OR ws.work_uuid IS NULL THEN 'user' ELSE 'source' END
+				ORDER BY cr.name COLLATE NOCASE ASC
+				LIMIT 1
+			), '') AS primary_creator,
+			CASE
+				WHEN w.total IS NOT NULL THEN w.total
+				WHEN w.category IN ('manga','novel') AND COALESCE(ws.unit, '') = 'chapter' THEN NULL
+				ELSE ws.total
+			END AS eff_total,
+			CASE
+				WHEN w.chapters IS NOT NULL THEN w.chapters
+				WHEN ws.chapters IS NOT NULL THEN ws.chapters
+				WHEN w.category IN ('manga','novel') AND COALESCE(ws.unit, '') = 'chapter' THEN ws.total
+				ELSE NULL
+			END AS eff_chapters,
+			COALESCE(w.unit, ws.unit, '') AS eff_unit,
+			w.progress,
+			(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0) AS parts_total,
+			(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0 AND p.done = 1) AS parts_done,
+			w.created_at,
+			w.updated_at
+		FROM works w
+		LEFT JOIN work_sources ws ON ws.work_uuid = w.uuid
+		LEFT JOIN series_members sm ON sm.work_uuid = w.uuid
+		LEFT JOIN series ser ON ser.uuid = sm.series_uuid
+		WHERE w.uuid = ?
+	`, targetUUID).Scan(
+		&sg.TargetWork.UUID,
+		&sg.TargetSeriesUUID,
+		&sg.TargetSeriesName,
+		&sg.TargetWork.Category,
+		&sg.TargetWork.Status,
+		&sg.TargetWork.Title,
+		&year,
+		&sg.TargetWork.CoverFile,
+		&sg.TargetWork.Source,
+		&sg.TargetWork.Creator,
+		&total,
+		&chapters,
+		&sg.TargetWork.Unit,
+		&sg.TargetWork.Progress,
+		&sg.TargetWork.PartsTotal,
+		&sg.TargetWork.PartsDone,
+		&sg.TargetWork.CreatedAt,
+		&sg.TargetWork.UpdatedAt,
+	)
+	if err == sql.ErrNoRows {
+		return SeriesSuggestion{}, false, nil
+	}
+	if err != nil {
+		return SeriesSuggestion{}, false, err
+	}
+	if year.Valid {
+		y := int(year.Int64)
+		sg.TargetWork.Year = &y
+	}
+	if total.Valid {
+		t := int(total.Int64)
+		sg.TargetWork.Total = &t
+	}
+	if chapters.Valid {
+		ch := int(chapters.Int64)
+		sg.TargetWork.Chapters = &ch
+	}
+	sg.RelationCode = relCode
+	sg.RelationLabel = relationCodeToVietnamese(relCode)
+	return sg, true, nil
+}
+
+type ranobeChildAniListRel struct {
+	aniListID string
+	relCode   string
+}
+
+func parseRanobeDBChildAniListRelations(rawJSON string) []ranobeChildAniListRel {
+	if strings.TrimSpace(rawJSON) == "" {
+		return nil
+	}
+	type childItem struct {
+		RelationType string `json:"relation_type"`
+		AniListID    *int   `json:"anilist_id"`
+	}
+	var parsed struct {
+		ChildSeries []childItem `json:"child_series"`
+		Series      *struct {
+			ChildSeries []childItem `json:"child_series"`
+		} `json:"series"`
+	}
+	if err := json.Unmarshal([]byte(rawJSON), &parsed); err != nil {
+		return nil
+	}
+	children := parsed.ChildSeries
+	if len(children) == 0 && parsed.Series != nil {
+		children = parsed.Series.ChildSeries
+	}
+	out := make([]ranobeChildAniListRel, 0, len(children))
+	for _, cs := range children {
+		if cs.AniListID == nil || *cs.AniListID <= 0 {
+			continue
+		}
+		var code string
+		switch strings.ToLower(strings.TrimSpace(cs.RelationType)) {
+		case "prequel":
+			code = "PREQUEL"
+		case "sequel":
+			code = "SEQUEL"
+		case "side story":
+			code = "SIDE_STORY"
+		case "spin-off":
+			code = "SPIN_OFF"
+		case "parent story", "main story":
+			code = "PARENT"
+		default:
+			continue
+		}
+		out = append(out, ranobeChildAniListRel{
+			aniListID: strconv.Itoa(*cs.AniListID),
+			relCode:   code,
+		})
+	}
+	return out
+}
+
+func invertRelationCode(code string) string {
+	switch strings.ToUpper(strings.TrimSpace(code)) {
+	case "SOURCE":
+		return "ADAPTATION"
+	case "ADAPTATION":
+		return "SOURCE"
+	case "PREQUEL":
+		return "SEQUEL"
+	case "SEQUEL":
+		return "PREQUEL"
+	case "PARENT":
+		return "SIDE_STORY"
+	case "SIDE_STORY", "SPIN_OFF":
+		return "PARENT"
+	default:
+		return strings.ToUpper(strings.TrimSpace(code))
+	}
+}
+
+func inverseSeriesRole(targetRole string) string {
+	switch strings.ToLower(strings.TrimSpace(targetRole)) {
+	case "nguyên tác":
+		return "Chuyển thể"
+	case "bản gốc":
+		return "Ngoại truyện"
+	case "ngoại truyện":
+		return "Bản gốc"
+	case "phần trước":
+		return "Phần tiếp theo"
+	case "phần tiếp theo":
+		return "Phần trước"
+	default:
+		return ""
+	}
+}
+
+func seriesMemberRole(ser *SeriesDetail, workUUID string) string {
+	if ser == nil {
+		return ""
+	}
+	for _, m := range ser.Members {
+		if m.Work.UUID == workUUID {
+			return strings.TrimSpace(m.Role)
+		}
+	}
+	return ""
 }
 
 func relationCodeToVietnamese(code string) string {

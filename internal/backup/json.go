@@ -182,6 +182,9 @@ func (w SnapshotWork) EffectiveTotal() *int {
 		return w.Total
 	}
 	if w.Source != nil {
+		if (w.Category == "manga" || w.Category == "novel") && w.Source.Unit != nil && *w.Source.Unit == "chapter" {
+			return nil
+		}
 		return w.Source.Total
 	}
 	return nil
@@ -192,7 +195,12 @@ func (w SnapshotWork) EffectiveChapters() *int {
 		return w.Chapters
 	}
 	if w.Source != nil {
-		return w.Source.Chapters
+		if w.Source.Chapters != nil {
+			return w.Source.Chapters
+		}
+		if (w.Category == "manga" || w.Category == "novel") && w.Source.Unit != nil && *w.Source.Unit == "chapter" {
+			return w.Source.Total
+		}
 	}
 	return nil
 }
@@ -248,14 +256,19 @@ func (w SnapshotWork) ProgressSummary() string {
 		return ""
 	}
 	if w.Category == "manga" || w.Category == "novel" {
-		unit := "chương"
 		if w.EffectiveUnit() == "volume" {
-			unit = "vol"
+			if t := w.EffectiveTotal(); t != nil && *t > 0 {
+				return fmt.Sprintf("%d/%d vol", w.Progress, *t)
+			}
 		}
-		if t := w.EffectiveTotal(); t != nil && *t > 0 {
-			return fmt.Sprintf("%d/%d %s", w.Progress, *t, unit)
+		if ch := w.EffectiveChapters(); ch != nil && *ch > 0 {
+			return fmt.Sprintf("%d/%d chương", w.Progress, *ch)
 		}
 		if w.Progress > 0 {
+			unit := "chương"
+			if w.EffectiveUnit() == "volume" {
+				unit = "vol"
+			}
 			return fmt.Sprintf("%d %s", w.Progress, unit)
 		}
 	}

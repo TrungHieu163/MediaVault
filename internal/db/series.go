@@ -98,7 +98,17 @@ func (s *Store) GetSeriesDetail(seriesUUID string) (SeriesDetail, error) {
 				ORDER BY cr.name COLLATE NOCASE ASC
 				LIMIT 1
 			), '') AS primary_creator,
-			COALESCE(w.total, ws.total) AS eff_total,
+			CASE
+				WHEN w.total IS NOT NULL THEN w.total
+				WHEN w.category IN ('manga','novel') AND COALESCE(ws.unit, '') = 'chapter' THEN NULL
+				ELSE ws.total
+			END AS eff_total,
+			CASE
+				WHEN w.chapters IS NOT NULL THEN w.chapters
+				WHEN ws.chapters IS NOT NULL THEN ws.chapters
+				WHEN w.category IN ('manga','novel') AND COALESCE(ws.unit, '') = 'chapter' THEN ws.total
+				ELSE NULL
+			END AS eff_chapters,
 			COALESCE(w.unit, ws.unit, '') AS eff_unit,
 			w.progress,
 			(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0) AS parts_total,
@@ -119,7 +129,7 @@ func (s *Store) GetSeriesDetail(seriesUUID string) (SeriesDetail, error) {
 	d.Members = []SeriesMember{}
 	for rows.Next() {
 		var m SeriesMember
-		var year, total sql.NullInt64
+		var year, total, chapters sql.NullInt64
 		if err := rows.Scan(
 			&m.Role,
 			&m.Work.UUID,
@@ -131,6 +141,7 @@ func (s *Store) GetSeriesDetail(seriesUUID string) (SeriesDetail, error) {
 			&m.Work.Source,
 			&m.Work.Creator,
 			&total,
+			&chapters,
 			&m.Work.Unit,
 			&m.Work.Progress,
 			&m.Work.PartsTotal,
@@ -147,6 +158,10 @@ func (s *Store) GetSeriesDetail(seriesUUID string) (SeriesDetail, error) {
 		if total.Valid {
 			t := int(total.Int64)
 			m.Work.Total = &t
+		}
+		if chapters.Valid {
+			ch := int(chapters.Int64)
+			m.Work.Chapters = &ch
 		}
 		d.Members = append(d.Members, m)
 	}
@@ -407,7 +422,17 @@ func (s *Store) getSeriesSuggestions(workUUID string, currentSeriesUUID string) 
 				ORDER BY cr.name COLLATE NOCASE ASC
 				LIMIT 1
 			), '') AS primary_creator,
-			COALESCE(w.total, ws.total) AS eff_total,
+			CASE
+				WHEN w.total IS NOT NULL THEN w.total
+				WHEN w.category IN ('manga','novel') AND COALESCE(ws.unit, '') = 'chapter' THEN NULL
+				ELSE ws.total
+			END AS eff_total,
+			CASE
+				WHEN w.chapters IS NOT NULL THEN w.chapters
+				WHEN ws.chapters IS NOT NULL THEN ws.chapters
+				WHEN w.category IN ('manga','novel') AND COALESCE(ws.unit, '') = 'chapter' THEN ws.total
+				ELSE NULL
+			END AS eff_chapters,
 			COALESCE(w.unit, ws.unit, '') AS eff_unit,
 			w.progress,
 			(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0) AS parts_total,
@@ -461,7 +486,7 @@ func (s *Store) getSeriesSuggestions(workUUID string, currentSeriesUUID string) 
 	out := []SeriesSuggestion{}
 	for rows.Next() {
 		var sg SeriesSuggestion
-		var year, total sql.NullInt64
+		var year, total, chapters sql.NullInt64
 		if err := rows.Scan(
 			&sg.TargetWork.UUID,
 			&sg.RelationCode,
@@ -475,6 +500,7 @@ func (s *Store) getSeriesSuggestions(workUUID string, currentSeriesUUID string) 
 			&sg.TargetWork.Source,
 			&sg.TargetWork.Creator,
 			&total,
+			&chapters,
 			&sg.TargetWork.Unit,
 			&sg.TargetWork.Progress,
 			&sg.TargetWork.PartsTotal,
@@ -499,6 +525,10 @@ func (s *Store) getSeriesSuggestions(workUUID string, currentSeriesUUID string) 
 		if total.Valid {
 			t := int(total.Int64)
 			sg.TargetWork.Total = &t
+		}
+		if chapters.Valid {
+			ch := int(chapters.Int64)
+			sg.TargetWork.Chapters = &ch
 		}
 		sg.RelationLabel = relationCodeToVietnamese(sg.RelationCode)
 		out = append(out, sg)

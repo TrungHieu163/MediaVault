@@ -186,9 +186,7 @@ export function openEditModal(opts: EditModalOptions): void {
   totalInput.type = "number";
   totalInput.min = "1";
   totalInput.max = "99999";
-  const initialVolTotal =
-    (cat === "manga" || cat === "novel") && work.unit === "chapter" ? null : work.total;
-  if (initialVolTotal) totalInput.value = String(initialVolTotal);
+  if (work.total) totalInput.value = String(work.total);
   totalGroup.append(
     createFieldLabel(cat === "anime" ? "Số tập" : "Số vol", "total", "mv-edit-total"),
     totalInput

@@ -21,6 +21,7 @@ type WorkSummary struct {
 	Creator    string `json:"creator"`    // tên Studio / Tác giả hiển thị ở Master List
 	SeriesName string `json:"seriesName"` // tên Series (nếu có), dùng cho cột Series ở chế độ Danh sách
 	Total      *int   `json:"total"`
+	Chapters   *int   `json:"chapters"`
 	Unit       string `json:"unit"`
 	Progress   int    `json:"progress"`
 	PartsTotal int    `json:"partsTotal"`
@@ -417,7 +418,17 @@ func (s *Store) ListWorks(category, status, creator string) ([]WorkSummary, erro
 				WHERE sm.work_uuid = w.uuid
 				LIMIT 1
 			), '') AS series_name,
-			COALESCE(w.total, ws.total) AS eff_total,
+			CASE
+				WHEN w.total IS NOT NULL THEN w.total
+				WHEN w.category IN ('manga','novel') AND COALESCE(ws.unit, '') = 'chapter' THEN NULL
+				ELSE ws.total
+			END AS eff_total,
+			CASE
+				WHEN w.chapters IS NOT NULL THEN w.chapters
+				WHEN ws.chapters IS NOT NULL THEN ws.chapters
+				WHEN w.category IN ('manga','novel') AND COALESCE(ws.unit, '') = 'chapter' THEN ws.total
+				ELSE NULL
+			END AS eff_chapters,
 			COALESCE(w.unit, ws.unit, '') AS eff_unit,
 			w.progress,
 			(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0) AS parts_total,
@@ -447,6 +458,7 @@ func scanWorkSummaries(rows *sql.Rows) ([]WorkSummary, error) {
 		var item WorkSummary
 		var year sql.NullInt64
 		var total sql.NullInt64
+		var chapters sql.NullInt64
 		if err := rows.Scan(
 			&item.UUID,
 			&item.Category,
@@ -458,6 +470,7 @@ func scanWorkSummaries(rows *sql.Rows) ([]WorkSummary, error) {
 			&item.Creator,
 			&item.SeriesName,
 			&total,
+			&chapters,
 			&item.Unit,
 			&item.Progress,
 			&item.PartsTotal,
@@ -474,6 +487,10 @@ func scanWorkSummaries(rows *sql.Rows) ([]WorkSummary, error) {
 		if total.Valid {
 			t := int(total.Int64)
 			item.Total = &t
+		}
+		if chapters.Valid {
+			ch := int(chapters.Int64)
+			item.Chapters = &ch
 		}
 		list = append(list, item)
 	}
@@ -501,8 +518,17 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 			COALESCE(w.year, ws.year) AS eff_year,
 			COALESCE(w.description, ws.description, '') AS eff_desc,
 			COALESCE(w.cover_file, ws.cover_file, '') AS eff_cover,
-			COALESCE(w.total, ws.total) AS eff_total,
-			COALESCE(w.chapters, ws.chapters) AS eff_chapters,
+			CASE
+				WHEN w.total IS NOT NULL THEN w.total
+				WHEN w.category IN ('manga','novel') AND COALESCE(ws.unit, '') = 'chapter' THEN NULL
+				ELSE ws.total
+			END AS eff_total,
+			CASE
+				WHEN w.chapters IS NOT NULL THEN w.chapters
+				WHEN ws.chapters IS NOT NULL THEN ws.chapters
+				WHEN w.category IN ('manga','novel') AND COALESCE(ws.unit, '') = 'chapter' THEN ws.total
+				ELSE NULL
+			END AS eff_chapters,
 			COALESCE(w.unit, ws.unit, '') AS eff_unit,
 			COALESCE(w.release_status, ws.release_status, '') AS eff_release_status,
 			w.progress,
@@ -700,7 +726,17 @@ func (s *Store) GetWorkDetail(workUUID string) (WorkDetail, error) {
 					WHERE sm.work_uuid = w.uuid
 					LIMIT 1
 				), '') AS series_name,
-				COALESCE(w.total, ws.total) AS eff_total,
+				CASE
+					WHEN w.total IS NOT NULL THEN w.total
+					WHEN w.category IN ('manga','novel') AND COALESCE(ws.unit, '') = 'chapter' THEN NULL
+					ELSE ws.total
+				END AS eff_total,
+				CASE
+					WHEN w.chapters IS NOT NULL THEN w.chapters
+					WHEN ws.chapters IS NOT NULL THEN ws.chapters
+					WHEN w.category IN ('manga','novel') AND COALESCE(ws.unit, '') = 'chapter' THEN ws.total
+					ELSE NULL
+				END AS eff_chapters,
 				COALESCE(w.unit, ws.unit, '') AS eff_unit,
 				w.progress,
 				(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0) AS parts_total,
@@ -901,7 +937,17 @@ func (s *Store) FindWorksByNormalizedTitle(category, title string) ([]WorkSummar
 				WHERE sm.work_uuid = w.uuid
 				LIMIT 1
 			), '') AS series_name,
-			COALESCE(w.total, ws.total) AS eff_total,
+			CASE
+				WHEN w.total IS NOT NULL THEN w.total
+				WHEN w.category IN ('manga','novel') AND COALESCE(ws.unit, '') = 'chapter' THEN NULL
+				ELSE ws.total
+			END AS eff_total,
+			CASE
+				WHEN w.chapters IS NOT NULL THEN w.chapters
+				WHEN ws.chapters IS NOT NULL THEN ws.chapters
+				WHEN w.category IN ('manga','novel') AND COALESCE(ws.unit, '') = 'chapter' THEN ws.total
+				ELSE NULL
+			END AS eff_chapters,
 			COALESCE(w.unit, ws.unit, '') AS eff_unit,
 			w.progress,
 			(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0) AS parts_total,

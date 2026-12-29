@@ -251,3 +251,64 @@ func TestParseRetryAfterOverflowAndSubSecondDate(t *testing.T) {
 		t.Fatalf("429 error must not say 'sau 0 giây', got %v", err)
 	}
 }
+
+func TestAniListDetailSeparatesChaptersFromVolumeTotal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(body.Query, "Page(perPage: 20)") {
+			_, _ = w.Write([]byte(`{
+				"data": {
+					"Page": {
+						"media": [{
+							"id": 99111,
+							"type": "MANGA",
+							"format": "MANGA",
+							"title": {"romaji": "Chapter Only Manga"},
+							"volumes": null,
+							"chapters": 50
+						}]
+					}
+				}
+			}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"data": {
+				"Media": {
+					"id": 99111,
+					"type": "MANGA",
+					"format": "MANGA",
+					"status": "FINISHED",
+					"title": {"romaji": "Chapter Only Manga"},
+					"volumes": null,
+					"chapters": 50
+				}
+			}
+		}`))
+	}))
+	defer srv.Close()
+
+	adapter := &AniListAdapter{Endpoint: srv.URL, Client: srv.Client()}
+
+	// Kết quả tìm kiếm (SearchItem) vẫn hiện 50 chương khi chưa có volumes.
+	found, err := adapter.Search(context.Background(), "manga", "Chapter Only")
+	if err != nil || len(found) != 1 || found[0].Total == nil || *found[0].Total != 50 || found[0].Unit != "chapter" {
+		t.Fatalf("unexpected search item for chapter-only manga: %+v err=%v", found, err)
+	}
+
+	// Chi tiết (WorkData) lưu riêng ở Chapters=50, không nhồi trùng vào Total.
+	detail, err := adapter.GetDetail(context.Background(), "manga", "99111")
+	if err != nil {
+		t.Fatalf("GetDetail failed: %v", err)
+	}
+	if detail.Total != nil || detail.Unit != "" {
+		t.Fatalf("expected Total=nil and Unit=\"\" for manga without volumes, got Total=%v Unit=%q", detail.Total, detail.Unit)
+	}
+	if detail.Chapters == nil || *detail.Chapters != 50 {
+		t.Fatalf("expected Chapters=50, got %v", detail.Chapters)
+	}
+}

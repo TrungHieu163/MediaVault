@@ -161,3 +161,153 @@ func TestGameDLCHideSourcePartAndIncrement(t *testing.T) {
 		t.Fatalf("unexpected summary parts counts: %+v err=%v", list, err)
 	}
 }
+
+func TestWorkSummaryChaptersAndClearingVolumesPrunesUncheckedParts(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(filepath.Join(dir, "library.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer store.Close()
+
+	// 1. Manga nhập tay chỉ có Số chap (không có Số vol): WorkSummary phải trả đúng Chapters=80, Total=nil.
+	ch80 := 80
+	manualManga, err := store.CreateManualWork(CreateManualWorkInput{
+		Category: "manga",
+		Status:   "active",
+		Title:    "Manual Chapter Manga",
+		Chapters: &ch80,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	summaries, err := store.QueryWorks(ListWorksFilter{Category: "manga"})
+	if err != nil || len(summaries) != 1 || summaries[0].UUID != manualManga.UUID {
+		t.Fatalf("QueryWorks failed: %+v err=%v", summaries, err)
+	}
+	if summaries[0].Total != nil || summaries[0].Chapters == nil || *summaries[0].Chapters != 80 {
+		t.Fatalf("expected WorkSummary Total=nil Chapters=80, got Total=%v Chapters=%v", summaries[0].Total, summaries[0].Chapters)
+	}
+
+	// 2. Bản ghi nguồn kiểu cũ (ws.unit='chapter', ws.total=50, ws.chapters=NULL):
+	// GetWorkDetail & QueryWorks phải trả Total=nil, Chapters=50; khi đổi tổng chap sang 60 phải đồng bộ cả hai.
+	ch50 := 50
+	legacy, err := store.CreateWorkFromSource(CreateFromSourceInput{
+		Category:   "manga",
+		Status:     "active",
+		Source:     "anilist",
+		SourceType: "manga",
+		SourceID:   "50505",
+		Title:      "Legacy Chapter Manga",
+		Total:      &ch50,
+		Unit:       "chapter",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Total != nil || legacy.Chapters == nil || *legacy.Chapters != 50 {
+		t.Fatalf("expected legacy Total=nil Chapters=50, got Total=%v Chapters=%v", legacy.Total, legacy.Chapters)
+	}
+	afterSet60, err := store.SetWorkTotalChapters(legacy.UUID, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterSet60.Detail.Total != nil || afterSet60.Detail.Chapters == nil || *afterSet60.Detail.Chapters != 60 {
+		t.Fatalf("expected detail Total=nil Chapters=60, got Total=%v Chapters=%v", afterSet60.Detail.Total, afterSet60.Detail.Chapters)
+	}
+	listAll, err := store.ListWorks("manga", "all", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range listAll {
+		if it.UUID == legacy.UUID {
+			if it.Total != nil || it.Chapters == nil || *it.Chapters != 60 {
+				t.Fatalf("expected summary Total=nil Chapters=60 for legacy after edit, got Total=%v Chapters=%v", it.Total, it.Chapters)
+			}
+		}
+	}
+
+	// 3. Novel có cả Vol (26) và Chap (334): sau khi cập nhật tiến độ chương (unit='chapter'),
+	// Total vẫn phải giữ nguyên 26 (không bị ẩn mất Số vol).
+	vol26, ch334 := 26, 334
+	mt, err := store.CreateWorkFromSource(CreateFromSourceInput{
+		Category:   "novel",
+		Status:     "active",
+		Source:     "anilist",
+		SourceType: "novel",
+		SourceID:   "85470",
+		Title:      "Mushoku Tensei",
+		Total:      &vol26,
+		Chapters:   &ch334,
+		Unit:       "volume",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mtProg, err := store.SetWorkProgress(mt.UUID, 12, "chapter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mtProg.Detail.Total == nil || *mtProg.Detail.Total != 26 || mtProg.Detail.Chapters == nil || *mtProg.Detail.Chapters != 334 {
+		t.Fatalf("expected Total=26 and Chapters=334 preserved after chapter progress update, got Total=%v Chapters=%v", mtProg.Detail.Total, mtProg.Detail.Chapters)
+	}
+
+	// 4. Xóa trắng Số vol (Total=nil) trong UpdateWork phải dọn sạch các ô Vol chưa tick (done=0)
+	// nhưng tuyệt đối giữ nguyên ô Vol đã tick (done=1).
+	vol4 := 4
+	manualNovel, err := store.CreateManualWork(CreateManualWorkInput{
+		Category: "novel",
+		Status:   "active",
+		Title:    "Clear Vol Novel",
+		Total:    &vol4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manualNovel.Parts) != 4 {
+		t.Fatalf("expected 4 vols initially, got %d", len(manualNovel.Parts))
+	}
+	// Trường hợp chưa tick ô nào -> xóa trắng Số vol phải dọn sạch cả 4 ô.
+	clearedAll, _, err := store.UpdateWork(UpdateWorkInput{
+		UUID:        manualNovel.UUID,
+		Status:      "active",
+		Title:       "Clear Vol Novel",
+		Total:       nil,
+		CoverAction: "keep",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clearedAll.Total != nil || len(clearedAll.Parts) != 0 {
+		t.Fatalf("expected Total=nil and 0 parts after clearing unchecked vols, got Total=%v parts=%+v", clearedAll.Total, clearedAll.Parts)
+	}
+
+	// Tạo lại 3 ô Vol, tick Vol 1, rồi xóa trắng Số vol -> Vol 2, 3 bị dọn, Vol 1 (done=1) vẫn được giữ an toàn.
+	vol3 := 3
+	with3, _, err := store.UpdateWork(UpdateWorkInput{
+		UUID:        manualNovel.UUID,
+		Status:      "active",
+		Title:       "Clear Vol Novel",
+		Total:       &vol3,
+		CoverAction: "keep",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ToggleWorkPart(with3.UUID, with3.Parts[0].UUID, true); err != nil {
+		t.Fatal(err)
+	}
+	clearedPartial, _, err := store.UpdateWork(UpdateWorkInput{
+		UUID:        manualNovel.UUID,
+		Status:      "active",
+		Title:       "Clear Vol Novel",
+		Total:       nil,
+		CoverAction: "keep",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(clearedPartial.Parts) != 1 || !clearedPartial.Parts[0].Done || clearedPartial.Parts[0].Label != "Vol 1" {
+		t.Fatalf("expected only checked Vol 1 preserved, got %+v", clearedPartial.Parts)
+	}
+}

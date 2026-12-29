@@ -44,6 +44,13 @@ const STATUS_ORDER: Record<string, number> = {
   dropped: 3,
 };
 
+const CATEGORY_ORDER: Record<string, number> = {
+  game: 0,
+  anime: 1,
+  manga: 2,
+  novel: 3,
+};
+
 function progressMetrics(w: WorkSummary): {
   hasTotal: boolean;
   done: number;
@@ -51,6 +58,12 @@ function progressMetrics(w: WorkSummary): {
 } {
   if (w.partsTotal > 0) {
     return { hasTotal: true, done: Math.max(0, w.partsDone), total: w.partsTotal };
+  }
+  if ((w.category === "manga" || w.category === "novel") && !(w.unit === "volume" && w.total && w.total > 0)) {
+    if (w.chapters && w.chapters > 0) {
+      return { hasTotal: true, done: Math.max(0, w.progress), total: w.chapters };
+    }
+    return { hasTotal: false, done: Math.max(0, w.progress), total: 0 };
   }
   if (w.total && w.total > 0) {
     return { hasTotal: true, done: Math.max(0, w.progress), total: w.total };
@@ -94,7 +107,7 @@ export function sortWorksForListView(
         cmp = a.title.localeCompare(b.title, "vi", { sensitivity: "base" });
         break;
       case "category":
-        cmp = categoryLabel(a.category).localeCompare(categoryLabel(b.category), "vi");
+        cmp = (CATEGORY_ORDER[a.category] ?? 9) - (CATEGORY_ORDER[b.category] ?? 9);
         break;
       case "status":
         cmp = (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9);

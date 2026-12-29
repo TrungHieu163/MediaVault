@@ -150,7 +150,17 @@ const workSummarySelectBase = `
 			WHERE sm.work_uuid = w.uuid
 			LIMIT 1
 		), '') AS series_name,
-		COALESCE(w.total, ws.total) AS eff_total,
+		CASE
+			WHEN w.total IS NOT NULL THEN w.total
+			WHEN w.category IN ('manga','novel') AND COALESCE(ws.unit, '') = 'chapter' THEN NULL
+			ELSE ws.total
+		END AS eff_total,
+		CASE
+			WHEN w.chapters IS NOT NULL THEN w.chapters
+			WHEN ws.chapters IS NOT NULL THEN ws.chapters
+			WHEN w.category IN ('manga','novel') AND COALESCE(ws.unit, '') = 'chapter' THEN ws.total
+			ELSE NULL
+		END AS eff_chapters,
 		COALESCE(w.unit, ws.unit, '') AS eff_unit,
 		w.progress,
 		(SELECT COUNT(*) FROM parts p WHERE p.work_uuid = w.uuid AND p.hidden = 0) AS parts_total,

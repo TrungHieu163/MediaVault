@@ -1011,20 +1011,35 @@ function openAddDialog(): void {
     defaultStatus,
     onCreated: async (created) => {
       await flushPendingNotes();
+      let finalCreated = created;
+      if (created.status === "completed" && hasIncompleteTrackableProgress(created)) {
+        const choice = await promptCompleteProgressDetail(created);
+        if (choice === "yes") {
+          try {
+            finalCreated = await api.markWorkProgressComplete(created.uuid);
+          } catch (err) {
+            alert(
+              err instanceof Error
+                ? err.message
+                : "Đã thêm tác phẩm nhưng không đánh dấu tiến độ hết được."
+            );
+          }
+        }
+      }
       state.filters = createEmptyFilterState();
       state.searchQuery = "";
       searchInputEl.value = "";
       searchClearBtnEl.hidden = true;
       searchKbdEl.hidden = false;
-      if (state.activeCategory !== "all" && state.activeCategory !== created.category) {
-        state.activeCategory = created.category;
+      if (state.activeCategory !== "all" && state.activeCategory !== finalCreated.category) {
+        state.activeCategory = finalCreated.category;
       }
-      if (state.activeStatus !== "all" && state.activeStatus !== created.status) {
-        state.activeStatus = created.status;
+      if (state.activeStatus !== "all" && state.activeStatus !== finalCreated.status) {
+        state.activeStatus = finalCreated.status;
       }
-      state.selectedUUID = created.uuid;
-      state.selectedDetail = created;
-      await refreshLibrary(created.uuid);
+      state.selectedUUID = finalCreated.uuid;
+      state.selectedDetail = finalCreated;
+      await refreshLibrary(finalCreated.uuid);
     },
     onBatchFinished: async () => {
       await flushPendingNotes();
@@ -1819,8 +1834,7 @@ function renderDetailPane(): void {
   if (work.category === "anime") {
     addKV("Số tập", work.total ? `${work.total} tập` : "—", true);
   } else if (work.category === "manga" || work.category === "novel") {
-    const volCount = work.unit === "chapter" ? null : work.total;
-    addKV("Số vol", volCount ? `${volCount} vol` : "Chưa rõ", true);
+    addKV("Số vol", work.total ? `${work.total} vol` : "Chưa rõ", true);
     addKV("Số chap", work.chapters ? `${work.chapters} chap` : "Chưa rõ", true);
   }
   if (work.siteUrl && work.source) {
@@ -2312,7 +2326,21 @@ function renderDetailPane(): void {
   main.append(
     buildRecommendationsSection({
       work,
-      onAdded: async () => {
+      onAdded: async (created) => {
+        if (created.status === "completed" && hasIncompleteTrackableProgress(created)) {
+          const choice = await promptCompleteProgressDetail(created);
+          if (choice === "yes") {
+            try {
+              await api.markWorkProgressComplete(created.uuid);
+            } catch (err) {
+              alert(
+                err instanceof Error
+                  ? err.message
+                  : "Đã thêm tác phẩm nhưng không đánh dấu tiến độ hết được."
+              );
+            }
+          }
+        }
         await refreshLibrary(work.uuid);
       },
       onOpenExternal: openExternalSafe,

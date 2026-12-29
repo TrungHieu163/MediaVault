@@ -413,7 +413,7 @@ func (a *AniListAdapter) GetDetail(ctx context.Context, category, sourceID strin
 	}
 
 	title := pickAniListTitle(m.Title.Romaji, m.Title.English, m.Title.Native)
-	total, unit := pickAniListProgress(category, m.Episodes, m.Volumes, m.Chapters)
+	total, unit := pickAniListDetailTotal(category, m.Episodes, m.Volumes)
 	cover := strings.TrimSpace(m.CoverImage.ExtraLarge)
 	if cover == "" {
 		cover = strings.TrimSpace(m.CoverImage.Large)
@@ -581,6 +581,23 @@ func pickAniListProgress(category string, episodes, volumes, chapters *int) (*in
 	if chapters != nil && *chapters > 0 {
 		v := *chapters
 		return &v, "chapter"
+	}
+	return nil, ""
+}
+
+// pickAniListDetailTotal chỉ gán Total cho tổng số tập (Anime) hoặc tổng số Vol (Manga/Novel).
+// Tổng số chương của Manga/Novel được lưu riêng ở trường Chapters để không bị trùng/lệch với Total.
+func pickAniListDetailTotal(category string, episodes, volumes *int) (*int, string) {
+	if category == "anime" {
+		if episodes != nil && *episodes > 0 {
+			v := *episodes
+			return &v, "episode"
+		}
+		return nil, "episode"
+	}
+	if volumes != nil && *volumes > 0 {
+		v := *volumes
+		return &v, "volume"
 	}
 	return nil, ""
 }

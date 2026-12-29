@@ -351,7 +351,7 @@ func (s *Store) SetWorkProgress(workUUID string, progress int, unit string) (Pro
 	}
 
 	if detail.Category == "manga" || detail.Category == "novel" {
-		if unit == "chapter" || (unit == "" && detail.Unit == "chapter") {
+		if unit == "chapter" || (unit == "" && (detail.Unit != "volume" || detail.Total == nil)) {
 			if detail.Chapters != nil && *detail.Chapters > 0 && progress > *detail.Chapters {
 				progress = *detail.Chapters
 			}
@@ -635,12 +635,14 @@ func (s *Store) IncrementWorkProgress(workUUID string) (ProgressActionResult, er
 
 	// Chế độ bộ đếm.
 	nextUnit := detail.Unit
-	if nextUnit == "" {
-		if detail.Category == "anime" {
-			nextUnit = "episode"
-		} else {
+	if detail.Category == "anime" {
+		nextUnit = "episode"
+	} else if detail.Category == "manga" || detail.Category == "novel" {
+		if !(detail.Unit == "volume" && detail.Total != nil && *detail.Total > 0) {
 			nextUnit = "chapter"
 		}
+	} else if nextUnit == "" {
+		nextUnit = "chapter"
 	}
 
 	if (detail.Category == "manga" || detail.Category == "novel") && nextUnit == "chapter" {

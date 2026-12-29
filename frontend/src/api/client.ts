@@ -36,6 +36,7 @@ export interface WorkSummary {
   creator: string;
   seriesName: string;
   total: number | null;
+  chapters: number | null;
   unit: string;
   progress: number;
   partsTotal: number;
@@ -696,9 +697,16 @@ export function formatProgressSummary(item: WorkSummary): string {
     return "";
   }
   if (item.category === "manga" || item.category === "novel") {
-    const unit = item.unit === "volume" ? "vol" : "chương";
-    if (item.total && item.total > 0) return `${item.progress}/${item.total} ${unit}`;
-    if (item.progress > 0) return `${item.progress} ${unit}`;
+    if (item.unit === "volume" && item.total && item.total > 0) {
+      return `${item.progress}/${item.total} vol`;
+    }
+    if (item.chapters && item.chapters > 0) {
+      return `${item.progress}/${item.chapters} chương`;
+    }
+    if (item.progress > 0) {
+      const unit = item.unit === "volume" ? "vol" : "chương";
+      return `${item.progress} ${unit}`;
+    }
     return "";
   }
   return "";
@@ -716,16 +724,20 @@ export function getIncrementAction(work: WorkDetail): { allowed: boolean; label:
   if (work.category === "game") {
     return { allowed: false, label: "" };
   }
-  if (work.total && work.total > 0 && work.progress >= work.total) {
-    return { allowed: false, label: "" };
-  }
   if (work.category === "anime") {
+    if (work.total && work.total > 0 && work.progress >= work.total) {
+      return { allowed: false, label: "" };
+    }
     return { allowed: true, label: "+1 tập" };
   }
-  return {
-    allowed: true,
-    label: work.unit === "volume" ? "+1 vol" : "+1 chương",
-  };
+  if (work.unit === "volume" && work.total && work.total > 0) {
+    if (work.progress >= work.total) return { allowed: false, label: "" };
+    return { allowed: true, label: "+1 vol" };
+  }
+  if (work.chapters && work.chapters > 0 && work.progress >= work.chapters) {
+    return { allowed: false, label: "" };
+  }
+  return { allowed: true, label: "+1 chương" };
 }
 
 export function getSummaryIncrementAction(item: WorkSummary): { allowed: boolean; label: string } {
@@ -739,16 +751,20 @@ export function getSummaryIncrementAction(item: WorkSummary): { allowed: boolean
   if (item.category === "game") {
     return { allowed: false, label: "" };
   }
-  if (item.total && item.total > 0 && item.progress >= item.total) {
-    return { allowed: false, label: "" };
-  }
   if (item.category === "anime") {
+    if (item.total && item.total > 0 && item.progress >= item.total) {
+      return { allowed: false, label: "" };
+    }
     return { allowed: true, label: "+1 tập" };
   }
-  return {
-    allowed: true,
-    label: item.unit === "volume" ? "+1 vol" : "+1 chương",
-  };
+  if (item.unit === "volume" && item.total && item.total > 0) {
+    if (item.progress >= item.total) return { allowed: false, label: "" };
+    return { allowed: true, label: "+1 vol" };
+  }
+  if (item.chapters && item.chapters > 0 && item.progress >= item.chapters) {
+    return { allowed: false, label: "" };
+  }
+  return { allowed: true, label: "+1 chương" };
 }
 
 const RE_MAIN_VOL_LABEL = /^vol(?:\.|ume)?\s*(\d+)$/i;

@@ -89,7 +89,7 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 	var oldWYear, oldWTotal, oldWChapters sql.NullInt64
 	var oldCreatorsLocked int
 	var hasSource int
-	var srcTitle, srcDesc, srcCover, srcUnit, srcReleaseStatus sql.NullString
+	var srcTitle, srcDesc, srcCover, srcUnit, srcReleaseStatus, srcSource sql.NullString
 	var srcYear, srcTotal, srcChapters sql.NullInt64
 
 	err = s.sqlDB.QueryRow(`
@@ -105,6 +105,7 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 			w.release_status,
 			w.creators_locked,
 			CASE WHEN ws.work_uuid IS NOT NULL THEN 1 ELSE 0 END,
+			ws.source,
 			ws.title,
 			ws.year,
 			ws.description,
@@ -128,6 +129,7 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 		&oldWReleaseStatus,
 		&oldCreatorsLocked,
 		&hasSource,
+		&srcSource,
 		&srcTitle,
 		&srcYear,
 		&srcDesc,
@@ -413,14 +415,33 @@ func (s *Store) UpdateWork(in UpdateWorkInput) (WorkDetail, []string, error) {
 	// Chỉ đồng bộ checklist Vol 1..N khi là tác phẩm nhập tay hoặc khi người dùng thực sự sửa/khóa tổng số vol.
 	// Tránh trường hợp bộ RanobeDB có tập ngoại truyện (sub) làm ws.total > số tập chính bị tự chèn thêm Vol giả khi lưu Chỉnh sửa;
 	// nếu tổng đang khớp nguồn (totalVal == nil) thì chỉ dọn các vol-* thừa (done = 0) nếu có.
-	if (category == "manga" || category == "novel") && in.Total != nil && *in.Total > 0 {
-		if hasSource == 0 || totalVal != nil {
-			if err := syncVolumeChecklistTx(tx, in.UUID, *in.Total); err != nil {
-				return WorkDetail{}, nil, fmt.Errorf("không thể đồng bộ checklist Vol: %w", err)
+	// Nếu người dùng xóa trắng Số vol (in.Total == nil), dọn sạch các ô vol-* chưa tick (hoặc quay lại số Vol gốc của nguồn).
+	if category == "manga" || category == "novel" {
+		if in.Total != nil && *in.Total > 0 {
+			if hasSource == 0 || totalVal != nil {
+				if err := syncVolumeChecklistTx(tx, in.UUID, *in.Total); err != nil {
+					return WorkDetail{}, nil, fmt.Errorf("không thể đồng bộ checklist Vol: %w", err)
+				}
+			} else {
+				if err := pruneExcessUncheckedManualVolsTx(tx, in.UUID, *in.Total); err != nil {
+					return WorkDetail{}, nil, fmt.Errorf("không thể dọn các Vol thừa: %w", err)
+				}
 			}
 		} else {
-			if err := pruneExcessUncheckedManualVolsTx(tx, in.UUID, *in.Total); err != nil {
-				return WorkDetail{}, nil, fmt.Errorf("không thể dọn các Vol thừa: %w", err)
+			if hasSource == 1 && srcUnit.String == "volume" && srcTotal.Valid && srcTotal.Int64 > 0 {
+				var hasExplicitSourceParts int
+				_ = tx.QueryRow(`SELECT COUNT(*) FROM parts WHERE work_uuid = ? AND source_part_id LIKE 'rdb-book-%'`, in.UUID).Scan(&hasExplicitSourceParts)
+				if strings.EqualFold(strings.TrimSpace(srcSource.String), "ranobedb") || hasExplicitSourceParts > 0 {
+					if err := pruneExcessUncheckedManualVolsTx(tx, in.UUID, 0); err != nil {
+						return WorkDetail{}, nil, fmt.Errorf("không thể dọn các Vol thừa: %w", err)
+					}
+				} else if err := syncVolumeChecklistTx(tx, in.UUID, int(srcTotal.Int64)); err != nil {
+					return WorkDetail{}, nil, fmt.Errorf("không thể đồng bộ checklist Vol về nguồn: %w", err)
+				}
+			} else {
+				if err := pruneExcessUncheckedManualVolsTx(tx, in.UUID, 0); err != nil {
+					return WorkDetail{}, nil, fmt.Errorf("không thể dọn các Vol thừa: %w", err)
+				}
 			}
 		}
 	}
